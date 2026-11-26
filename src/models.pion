@@ -1,0 +1,538 @@
+import "json"
+
+pub struct PipelineStage {
+  pub id : String
+  pub kind : String
+  pub enabled : Bool
+  pub param_a : Double
+  pub param_b : Double
+  pub custom_path : String
+}
+
+pub struct ScalingProfile {
+  pub id : String
+  pub name : String
+  pub match_exe : String
+  pub match_title : String
+  pub auto_scale : Bool
+  pub auto_delay_ms : Int
+  pub scaling_mode : String
+  pub fit_mode : String
+  pub scale_factor : Double
+  pub windowed_mode : Bool
+  pub resize_before : Bool
+  pub stages : Array[PipelineStage]
+  pub fg_engine : String
+  pub fg_mode : String
+  pub fg_multiplier : Int
+  pub fg_target_fps : Int
+  pub fg_flow_scale : Int
+  pub fg_quality : String
+  pub fg_hud_protect : Bool
+  pub capture_api : String
+  pub queue_target : Int
+  pub sync_mode : String
+  pub max_latency : Int
+  pub vrr_support : Bool
+  pub hdr_mode : String
+  pub draw_hud : Bool
+  pub cursor_clip : Bool
+  pub cursor_scale : Bool
+  pub cursor_hide : Bool
+  pub cursor_decouple : Bool
+  pub gpu_index : Int
+  pub display_index : Int
+  pub crop_enabled : Bool
+  pub crop_left : Int
+  pub crop_top : Int
+  pub crop_right : Int
+  pub crop_bottom : Int
+  pub split_compare : Bool
+  pub split_pos : Double
+}
+
+pub struct LiveWindowInfo {
+  pub handle : Int64
+  pub pid : Int
+  pub title : String
+  pub exe_name : String
+  pub width : Int
+  pub height : Int
+  pub dpi : Int
+}
+
+pub struct GpuAdapterInfo {
+  pub index : Int
+  pub name : String
+  pub vram_mb : Int
+  pub vendor : String
+  pub supports_nofa : Bool
+  pub supports_metalfx : Bool
+}
+
+pub struct DisplayOutputInfo {
+  pub index : Int
+  pub name : String
+  pub width : Int
+  pub height : Int
+  pub refresh_hz : Int
+  pub hdr_active : Bool
+}
+
+pub struct StageTiming {
+  pub name : String
+  pub gpu_ms : Double
+}
+
+pub struct EngineTelemetry {
+  pub active : Bool
+  pub target_title : String
+  pub target_exe : String
+  pub src_w : Int
+  pub src_h : Int
+  pub dst_w : Int
+  pub dst_h : Int
+  pub capture_fps : Double
+  pub output_fps : Double
+  pub frame_time_ms : Double
+  pub capture_ms : Double
+  pub upscale_ms : Double
+  pub flow_ms : Double
+  pub present_ms : Double
+  pub vram_mb : Double
+  pub mpo_active : Bool
+  pub hdr_active : Bool
+  pub dropped_frames : Int
+  pub backend_name : String
+  pub error : String
+}
+
+pub struct BenchResultItem {
+  pub algo : String
+  pub label : String
+  pub src_w : Int
+  pub src_h : Int
+  pub dst_w : Int
+  pub dst_h : Int
+  pub gpu_ms : Double
+  pub psnr_db : Double
+  pub out_path : String
+}
+
+fn empty_telemetry() -> EngineTelemetry {
+  EngineTelemetry::{
+    active: false,
+    target_title: "",
+    target_exe: "",
+    src_w: 0,
+    src_h: 0,
+    dst_w: 0,
+    dst_h: 0,
+    capture_fps: 0.0,
+    output_fps: 0.0,
+    frame_time_ms: 0.0,
+    capture_ms: 0.0,
+    upscale_ms: 0.0,
+    flow_ms: 0.0,
+    present_ms: 0.0,
+    vram_mb: 0.0,
+    mpo_active: false,
+    hdr_active: false,
+    dropped_frames: 0,
+    backend_name: "Idle (0 MB VRAM)",
+    error: "",
+  }
+}
+
+fn json_of(raw : String) -> Option[json::Json] {
+  if raw == "" { return None }
+  match json::parse(raw) {
+    Ok(v) => Some(v)
+    Err(_) => None
+  }
+}
+
+fn jstr(o : json::JsonObject, key : String, fallback : String) -> String {
+  match o.get(key) {
+    Some(json::Json::Str(s)) => s
+    _ => fallback
+  }
+}
+
+fn jnum(o : json::JsonObject, key : String, fallback : Double) -> Double {
+  match o.get(key) {
+    Some(json::Json::Float(x)) => x
+    Some(json::Json::Int(x)) => x.to_double()
+    _ => fallback
+  }
+}
+
+fn jint(o : json::JsonObject, key : String, fallback : Int) -> Int {
+  match o.get(key) {
+    Some(json::Json::Int(x)) => x.to_int()
+    Some(json::Json::Float(x)) => x.to_int()
+    _ => fallback
+  }
+}
+
+fn jint64(o : json::JsonObject, key : String, fallback : Int64) -> Int64 {
+  match o.get(key) {
+    Some(json::Json::Int(x)) => x
+    Some(json::Json::Float(x)) => x.to_int64()
+    _ => fallback
+  }
+}
+
+fn jbool(o : json::JsonObject, key : String, fallback : Bool) -> Bool {
+  match o.get(key) {
+    Some(json::Json::Bool(b)) => b
+    _ => fallback
+  }
+}
+
+fn jarr(o : json::JsonObject, key : String) -> Array[json::Json] {
+  match o.get(key) {
+    Some(json::Json::Array(a)) => a
+    _ => []
+  }
+}
+
+fn json_esc(s : String) -> String {
+  let sb = StringBuilder::new()
+  let b = s.to_bytes()
+  let n = b.length()
+  let mut i = 0
+  while i < n {
+    let c = b[i].to_int()
+    if c == 34 {
+      sb.write_string("\\\"")
+      i += 1
+    } else if c == 92 {
+      sb.write_string("\\\\")
+      i += 1
+    } else if c == 10 {
+      sb.write_string("\\n")
+      i += 1
+    } else if c == 13 {
+      sb.write_string("\\r")
+      i += 1
+    } else if c == 9 {
+      sb.write_string("\\t")
+      i += 1
+    } else if c < 32 {
+      sb.write_char(' ')
+      i += 1
+    } else if c < 0x80 {
+      sb.write_char(int_to_char(c))
+      i += 1
+    } else if (c & 0xE0) == 0xC0 && i + 1 < n {
+      let c1 = b[i + 1].to_int()
+      sb.write_char(int_to_char(((c & 0x1F) << 6) | (c1 & 0x3F)))
+      i += 2
+    } else if (c & 0xF0) == 0xE0 && i + 2 < n {
+      let c1 = b[i + 1].to_int()
+      let c2 = b[i + 2].to_int()
+      sb.write_char(int_to_char(((c & 0x0F) << 12) | ((c1 & 0x3F) << 6) | (c2 & 0x3F)))
+      i += 3
+    } else if (c & 0xF8) == 0xF0 && i + 3 < n {
+      let c1 = b[i + 1].to_int()
+      let c2 = b[i + 2].to_int()
+      let c3 = b[i + 3].to_int()
+      sb.write_char(int_to_char(((c & 0x07) << 18) | ((c1 & 0x3F) << 12) | ((c2 & 0x3F) << 6) | (c3 & 0x3F)))
+      i += 4
+    } else {
+      i += 1
+    }
+  }
+  sb.to_string()
+}
+
+fn ascii_lower(s : String) -> String {
+  let sb = StringBuilder::new()
+  let b = s.to_bytes()
+  let n = b.length()
+  let mut i = 0
+  while i < n {
+    let c = b[i].to_int()
+    if c >= 65 && c <= 90 {
+      sb.write_char(int_to_char(c + 32))
+      i += 1
+    } else if c < 0x80 {
+      sb.write_char(int_to_char(c))
+      i += 1
+    } else if (c & 0xE0) == 0xC0 && i + 1 < n {
+      let c1 = b[i + 1].to_int()
+      sb.write_char(int_to_char(((c & 0x1F) << 6) | (c1 & 0x3F)))
+      i += 2
+    } else if (c & 0xF0) == 0xE0 && i + 2 < n {
+      let c1 = b[i + 1].to_int()
+      let c2 = b[i + 2].to_int()
+      sb.write_char(int_to_char(((c & 0x0F) << 12) | ((c1 & 0x3F) << 6) | (c2 & 0x3F)))
+      i += 3
+    } else if (c & 0xF8) == 0xF0 && i + 3 < n {
+      let c1 = b[i + 1].to_int()
+      let c2 = b[i + 2].to_int()
+      let c3 = b[i + 3].to_int()
+      sb.write_char(int_to_char(((c & 0x07) << 18) | ((c1 & 0x3F) << 12) | ((c2 & 0x3F) << 6) | (c3 & 0x3F)))
+      i += 4
+    } else {
+      i += 1
+    }
+  }
+  sb.to_string()
+}
+
+fn str_contains_ci(haystack : String, needle : String) -> Bool {
+  let n = ascii_lower(needle)
+  if n == "" { return true }
+  let h = ascii_lower(haystack)
+  h.contains(n)
+}
+
+fn fmt_1dp(v : Double) -> String {
+  let scaled = (v * 10.0 + 0.5).to_int()
+  let whole = scaled / 10
+  let frac = scaled - whole * 10
+  let f = if frac < 0 { -frac } else { frac }
+  "\{whole}.\{f}"
+}
+
+fn fmt_2dp(v : Double) -> String {
+  let scaled = (v * 100.0 + 0.5).to_int()
+  let whole = scaled / 100
+  let frac = scaled - whole * 100
+  let f = if frac < 0 { -frac } else { frac }
+  if f < 10 { "\{whole}.0\{f}" } else { "\{whole}.\{f}" }
+}
+
+fn stage_to_json(st : PipelineStage) -> String {
+  "{\"id\":\"\{json_esc(st.id)}\",\"kind\":\"\{json_esc(st.kind)}\",\"enabled\":\{st.enabled},\"param_a\":\{st.param_a},\"param_b\":\{st.param_b},\"custom_path\":\"\{json_esc(st.custom_path)}\"}"
+}
+
+fn profile_to_json(p : ScalingProfile) -> String {
+  let sb = StringBuilder::new()
+  sb.write_string("{\"id\":\"\{json_esc(p.id)}\",\"name\":\"\{json_esc(p.name)}\",")
+  sb.write_string("\"match_exe\":\"\{json_esc(p.match_exe)}\",\"match_title\":\"\{json_esc(p.match_title)}\",")
+  sb.write_string("\"auto_scale\":\{p.auto_scale},\"auto_delay_ms\":\{p.auto_delay_ms},")
+  sb.write_string("\"scaling_mode\":\"\{json_esc(p.scaling_mode)}\",\"fit_mode\":\"\{json_esc(p.fit_mode)}\",")
+  sb.write_string("\"scale_factor\":\{p.scale_factor},\"windowed_mode\":\{p.windowed_mode},\"resize_before\":\{p.resize_before},")
+  sb.write_string("\"stages\":[")
+  let mut i = 0
+  while i < p.stages.length() {
+    if i > 0 { sb.write_string(",") }
+    sb.write_string(stage_to_json(p.stages[i]))
+    i += 1
+  }
+  sb.write_string("],\"fg_engine\":\"\{json_esc(p.fg_engine)}\",\"fg_mode\":\"\{json_esc(p.fg_mode)}\",")
+  sb.write_string("\"fg_multiplier\":\{p.fg_multiplier},\"fg_target_fps\":\{p.fg_target_fps},")
+  sb.write_string("\"fg_flow_scale\":\{p.fg_flow_scale},\"fg_quality\":\"\{json_esc(p.fg_quality)}\",\"fg_hud_protect\":\{p.fg_hud_protect},")
+  sb.write_string("\"capture_api\":\"\{json_esc(p.capture_api)}\",\"queue_target\":\{p.queue_target},")
+  sb.write_string("\"sync_mode\":\"\{json_esc(p.sync_mode)}\",\"max_latency\":\{p.max_latency},")
+  sb.write_string("\"vrr_support\":\{p.vrr_support},\"hdr_mode\":\"\{json_esc(p.hdr_mode)}\",\"draw_hud\":\{p.draw_hud},")
+  sb.write_string("\"cursor_clip\":\{p.cursor_clip},\"cursor_scale\":\{p.cursor_scale},\"cursor_hide\":\{p.cursor_hide},\"cursor_decouple\":\{p.cursor_decouple},")
+  sb.write_string("\"gpu_index\":\{p.gpu_index},\"display_index\":\{p.display_index},")
+  sb.write_string("\"crop_enabled\":\{p.crop_enabled},\"crop_left\":\{p.crop_left},\"crop_top\":\{p.crop_top},\"crop_right\":\{p.crop_right},\"crop_bottom\":\{p.crop_bottom},")
+  sb.write_string("\"split_compare\":\{p.split_compare},\"split_pos\":\{p.split_pos}}")
+  sb.to_string()
+}
+
+fn parse_stage_obj(o : json::JsonObject, idx : Int) -> PipelineStage {
+  PipelineStage::{
+    id: jstr(o, "id", "st-\{idx}"),
+    kind: jstr(o, "kind", "fsr1"),
+    enabled: jbool(o, "enabled", true),
+    param_a: jnum(o, "param_a", 0.5),
+    param_b: jnum(o, "param_b", 0.0),
+    custom_path: jstr(o, "custom_path", ""),
+  }
+}
+
+fn parse_profile_obj(o : json::JsonObject) -> ScalingProfile {
+  let raw_stages = jarr(o, "stages")
+  let stages : Array[PipelineStage] = []
+  let mut i = 0
+  while i < raw_stages.length() {
+    match raw_stages[i] {
+      json::Json::Object(so) => stages.push(parse_stage_obj(so, i))
+      _ => ()
+    }
+    i += 1
+  }
+  ScalingProfile::{
+    id: jstr(o, "id", "default"),
+    name: jstr(o, "name", "Default"),
+    match_exe: jstr(o, "match_exe", ""),
+    match_title: jstr(o, "match_title", ""),
+    auto_scale: jbool(o, "auto_scale", false),
+    auto_delay_ms: jint(o, "auto_delay_ms", 0),
+    scaling_mode: jstr(o, "scaling_mode", "auto"),
+    fit_mode: jstr(o, "fit_mode", "aspect"),
+    scale_factor: jnum(o, "scale_factor", 1.5),
+    windowed_mode: jbool(o, "windowed_mode", false),
+    resize_before: jbool(o, "resize_before", false),
+    stages,
+    fg_engine: jstr(o, "fg_engine", "off"),
+    fg_mode: jstr(o, "fg_mode", "fixed"),
+    fg_multiplier: jint(o, "fg_multiplier", 2),
+    fg_target_fps: jint(o, "fg_target_fps", 240),
+    fg_flow_scale: jint(o, "fg_flow_scale", 75),
+    fg_quality: jstr(o, "fg_quality", "balanced"),
+    fg_hud_protect: jbool(o, "fg_hud_protect", true),
+    capture_api: jstr(o, "capture_api", "wgc"),
+    queue_target: jint(o, "queue_target", 1),
+    sync_mode: jstr(o, "sync_mode", "vrr"),
+    max_latency: jint(o, "max_latency", 1),
+    vrr_support: jbool(o, "vrr_support", true),
+    hdr_mode: jstr(o, "hdr_mode", "auto"),
+    draw_hud: jbool(o, "draw_hud", true),
+    cursor_clip: jbool(o, "cursor_clip", false),
+    cursor_scale: jbool(o, "cursor_scale", false),
+    cursor_hide: jbool(o, "cursor_hide", false),
+    cursor_decouple: jbool(o, "cursor_decouple", true),
+    gpu_index: jint(o, "gpu_index", 0),
+    display_index: jint(o, "display_index", 0),
+    crop_enabled: jbool(o, "crop_enabled", false),
+    crop_left: jint(o, "crop_left", 0),
+    crop_top: jint(o, "crop_top", 0),
+    crop_right: jint(o, "crop_right", 0),
+    crop_bottom: jint(o, "crop_bottom", 0),
+    split_compare: jbool(o, "split_compare", false),
+    split_pos: jnum(o, "split_pos", 0.5),
+  }
+}
+
+fn profiles_to_json(list : Array[ScalingProfile]) -> String {
+  let sb = StringBuilder::new()
+  sb.write_string("{\"version\":1,\"profiles\":[")
+  let mut i = 0
+  while i < list.length() {
+    if i > 0 { sb.write_string(",") }
+    sb.write_string(profile_to_json(list[i]))
+    i += 1
+  }
+  sb.write_string("]}")
+  sb.to_string()
+}
+
+fn parse_profiles_json(raw : String) -> Array[ScalingProfile] {
+  match json_of(raw) {
+    Some(json::Json::Object(o)) => {
+      let arr = jarr(o, "profiles")
+      let out : Array[ScalingProfile] = []
+      let mut i = 0
+      while i < arr.length() {
+        match arr[i] {
+          json::Json::Object(po) => out.push(parse_profile_obj(po))
+          _ => ()
+        }
+        i += 1
+      }
+      out
+    }
+    _ => []
+  }
+}
+
+fn parse_windows_json(raw : String) -> Array[LiveWindowInfo] {
+  match json_of(raw) {
+    Some(json::Json::Array(arr)) => {
+      let out : Array[LiveWindowInfo] = []
+      let mut i = 0
+      while i < arr.length() {
+        match arr[i] {
+          json::Json::Object(o) =>
+            out.push(LiveWindowInfo::{
+              handle: jint64(o, "handle", 0L),
+              pid: jint(o, "pid", 0),
+              title: jstr(o, "title", ""),
+              exe_name: jstr(o, "exe", ""),
+              width: jint(o, "w", 0),
+              height: jint(o, "h", 0),
+              dpi: jint(o, "dpi", 96),
+            })
+          _ => ()
+        }
+        i += 1
+      }
+      out
+    }
+    _ => []
+  }
+}
+
+fn parse_gpus_json(raw : String) -> Array[GpuAdapterInfo] {
+  match json_of(raw) {
+    Some(json::Json::Array(arr)) => {
+      let out : Array[GpuAdapterInfo] = []
+      let mut i = 0
+      while i < arr.length() {
+        match arr[i] {
+          json::Json::Object(o) =>
+            out.push(GpuAdapterInfo::{
+              index: jint(o, "index", i),
+              name: jstr(o, "name", "GPU"),
+              vram_mb: jint(o, "vram_mb", 0),
+              vendor: jstr(o, "vendor", ""),
+              supports_nofa: jbool(o, "nofa", false),
+              supports_metalfx: jbool(o, "metalfx", false),
+            })
+          _ => ()
+        }
+        i += 1
+      }
+      out
+    }
+    _ => []
+  }
+}
+
+fn parse_displays_json(raw : String) -> Array[DisplayOutputInfo] {
+  match json_of(raw) {
+    Some(json::Json::Array(arr)) => {
+      let out : Array[DisplayOutputInfo] = []
+      let mut i = 0
+      while i < arr.length() {
+        match arr[i] {
+          json::Json::Object(o) =>
+            out.push(DisplayOutputInfo::{
+              index: jint(o, "index", i),
+              name: jstr(o, "name", "Display \{i + 1}"),
+              width: jint(o, "w", 1920),
+              height: jint(o, "h", 1080),
+              refresh_hz: jint(o, "hz", 60),
+              hdr_active: jbool(o, "hdr", false),
+            })
+          _ => ()
+        }
+        i += 1
+      }
+      out
+    }
+    _ => []
+  }
+}
+
+fn parse_telemetry_obj(o : json::JsonObject) -> EngineTelemetry {
+  EngineTelemetry::{
+    active: jbool(o, "active", false),
+    target_title: jstr(o, "target_title", ""),
+    target_exe: jstr(o, "target_exe", ""),
+    src_w: jint(o, "src_w", 0),
+    src_h: jint(o, "src_h", 0),
+    dst_w: jint(o, "dst_w", 0),
+    dst_h: jint(o, "dst_h", 0),
+    capture_fps: jnum(o, "capture_fps", 0.0),
+    output_fps: jnum(o, "output_fps", 0.0),
+    frame_time_ms: jnum(o, "frame_time_ms", 0.0),
+    capture_ms: jnum(o, "capture_ms", 0.0),
+    upscale_ms: jnum(o, "upscale_ms", 0.0),
+    flow_ms: jnum(o, "flow_ms", 0.0),
+    present_ms: jnum(o, "present_ms", 0.0),
+    vram_mb: jnum(o, "vram_mb", 0.0),
+    mpo_active: jbool(o, "mpo", false),
+    hdr_active: jbool(o, "hdr", false),
+    dropped_frames: jint(o, "dropped", 0),
+    backend_name: jstr(o, "backend", "Idle"),
+    error: jstr(o, "error", ""),
+  }
+}

@@ -1,0 +1,343 @@
+import "lg"
+import "signals"
+import "ui"
+import "view"
+
+let app_version : String = "0.1.0"
+
+let app_dark : signals::Signal[Bool] = signals::signal(true)
+let tray_ready : signals::Signal[Bool] = signals::signal(false)
+let platform_os : signals::Signal[String] = signals::signal("Desktop")
+let platform_arch : signals::Signal[String] = signals::signal("native")
+let gpu_backend_label : signals::Signal[String] = signals::signal("D3D11 / Metal")
+
+let profiles_ref : signals::Ref[Array[ScalingProfile]] = signals::ref_new(default_profiles())
+let profiles_ver : signals::Signal[Int] = signals::signal(0)
+let selected_profile_id : signals::Signal[String] = signals::signal("default")
+let profile_search_field : ui::Field = ui::Field::new()
+
+// Main pane tabs: 0=Pipeline & Scaling, 1=Frame Gen & Sync, 2=Capture & Display, 3=A/B Preview & Bench
+let active_tab : signals::Signal[Int] = signals::signal(0)
+let banner_text : signals::Signal[String] = signals::signal("")
+
+let windows_ref : signals::Ref[Array[LiveWindowInfo]] = signals::ref_new([])
+let windows_ver : signals::Signal[Int] = signals::signal(0)
+let selected_window_handle : signals::Signal[Int64] = signals::signal(0L)
+
+let gpus_ref : signals::Ref[Array[GpuAdapterInfo]] = signals::ref_new([])
+let gpus_ver : signals::Signal[Int] = signals::signal(0)
+
+let displays_ref : signals::Ref[Array[DisplayOutputInfo]] = signals::ref_new([])
+let displays_ver : signals::Signal[Int] = signals::signal(0)
+
+let scaling_active : signals::Signal[Bool] = signals::signal(false)
+let countdown_secs : signals::Signal[Int] = signals::signal(0)
+let telemetry_ref : signals::Ref[EngineTelemetry] = signals::ref_new(empty_telemetry())
+let telemetry_ver : signals::Signal[Int] = signals::signal(0)
+
+let frametime_history_ref : signals::Ref[Array[Double]] = signals::ref_new([
+  4.1, 4.2, 4.0, 4.1, 4.3, 4.2, 4.1, 4.0, 4.1, 4.2,
+  4.1, 4.4, 4.2, 4.1, 4.0, 4.1, 4.2, 4.1, 4.0, 4.2,
+  4.1, 4.1, 4.2, 4.3, 4.1, 4.0, 4.1, 4.2, 4.1, 4.1,
+  4.0, 4.2,
+])
+let frametime_ver : signals::Signal[Int] = signals::signal(0)
+
+let bench_items_ref : signals::Ref[Array[BenchResultItem]] = signals::ref_new([])
+let bench_ver : signals::Signal[Int] = signals::signal(0)
+let preview_image_key : signals::Signal[String] = signals::signal("")
+let preview_algo_idx : signals::Signal[Int] = signals::signal(0)
+let preview_split_ratio : signals::Signal[Double] = signals::signal(0.5)
+
+let hud_wid : signals::Ref[Int] = signals::ref_new(0)
+let hud_visible : signals::Signal[Bool] = signals::signal(false)
+
+let hotkey_label : signals::Signal[String] = signals::signal("Ctrl+Alt+S")
+let auto_start_enabled : signals::Signal[Bool] = signals::signal(false)
+let minimize_to_tray : signals::Signal[Bool] = signals::signal(true)
+
+fn accent_blue() -> Int64 {
+  if lg::is_dark() { 0x38BDF8FFL } else { 0x0284C7FFL }
+}
+
+fn accent_blue_soft() -> Int64 {
+  if lg::is_dark() { 0x38BDF824L } else { 0x0284C71AL }
+}
+
+fn accent_emerald() -> Int64 {
+  if lg::is_dark() { 0x34D399FFL } else { 0x059669FFL }
+}
+
+fn accent_emerald_soft() -> Int64 {
+  if lg::is_dark() { 0x34D39924L } else { 0x0596691AL }
+}
+
+fn accent_amber() -> Int64 {
+  if lg::is_dark() { 0xFBBF24FFL } else { 0xD97706FFL }
+}
+
+fn accent_amber_soft() -> Int64 {
+  if lg::is_dark() { 0xFBBF2422L } else { 0xD9770618L }
+}
+
+fn accent_red() -> Int64 {
+  if lg::is_dark() { 0xF87171FFL } else { 0xDC2626FFL }
+}
+
+fn accent_red_soft() -> Int64 {
+  if lg::is_dark() { 0xF8717122L } else { 0xDC262618L }
+}
+
+fn glass_ink_primary() -> Int64 {
+  if lg::is_dark() { 0xF5F7FAFFL } else { 0x111827FFL }
+}
+
+fn glass_ink_secondary() -> Int64 {
+  if lg::is_dark() { 0xC8D0DCFFL } else { 0x4B5563FFL }
+}
+
+fn glass_ink_tertiary() -> Int64 {
+  if lg::is_dark() { 0x8A95A5FFL } else { 0x6B7280FFL }
+}
+
+fn selected_profile() -> ScalingProfile {
+  let id = selected_profile_id.untracked()
+  let all = profiles_ref.v
+  let mut i = 0
+  while i < all.length() {
+    if all[i].id == id { return all[i] }
+    i += 1
+  }
+  if all.length() > 0 { all[0] } else { default_profiles()[0] }
+}
+
+fn update_selected_profile(f : (ScalingProfile) -> ScalingProfile) -> Unit {
+  let id = selected_profile_id.untracked()
+  let all = profiles_ref.v
+  let next : Array[ScalingProfile] = []
+  let mut i = 0
+  while i < all.length() {
+    if all[i].id == id {
+      next.push(f(all[i]))
+    } else {
+      next.push(all[i])
+    }
+    i += 1
+  }
+  profiles_ref.v = next
+  profiles_ver.set(profiles_ver.untracked() + 1)
+  persist_profiles()
+}
+
+fn add_new_profile() -> Unit {
+  let n = profiles_ref.v.length() + 1
+  let id = "profile-\{n}"
+  let base = selected_profile()
+  let created = ScalingProfile::{
+    ..base,
+    id,
+    name: "Profile \{n}",
+    match_exe: "",
+    match_title: "",
+  }
+  let next : Array[ScalingProfile] = []
+  let all = profiles_ref.v
+  let mut i = 0
+  while i < all.length() {
+    next.push(all[i])
+    i += 1
+  }
+  next.push(created)
+  profiles_ref.v = next
+  selected_profile_id.set(id)
+  profiles_ver.set(profiles_ver.untracked() + 1)
+  persist_profiles()
+}
+
+fn delete_selected_profile() -> Unit {
+  let id = selected_profile_id.untracked()
+  if id == "default" { return }
+  let all = profiles_ref.v
+  let next : Array[ScalingProfile] = []
+  let mut i = 0
+  while i < all.length() {
+    if all[i].id != id { next.push(all[i]) }
+    i += 1
+  }
+  if next.length() == 0 {
+    profiles_ref.v = default_profiles()
+  } else {
+    profiles_ref.v = next
+  }
+  selected_profile_id.set(profiles_ref.v[0].id)
+  profiles_ver.set(profiles_ver.untracked() + 1)
+  persist_profiles()
+}
+
+fn add_pipeline_stage(kind : String) -> Unit {
+  update_selected_profile(fn(p) {
+    let next : Array[PipelineStage] = []
+    let mut i = 0
+    while i < p.stages.length() {
+      next.push(p.stages[i])
+      i += 1
+    }
+    let sid = "st-\{next.length() + 1}"
+    next.push(PipelineStage::{
+      id: sid,
+      kind,
+      enabled: true,
+      param_a: 0.55,
+      param_b: 0.0,
+      custom_path: "",
+    })
+    ScalingProfile::{ ..p, stages: next }
+  })
+}
+
+fn toggle_pipeline_stage(idx : Int) -> Unit {
+  update_selected_profile(fn(p) {
+    let next : Array[PipelineStage] = []
+    let mut i = 0
+    while i < p.stages.length() {
+      let s = p.stages[i]
+      if i == idx {
+        next.push(PipelineStage::{ ..s, enabled: !s.enabled })
+      } else {
+        next.push(s)
+      }
+      i += 1
+    }
+    ScalingProfile::{ ..p, stages: next }
+  })
+}
+
+fn cycle_pipeline_stage_kind(idx : Int) -> Unit {
+  update_selected_profile(fn(p) {
+    let next : Array[PipelineStage] = []
+    let mut i = 0
+    while i < p.stages.length() {
+      let s = p.stages[i]
+      if i == idx {
+        next.push(PipelineStage::{ ..s, kind: next_stage_kind(s.kind) })
+      } else {
+        next.push(s)
+      }
+      i += 1
+    }
+    ScalingProfile::{ ..p, stages: next }
+  })
+}
+
+fn set_pipeline_stage_param_a(idx : Int, v : Double) -> Unit {
+  update_selected_profile(fn(p) {
+    let next : Array[PipelineStage] = []
+    let mut i = 0
+    while i < p.stages.length() {
+      let s = p.stages[i]
+      if i == idx {
+        next.push(PipelineStage::{ ..s, param_a: v })
+      } else {
+        next.push(s)
+      }
+      i += 1
+    }
+    ScalingProfile::{ ..p, stages: next }
+  })
+}
+
+fn remove_pipeline_stage(idx : Int) -> Unit {
+  update_selected_profile(fn(p) {
+    if p.stages.length() <= 1 { return p }
+    let next : Array[PipelineStage] = []
+    let mut i = 0
+    while i < p.stages.length() {
+      if i != idx { next.push(p.stages[i]) }
+      i += 1
+    }
+    ScalingProfile::{ ..p, stages: next }
+  })
+}
+
+fn push_frametime_sample(ms : Double) -> Unit {
+  let old = frametime_history_ref.v
+  let next : Array[Double] = []
+  let start = if old.length() >= 32 { old.length() - 31 } else { 0 }
+  let mut i = start
+  while i < old.length() {
+    next.push(old[i])
+    i += 1
+  }
+  next.push(ms)
+  frametime_history_ref.v = next
+  frametime_ver.set(frametime_ver.untracked() + 1)
+}
+
+fn seed_demo_hardware_if_empty() -> Unit {
+  if gpus_ref.v.length() == 0 {
+    gpus_ref.v = [
+      GpuAdapterInfo::{
+        index: 0,
+        name: "NVIDIA GeForce RTX 5080",
+        vram_mb: 16384,
+        vendor: "NVIDIA",
+        supports_nofa: true,
+        supports_metalfx: false,
+      },
+    ]
+    gpus_ver.set(gpus_ver.untracked() + 1)
+  }
+  if displays_ref.v.length() == 0 {
+    displays_ref.v = [
+      DisplayOutputInfo::{
+        index: 0,
+        name: "Primary Display 4K HDR",
+        width: 3840,
+        height: 2160,
+        refresh_hz: 240,
+        hdr_active: true,
+      },
+    ]
+    displays_ver.set(displays_ver.untracked() + 1)
+  }
+  if windows_ref.v.length() == 0 {
+    windows_ref.v = [
+      LiveWindowInfo::{ handle: 1001L, pid: 4120, title: "Elden Ring — Borderless", exe_name: "eldenring.exe", width: 1920, height: 1080, dpi: 96 },
+      LiveWindowInfo::{ handle: 1002L, pid: 5310, title: "mpv — Frieren EP01 [1080p]", exe_name: "mpv.exe", width: 1280, height: 720, dpi: 96 },
+      LiveWindowInfo::{ handle: 1003L, pid: 6204, title: "RetroArch — Chrono Trigger", exe_name: "retroarch.exe", width: 512, height: 448, dpi: 96 },
+    ]
+    windows_ver.set(windows_ver.untracked() + 1)
+  }
+  if bench_items_ref.v.length() == 0 {
+    bench_items_ref.v = [
+      BenchResultItem::{ algo: "fsr1", label: "AMD FSR 1.0 (EASU+RCAS)", src_w: 1280, src_h: 720, dst_w: 2560, dst_h: 1440, gpu_ms: 0.34, psnr_db: 31.8, out_path: "" },
+      BenchResultItem::{ algo: "nis", label: "NVIDIA Image Scaling", src_w: 1280, src_h: 720, dst_w: 2560, dst_h: 1440, gpu_ms: 0.28, psnr_db: 31.4, out_path: "" },
+      BenchResultItem::{ algo: "sgsr", label: "Qualcomm SGSR", src_w: 1280, src_h: 720, dst_w: 2560, dst_h: 1440, gpu_ms: 0.21, psnr_db: 30.9, out_path: "" },
+      BenchResultItem::{ algo: "anime4k", label: "Anime4K Restore+Upscale", src_w: 1280, src_h: 720, dst_w: 2560, dst_h: 1440, gpu_ms: 0.42, psnr_db: 30.2, out_path: "" },
+      BenchResultItem::{ algo: "bcas", label: "Bicubic Catmull-Rom + CAS", src_w: 1280, src_h: 720, dst_w: 2560, dst_h: 1440, gpu_ms: 0.26, psnr_db: 31.5, out_path: "" },
+      BenchResultItem::{ algo: "xbr", label: "Hyllian xBR-lv2", src_w: 1280, src_h: 720, dst_w: 2560, dst_h: 1440, gpu_ms: 0.31, psnr_db: 29.7, out_path: "" },
+      BenchResultItem::{ algo: "integer", label: "Integer Pixel Perfect", src_w: 1280, src_h: 720, dst_w: 2560, dst_h: 1440, gpu_ms: 0.08, psnr_db: 28.4, out_path: "" },
+    ]
+    bench_ver.set(bench_ver.untracked() + 1)
+  }
+}
+
+fn persist_profiles() -> Unit {
+  let dir = ps_data_dir_text()
+  if dir == "" { return }
+  let path = "\{dir}/profiles.json"
+  let _ = ps_write_file_text(path, profiles_to_json(profiles_ref.v))
+}
+
+fn load_persisted_profiles() -> Unit {
+  let dir = ps_data_dir_text()
+  if dir == "" { return }
+  let raw = ps_read_file_text("\{dir}/profiles.json")
+  if raw == "" { return }
+  let loaded = parse_profiles_json(raw)
+  if loaded.length() > 0 {
+    profiles_ref.v = loaded
+    selected_profile_id.set(loaded[0].id)
+    profiles_ver.set(profiles_ver.untracked() + 1)
+  }
+}

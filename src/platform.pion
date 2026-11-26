@@ -1,0 +1,145 @@
+extern "C" fn c_mb_bytes_len(p : Ptr) -> Int = "pion_mb_bytes_len"
+extern "C" fn c_mb_decref(p : Ptr) -> Unit = "moonbit_decref"
+
+extern "C" fn ps_start() -> Int = "ps_start"
+extern "C" fn ps_quit() -> Unit = "ps_quit"
+extern "C" fn ps_set_tray_active(active : Int) -> Unit = "ps_set_tray_active"
+extern "C" fn ps_next_win_clear() -> Unit = "ps_next_win_clear"
+extern "C" fn ps_setup_floating(wid : Int, non_activating : Int, exclude_capture : Int) -> Int = "ps_setup_floating"
+extern "C" fn ps_place_hud(wid : Int, corner : Int, w : Int, h : Int, show : Int) -> Unit = "ps_place_hud"
+extern "C" fn ps_hide_window(wid : Int) -> Unit = "ps_hide_window"
+extern "C" fn ps_move_window(wid : Int) -> Unit = "ps_move_window"
+extern "C" fn ps_invalidate(wid : Int) -> Unit = "ps_invalidate"
+extern "C" fn ps_now_ms() -> Double = "ps_now_ms"
+extern "C" fn ps_engine_stop() -> Unit = "ps_engine_stop"
+extern "C" fn ps_engine_toggle_split(on : Int, pos : Double) -> Unit = "ps_engine_toggle_split"
+
+extern "C" fn c_ps_args() -> Ptr = "ps_args"
+extern "C" fn c_ps_platform_info() -> Ptr = "ps_platform_info"
+extern "C" fn c_ps_data_dir() -> Ptr = "ps_data_dir"
+extern "C" fn c_ps_list_windows() -> Ptr = "ps_list_windows"
+extern "C" fn c_ps_list_gpus() -> Ptr = "ps_list_gpus"
+extern "C" fn c_ps_list_displays() -> Ptr = "ps_list_displays"
+extern "C" fn c_ps_engine_telemetry() -> Ptr = "ps_engine_telemetry"
+extern "C" fn c_ps_set_menu(s : Ptr, sl : Int64) -> Unit = "pion_ps_set_menu"
+extern "C" fn c_ps_snap_window(wid : Int, p : Ptr, pl : Int64) -> Int = "pion_ps_snap_window"
+extern "C" fn c_ps_write_file(p : Ptr, pl : Int64, d : Ptr, dl : Int64) -> Int = "pion_ps_write_file"
+extern "C" fn c_ps_read_file(p : Ptr, pl : Int64) -> Ptr = "pion_ps_read_file"
+extern "C" fn c_ps_engine_start(target_hwnd : Int64, cfg : Ptr, cfgl : Int64) -> Int = "pion_ps_engine_start"
+extern "C" fn c_ps_engine_bench(out_dir : Ptr, outl : Int64, src_w : Int, src_h : Int, dst_w : Int, dst_h : Int) -> Ptr = "pion_ps_engine_bench"
+extern "C" fn c_ps_engine_preview_png(algo : Ptr, al : Int64, sharpness : Double, split_pos : Double) -> Ptr = "pion_ps_engine_preview_png"
+extern "C" fn c_ps_stdout(s : Ptr, sl : Int64) -> Unit = "pion_ps_stdout"
+
+fn take_mb_bytes(p : Ptr) -> Bytes {
+  let n = c_mb_bytes_len(p)
+  let b = if n > 0 { bytes_from_ptr(p, n) } else { "".to_bytes() }
+  c_mb_decref(p)
+  b
+}
+
+fn int_to_char(cp : Int) -> Char {
+  if cp >= 0 && cp <= 0x10FFFF && (cp < 0xD800 || cp > 0xDFFF) {
+    cp.unsafe_to_char()
+  } else {
+    '\u{FFFD}'
+  }
+}
+
+fn text_of(b : Bytes) -> String {
+  let sb = StringBuilder::new()
+  let n = b.length()
+  let mut i = 0
+  while i < n {
+    let c0 = b[i].to_int()
+    if c0 < 0x80 {
+      sb.write_char(int_to_char(c0))
+      i += 1
+    } else if (c0 & 0xE0) == 0xC0 && i + 1 < n {
+      let c1 = b[i + 1].to_int()
+      if (c1 & 0xC0) == 0x80 {
+        sb.write_char(int_to_char(((c0 & 0x1F) << 6) | (c1 & 0x3F)))
+        i += 2
+      } else {
+        sb.write_char('\u{FFFD}')
+        i += 1
+      }
+    } else if (c0 & 0xF0) == 0xE0 && i + 2 < n {
+      let c1 = b[i + 1].to_int()
+      let c2 = b[i + 2].to_int()
+      if (c1 & 0xC0) == 0x80 && (c2 & 0xC0) == 0x80 {
+        sb.write_char(int_to_char(((c0 & 0x0F) << 12) | ((c1 & 0x3F) << 6) | (c2 & 0x3F)))
+        i += 3
+      } else {
+        sb.write_char('\u{FFFD}')
+        i += 1
+      }
+    } else if (c0 & 0xF8) == 0xF0 && i + 3 < n {
+      let c1 = b[i + 1].to_int()
+      let c2 = b[i + 2].to_int()
+      let c3 = b[i + 3].to_int()
+      if (c1 & 0xC0) == 0x80 && (c2 & 0xC0) == 0x80 && (c3 & 0xC0) == 0x80 {
+        sb.write_char(int_to_char(((c0 & 0x07) << 18) | ((c1 & 0x3F) << 12) | ((c2 & 0x3F) << 6) | (c3 & 0x3F)))
+        i += 4
+      } else {
+        sb.write_char('\u{FFFD}')
+        i += 1
+      }
+    } else {
+      sb.write_char('\u{FFFD}')
+      i += 1
+    }
+  }
+  sb.to_string()
+}
+
+fn ps_args_text() -> String { text_of(take_mb_bytes(c_ps_args())) }
+fn ps_platform_info_text() -> String { text_of(take_mb_bytes(c_ps_platform_info())) }
+fn ps_data_dir_text() -> String { text_of(take_mb_bytes(c_ps_data_dir())) }
+fn ps_list_windows_text() -> String { text_of(take_mb_bytes(c_ps_list_windows())) }
+fn ps_list_gpus_text() -> String { text_of(take_mb_bytes(c_ps_list_gpus())) }
+fn ps_list_displays_text() -> String { text_of(take_mb_bytes(c_ps_list_displays())) }
+fn ps_engine_telemetry_text() -> String { text_of(take_mb_bytes(c_ps_engine_telemetry())) }
+
+fn ps_set_menu_text(spec : String) -> Unit {
+  let b = spec.to_bytes()
+  c_ps_set_menu(bytes_data_ptr(b), b.length().to_int64())
+}
+
+fn ps_snap_window_path(wid : Int, path : String) -> Bool {
+  let b = path.to_bytes()
+  c_ps_snap_window(wid, bytes_data_ptr(b), b.length().to_int64()) != 0
+}
+
+fn ps_write_file_bytes(path : String, data : Bytes) -> Bool {
+  let pb = path.to_bytes()
+  c_ps_write_file(bytes_data_ptr(pb), pb.length().to_int64(), bytes_data_ptr(data), data.length().to_int64()) != 0
+}
+
+fn ps_write_file_text(path : String, content : String) -> Bool {
+  ps_write_file_bytes(path, content.to_bytes())
+}
+
+fn ps_read_file_text(path : String) -> String {
+  let pb = path.to_bytes()
+  text_of(take_mb_bytes(c_ps_read_file(bytes_data_ptr(pb), pb.length().to_int64())))
+}
+
+fn ps_engine_start_profile(target_hwnd : Int64, cfg_json : String) -> Bool {
+  let b = cfg_json.to_bytes()
+  c_ps_engine_start(target_hwnd, bytes_data_ptr(b), b.length().to_int64()) != 0
+}
+
+fn ps_engine_bench_run(out_dir : String, src_w : Int, src_h : Int, dst_w : Int, dst_h : Int) -> String {
+  let b = out_dir.to_bytes()
+  text_of(take_mb_bytes(c_ps_engine_bench(bytes_data_ptr(b), b.length().to_int64(), src_w, src_h, dst_w, dst_h)))
+}
+
+fn ps_engine_preview_png_bytes(algo : String, sharpness : Double, split_pos : Double) -> Bytes {
+  let b = algo.to_bytes()
+  take_mb_bytes(c_ps_engine_preview_png(bytes_data_ptr(b), b.length().to_int64(), sharpness, split_pos))
+}
+
+fn ps_println(line : String) -> Unit {
+  let b = line.to_bytes()
+  c_ps_stdout(bytes_data_ptr(b), b.length().to_int64())
+}

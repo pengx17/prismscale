@@ -1,0 +1,449 @@
+import "host"
+import "hostapi"
+import "json"
+import "lg"
+import "signals"
+import "ui"
+import "view"
+
+fn sync_tray_menu() -> Unit {
+  let scale_lbl = if scaling_active.untracked() { "Stop Scaling (\{hotkey_label.untracked()})" } else { "Start Scaling (\{hotkey_label.untracked()})" }
+  let hud_lbl = if hud_visible.untracked() { "Hide Telemetry HUD" } else { "Show Telemetry HUD" }
+  let spec = "toggle-scale\t\{scale_lbl}\n" +
+    "-\n" +
+    "toggle-hud\t\{hud_lbl}\n" +
+    "refresh-windows\tRefresh Running Windows\n" +
+    "show-main\tOpen PrismScale\n" +
+    "-\n" +
+    "toggle-theme\tToggle Dark / Light\n" +
+    "-\n" +
+    "quit\tQuit PrismScale\n"
+  ps_set_menu_text(spec)
+}
+
+fn show_hud_window() -> Unit {
+  if hud_wid.v <= 0 {
+    ps_next_win_clear()
+    let wid = ui::window_open_here("hud")
+    if wid <= 0 { return }
+    hud_wid.v = wid
+    let _ = ps_setup_floating(wid, 1, 1)
+  }
+  hud_visible.set(true)
+  ps_place_hud(hud_wid.v, 0, hud_win_w.to_int(), hud_win_h.to_int(), 1)
+  ps_invalidate(hud_wid.v)
+  sync_tray_menu()
+}
+
+fn hide_hud_window() -> Unit {
+  if hud_wid.v > 0 {
+    ps_hide_window(hud_wid.v)
+  }
+  hud_visible.set(false)
+  sync_tray_menu()
+}
+
+fn toggle_hud_window() -> Unit {
+  if hud_visible.untracked() { hide_hud_window() } else { show_hud_window() }
+}
+
+fn toggle_theme() -> Unit {
+  let next = !app_dark.untracked()
+  app_dark.set(next)
+  lg::set_dark(Some(next))
+  ps_invalidate(0)
+  if hud_wid.v > 0 { ps_invalidate(hud_wid.v) }
+}
+
+fn refresh_hardware_and_windows() -> Unit {
+  let w_raw = ps_list_windows_text()
+  let wins = parse_windows_json(w_raw)
+  if wins.length() > 0 {
+    windows_ref.v = wins
+    if selected_window_handle.untracked() == 0L {
+      selected_window_handle.set(wins[0].handle)
+    }
+    windows_ver.set(windows_ver.untracked() + 1)
+  }
+  let g_raw = ps_list_gpus_text()
+  let gpus = parse_gpus_json(g_raw)
+  if gpus.length() > 0 {
+    gpus_ref.v = gpus
+    gpus_ver.set(gpus_ver.untracked() + 1)
+  }
+  let d_raw = ps_list_displays_text()
+  let disps = parse_displays_json(d_raw)
+  if disps.length() > 0 {
+    displays_ref.v = disps
+    displays_ver.set(displays_ver.untracked() + 1)
+  }
+  seed_demo_hardware_if_empty()
+}
+
+fn refresh_preview_image() -> Unit {
+  let p = selected_profile()
+  let mut algo = "fsr1"
+  let mut sharp = 0.65
+  let mut i = 0
+  while i < p.stages.length() {
+    if p.stages[i].enabled {
+      algo = p.stages[i].kind
+      sharp = p.stages[i].param_a
+      break
+    }
+    i += 1
+  }
+  let split = preview_split_ratio.untracked()
+  let png = ps_engine_preview_png_bytes(algo, sharp, split)
+  if png.length() > 8 {
+    let old = preview_image_key.untracked()
+    let next_key = "ab-\{algo}-\{(sharp * 100.0).to_int()}-\{(split * 100.0).to_int()}"
+    ui::add_image(next_key, png)
+    preview_image_key.set(next_key)
+    if old != "" && old != next_key {
+      ui::forget_image(old)
+    }
+  }
+}
+
+fn start_scaling_now() -> Unit {
+  if scaling_active.untracked() { return }
+  let p = selected_profile()
+  let target = selected_window_handle.untracked()
+  let cfg = profile_to_json(p)
+  let ok = ps_engine_start_profile(target, cfg)
+  if ok {
+    scaling_active.set(true)
+    ps_set_tray_active(1)
+    banner_text.set("")
+    if p.draw_hud { show_hud_window() }
+  } else {
+    banner_text.set("Select a visible target window first, or press \{hotkey_label.untracked()} while focused on the game window.")
+  }
+  sync_tray_menu()
+}
+
+fn stop_scaling_now() -> Unit {
+  ps_engine_stop()
+  scaling_active.set(false)
+  ps_set_tray_active(0)
+  telemetry_ref.v = empty_telemetry()
+  telemetry_ver.set(telemetry_ver.untracked() + 1)
+  sync_tray_menu()
+}
+
+fn toggle_scaling_now() -> Unit {
+  if scaling_active.untracked() { stop_scaling_now() } else { start_scaling_now() }
+}
+
+fn run_gpu_benchmark_in_app() -> Unit {
+  let dir = ps_data_dir_text()
+  let out_dir = if dir != "" { "\{dir}/bench" } else { "" }
+  let raw = ps_engine_bench_run(out_dir, 960, 540, 1920, 1080)
+  match json_of(raw) {
+    Some(json::Json::Object(o)) => {
+      let arr = jarr(o, "results")
+      let items : Array[BenchResultItem] = []
+      let mut i = 0
+      while i < arr.length() {
+        match arr[i] {
+          json::Json::Object(ro) =>
+            items.push(BenchResultItem::{
+              algo: jstr(ro, "algo", ""),
+              label: jstr(ro, "label", ""),
+              src_w: jint(ro, "src_w", 960),
+              src_h: jint(ro, "src_h", 540),
+              dst_w: jint(ro, "dst_w", 1920),
+              dst_h: jint(ro, "dst_h", 1080),
+              gpu_ms: jnum(ro, "gpu_ms", 0.0),
+              psnr_db: jnum(ro, "psnr_db", 0.0),
+              out_path: jstr(ro, "out_path", ""),
+            })
+          _ => ()
+        }
+        i += 1
+      }
+      if items.length() > 0 {
+        bench_items_ref.v = items
+        bench_ver.set(bench_ver.untracked() + 1)
+        banner_text.set("GPU benchmark complete on \{jstr(o, "gpu", gpu_backend_label.untracked())} (\{items.length()} algorithms).")
+      }
+    }
+    _ => ()
+  }
+  refresh_preview_image()
+}
+
+fn handle_native_message(payload : String) -> Unit {
+  let o = match json_of(payload) {
+    Some(json::Json::Object(o)) => o
+    _ => return
+  }
+  match jstr(o, "do", "") {
+    "menu" =>
+      match jstr(o, "item", "") {
+        "toggle-scale" => toggle_scaling_now()
+        "toggle-hud" => toggle_hud_window()
+        "refresh-windows" => refresh_hardware_and_windows()
+        "show-main" => { let _ = ui::window_front_here(0) }
+        "toggle-theme" => toggle_theme()
+        "quit" => ps_quit()
+        _ => ()
+      }
+    "hotkey" => toggle_scaling_now()
+    "close" => {
+      let wid = jint(o, "wid", -1)
+      if wid == hud_wid.v { hide_hud_window() }
+    }
+    "telemetry" => {
+      let t = parse_telemetry_obj(o)
+      telemetry_ref.v = t
+      scaling_active.set(t.active)
+      telemetry_ver.set(telemetry_ver.untracked() + 1)
+      if t.frame_time_ms > 0.0 {
+        push_frametime_sample(t.frame_time_ms)
+      }
+      if hud_wid.v > 0 { ps_invalidate(hud_wid.v) }
+    }
+    "engine_stopped" => {
+      scaling_active.set(false)
+      ps_set_tray_active(0)
+      telemetry_ref.v = empty_telemetry()
+      telemetry_ver.set(telemetry_ver.untracked() + 1)
+      sync_tray_menu()
+    }
+    "auto_match" => {
+      let exe = jstr(o, "exe", "")
+      let title = jstr(o, "title", "")
+      let hwnd = jint64(o, "handle", 0L)
+      match match_profile_for_window(profiles_ref.v, exe, title) {
+        Some(p) => {
+          selected_profile_id.set(p.id)
+          if hwnd != 0L { selected_window_handle.set(hwnd) }
+          if p.auto_scale && !scaling_active.untracked() {
+            start_scaling_now()
+          }
+        }
+        None => ()
+      }
+    }
+    _ => ()
+  }
+}
+
+fn load_platform_info() -> Unit {
+  match json_of(ps_platform_info_text()) {
+    Some(json::Json::Object(o)) => {
+      platform_os.set(jstr(o, "os", "Desktop"))
+      platform_arch.set(jstr(o, "arch", "native"))
+      gpu_backend_label.set(jstr(o, "backend", "GPU"))
+    }
+    _ => ()
+  }
+}
+
+fn seed_live_demo_telemetry() -> Unit {
+  telemetry_ref.v = EngineTelemetry::{
+    active: true,
+    target_title: "Elden Ring — Borderless",
+    target_exe: "eldenring.exe",
+    src_w: 1920,
+    src_h: 1080,
+    dst_w: 3840,
+    dst_h: 2160,
+    capture_fps: 120.0,
+    output_fps: 240.0,
+    frame_time_ms: 4.16,
+    capture_ms: 0.14,
+    upscale_ms: 0.34,
+    flow_ms: 0.0,
+    present_ms: 0.11,
+    vram_mb: 38.4,
+    mpo_active: true,
+    hdr_active: true,
+    dropped_frames: 0,
+    backend_name: gpu_backend_label.untracked(),
+    error: "",
+  }
+  scaling_active.set(true)
+  telemetry_ver.set(telemetry_ver.untracked() + 1)
+}
+
+fn run_gpu_shots(out_dir : String, prefix : String) -> Unit {
+  let save_png = fn(name : String, res : Option[Bytes]) -> Unit {
+    let ok = match res {
+      Some(b) => ps_write_file_bytes("\{out_dir}/\{prefix}-\{name}.png", b)
+      None => false
+    }
+    ps_println("shot \{prefix}-\{name}: \{ok}")
+  }
+
+  lg::set_dark(Some(true))
+  app_dark.set(true)
+  refresh_hardware_and_windows()
+  run_gpu_benchmark_in_app()
+  banner_text.set("")
+  active_tab.set(0)
+
+  ui::take_picture(
+    "console-pipeline",
+    1080.0,
+    fn(root) {
+      ui::set_tree_theme(fn() { lg::ui_theme() })
+      let _ = root.height(view::Live::Is(Some(720.0)))
+      build_main_window(root)
+    },
+    fn(b1) {
+      save_png("console-pipeline", b1)
+      active_tab.set(1)
+      ui::take_picture(
+        "console-fg",
+        1080.0,
+        fn(root) {
+          ui::set_tree_theme(fn() { lg::ui_theme() })
+          let _ = root.height(view::Live::Is(Some(720.0)))
+          build_main_window(root)
+        },
+        fn(b2) {
+          save_png("console-fg", b2)
+          active_tab.set(3)
+          ui::take_picture(
+            "console-preview",
+            1080.0,
+            fn(root) {
+              ui::set_tree_theme(fn() { lg::ui_theme() })
+              let _ = root.height(view::Live::Is(Some(720.0)))
+              build_main_window(root)
+            },
+            fn(b3) {
+              save_png("console-preview", b3)
+              seed_live_demo_telemetry()
+              ui::take_picture(
+                "hud",
+                hud_win_w,
+                fn(root) {
+                  ui::set_tree_theme(fn() { lg::ui_theme() })
+                  let _ = root.height(view::Live::Is(Some(hud_win_h))).ground(view::Live::Is(0x0D1117FFL))
+                  build_hud_content(root)
+                },
+                fn(b4) {
+                  save_png("hud", b4)
+                  ps_quit()
+                },
+                scale=2.0,
+              )
+            },
+            scale=2.0,
+          )
+        },
+        scale=2.0,
+      )
+    },
+    scale=2.0,
+  )
+}
+
+pub fn main(_world : World) -> Int {
+  host::install()
+  load_platform_info()
+  lg::set_dark(Some(true))
+
+  let args = ps_args_text().split("\n")
+  if args.length() > 0 && args[0] == "--list-gpus" {
+    ps_println(ps_list_gpus_text())
+    return 0
+  }
+  if args.length() > 0 && args[0] == "--list-displays" {
+    ps_println(ps_list_displays_text())
+    return 0
+  }
+  if args.length() > 0 && args[0] == "--list-windows" {
+    ps_println(ps_list_windows_text())
+    return 0
+  }
+  if args.length() > 0 && args[0] == "--bench-gpu" {
+    let out_dir = if args.length() > 1 { args[1] } else { "" }
+    let res = ps_engine_bench_run(out_dir, 960, 540, 1920, 1080)
+    ps_println(res)
+    match json_of(res) {
+      Some(json::Json::Object(o)) => return if jbool(o, "ok", false) { 0 } else { 1 }
+      _ => return 1
+    }
+  }
+
+  let snap_gpu_dir = if args.length() > 2 && args[0] == "--snap-gpu" { args[1] } else { "" }
+  let snap_gpu_prefix = if args.length() > 2 && args[0] == "--snap-gpu" { args[2] } else { "shot" }
+  let snap_live_dir = if args.length() > 1 && args[0] == "--snap-live" { args[1] } else { "" }
+
+  load_persisted_profiles()
+  refresh_hardware_and_windows()
+
+  let tray = ps_start()
+  tray_ready.set(tray != 0)
+
+  ui::on_message_said("ps", fn(payload, _bytes) {
+    handle_native_message(payload)
+    true
+  })
+
+  ui::set_window_tree(fn(_wid, what) {
+    let build = if what == "hud" { hud_window_tree } else { build_main_window }
+    fn(root) {
+      ui::set_tree_theme(fn() { lg::ui_theme() })
+      build(root)
+    }
+  })
+
+  ui::when_window_closed(fn(wid) {
+    if wid == hud_wid.v {
+      hud_wid.v = 0
+      hud_visible.set(false)
+      sync_tray_menu()
+    }
+  })
+
+  sync_tray_menu()
+  if snap_gpu_dir != "" {
+    hostapi::window_hold()
+  }
+  hostapi::window_setup(90.0, 60.0, 1080.0, 720.0, false)
+
+  let booted : signals::Ref[Bool] = signals::ref_new(false)
+  let snap_step : signals::Ref[Int] = signals::ref_new(0)
+  let _ = ui::on_before_frame(fn() {
+    if !booted.v {
+      booted.v = true
+      if snap_gpu_dir != "" {
+        run_gpu_shots(snap_gpu_dir, snap_gpu_prefix)
+        return
+      }
+      refresh_preview_image()
+      if snap_live_dir != "" {
+        run_gpu_benchmark_in_app()
+        banner_text.set("")
+        seed_live_demo_telemetry()
+        show_hud_window()
+        active_tab.set(0)
+      }
+    } else if snap_live_dir != "" {
+      snap_step.v = snap_step.v + 1
+      if snap_step.v == 14 {
+        let s0 = ps_snap_window_path(0, "\{snap_live_dir}/win-console-pipeline.png")
+        let s1 = if hud_wid.v > 0 { ps_snap_window_path(hud_wid.v, "\{snap_live_dir}/win-hud.png") } else { false }
+        ps_println("snap-live-1: pipeline=\{s0} hud=\{s1}")
+        active_tab.set(3)
+        ps_invalidate(0)
+      } else if snap_step.v == 40 {
+        let s2 = ps_snap_window_path(0, "\{snap_live_dir}/win-console-preview.png")
+        ps_println("snap-live-2: preview=\{s2}")
+        ps_quit()
+      } else {
+        ps_invalidate(0)
+        if hud_wid.v > 0 { ps_invalidate(hud_wid.v) }
+      }
+    }
+  })
+
+  ui::run("PrismScale", build_main_window, theme=fn() { lg::ui_theme() })
+  0
+}

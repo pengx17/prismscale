@@ -1,0 +1,4 @@
+deps/
+out/
+*.png
+.DS_Store

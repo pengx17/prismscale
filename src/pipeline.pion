@@ -1,0 +1,460 @@
+fn stage_kind_label(kind : String) -> String {
+  if kind == "fsr1" {
+    "AMD FSR 1.0"
+  } else if kind == "nis" {
+    "NVIDIA NIS"
+  } else if kind == "sgsr" {
+    "Qualcomm SGSR"
+  } else if kind == "anime4k" {
+    "Anime4K"
+  } else if kind == "bcas" {
+    "Bicubic CAS"
+  } else if kind == "xbr" {
+    "xBR-lv2"
+  } else if kind == "integer" {
+    "Integer Pixel"
+  } else if kind == "nearest" {
+    "Nearest"
+  } else if kind == "metalfx" {
+    "Apple MetalFX"
+  } else if kind == "cas" {
+    "AMD CAS Sharpen"
+  } else if kind == "custom" {
+    "Custom Shader (.hlsl)"
+  } else {
+    kind
+  }
+}
+
+fn stage_kind_tag(kind : String) -> String {
+  if kind == "fsr1" {
+    "EASU+RCAS"
+  } else if kind == "nis" {
+    "6-TAP"
+  } else if kind == "sgsr" {
+    "EDGE"
+  } else if kind == "anime4k" {
+    "LINEART"
+  } else if kind == "bcas" {
+    "CATMULL"
+  } else if kind == "xbr" {
+    "PIXEL-ART"
+  } else if kind == "integer" {
+    "EXACT-N×"
+  } else if kind == "nearest" {
+    "POINT"
+  } else if kind == "metalfx" {
+    "APPLE-HW"
+  } else if kind == "cas" {
+    "SHARPEN"
+  } else if kind == "custom" {
+    "HOT-LOAD"
+  } else {
+    "PASS"
+  }
+}
+
+fn stage_kind_desc(kind : String) -> String {
+  if kind == "fsr1" {
+    "Edge-Adaptive Spatial Upscaling + Robust Contrast Adaptive Sharpening"
+  } else if kind == "nis" {
+    "Directional 6-tap scaling with adaptive high-frequency sharpening"
+  } else if kind == "sgsr" {
+    "Single-pass 12-tap edge-directed super resolution with low ALU cost"
+  } else if kind == "anime4k" {
+    "Line-thinning & gradient restoration tuned for anime, cel-shaded & 2D art"
+  } else if kind == "bcas" {
+    "16-tap Catmull-Rom bicubic interpolation paired with CAS sharpening"
+  } else if kind == "xbr" {
+    "Edge-directed diagonal interpolation for retro pixel art & sprites"
+  } else if kind == "integer" {
+    "Strict integer pixel duplication with crisp black border centering"
+  } else if kind == "nearest" {
+    "Direct nearest-neighbor sampling with zero filtering blur"
+  } else if kind == "metalfx" {
+    "Apple Silicon native MetalFX Spatial Scaler (auto-falls back to FSR1 on Win)"
+  } else if kind == "cas" {
+    "Post-pass Contrast Adaptive Sharpening without halo ringing"
+  } else if kind == "custom" {
+    "User HLSL/Magpie compute shader hot-reloaded on save"
+  } else {
+    "GPU compute shader pass"
+  }
+}
+
+fn stage_param_a_label(kind : String) -> String {
+  if kind == "anime4k" {
+    "Line Strength"
+  } else if kind == "integer" || kind == "nearest" || kind == "xbr" {
+    "Crispness"
+  } else {
+    "Sharpness"
+  }
+}
+
+fn all_stage_kinds() -> Array[String] {
+  ["fsr1", "nis", "sgsr", "anime4k", "bcas", "xbr", "integer", "cas", "metalfx", "nearest"]
+}
+
+fn next_stage_kind(cur : String) -> String {
+  let all = all_stage_kinds()
+  let mut i = 0
+  while i < all.length() {
+    if all[i] == cur {
+      return all[(i + 1) % all.length()]
+    }
+    i += 1
+  }
+  "fsr1"
+}
+
+fn fg_engine_label(eng : String) -> String {
+  if eng == "off" {
+    "Off"
+  } else if eng == "auto_of" {
+    "Hardware Optical Flow (Auto)"
+  } else if eng == "nofa" {
+    "NVIDIA Optical Flow (NVOFA)"
+  } else if eng == "ffx_of" {
+    "AMD FidelityFX Optical Flow"
+  } else if eng == "vt_frc" {
+    "Apple VTFrameProcessor"
+  } else if eng == "dml_rife" {
+    "DirectML RIFE v4 Lite (Plugin)"
+  } else {
+    eng
+  }
+}
+
+fn next_fg_engine(cur : String) -> String {
+  let all = ["off", "auto_of", "nofa", "ffx_of", "vt_frc", "dml_rife"]
+  let mut i = 0
+  while i < all.length() {
+    if all[i] == cur { return all[(i + 1) % all.length()] }
+    i += 1
+  }
+  "off"
+}
+
+fn capture_api_label(api : String) -> String {
+  if api == "wgc" {
+    "WGC (Zero-Copy HDR)"
+  } else if api == "dxgi" {
+    "DXGI Desktop Dup"
+  } else if api == "gdi" {
+    "GDI Compatibility"
+  } else if api == "sck" {
+    "ScreenCaptureKit (macOS)"
+  } else {
+    api
+  }
+}
+
+fn next_capture_api(cur : String) -> String {
+  let all = ["wgc", "dxgi", "gdi", "sck"]
+  let mut i = 0
+  while i < all.length() {
+    if all[i] == cur { return all[(i + 1) % all.length()] }
+    i += 1
+  }
+  "wgc"
+}
+
+fn sync_mode_label(mode : String) -> String {
+  if mode == "vrr" {
+    "VRR / G-Sync (Allow Tearing)"
+  } else if mode == "vsync" {
+    "VSync (Waitable Flip)"
+  } else if mode == "half" {
+    "Half Refresh VSync"
+  } else if mode == "off" {
+    "Uncapped (Low Latency)"
+  } else {
+    mode
+  }
+}
+
+fn next_sync_mode(cur : String) -> String {
+  let all = ["vrr", "vsync", "half", "off"]
+  let mut i = 0
+  while i < all.length() {
+    if all[i] == cur { return all[(i + 1) % all.length()] }
+    i += 1
+  }
+  "vrr"
+}
+
+fn hdr_mode_label(mode : String) -> String {
+  if mode == "auto" {
+    "Auto (FP16 scRGB + White Norm)"
+  } else if mode == "force_hdr" {
+    "Force HDR10 / scRGB"
+  } else if mode == "sdr_clamp" {
+    "SDR Clamped (sRGB)"
+  } else {
+    mode
+  }
+}
+
+fn next_hdr_mode(cur : String) -> String {
+  let all = ["auto", "force_hdr", "sdr_clamp"]
+  let mut i = 0
+  while i < all.length() {
+    if all[i] == cur { return all[(i + 1) % all.length()] }
+    i += 1
+  }
+  "auto"
+}
+
+fn default_profiles() -> Array[ScalingProfile] {
+  [
+    ScalingProfile::{
+      id: "default",
+      name: "Default (3D Games)",
+      match_exe: "",
+      match_title: "",
+      auto_scale: false,
+      auto_delay_ms: 0,
+      scaling_mode: "auto",
+      fit_mode: "aspect",
+      scale_factor: 1.5,
+      windowed_mode: false,
+      resize_before: false,
+      stages: [
+        PipelineStage::{ id: "s1", kind: "fsr1", enabled: true, param_a: 0.65, param_b: 0.0, custom_path: "" },
+        PipelineStage::{ id: "s2", kind: "cas", enabled: false, param_a: 0.35, param_b: 0.0, custom_path: "" },
+      ],
+      fg_engine: "off",
+      fg_mode: "fixed",
+      fg_multiplier: 2,
+      fg_target_fps: 240,
+      fg_flow_scale: 75,
+      fg_quality: "balanced",
+      fg_hud_protect: true,
+      capture_api: "wgc",
+      queue_target: 1,
+      sync_mode: "vrr",
+      max_latency: 1,
+      vrr_support: true,
+      hdr_mode: "auto",
+      draw_hud: true,
+      cursor_clip: false,
+      cursor_scale: false,
+      cursor_hide: false,
+      cursor_decouple: true,
+      gpu_index: 0,
+      display_index: 0,
+      crop_enabled: false,
+      crop_left: 0,
+      crop_top: 0,
+      crop_right: 0,
+      crop_bottom: 0,
+      split_compare: true,
+      split_pos: 0.5,
+    },
+    ScalingProfile::{
+      id: "anime",
+      name: "Anime & Visual Novels",
+      match_exe: "mpv.exe",
+      match_title: "",
+      auto_scale: true,
+      auto_delay_ms: 400,
+      scaling_mode: "auto",
+      fit_mode: "aspect",
+      scale_factor: 2.0,
+      windowed_mode: false,
+      resize_before: false,
+      stages: [
+        PipelineStage::{ id: "a1", kind: "anime4k", enabled: true, param_a: 0.72, param_b: 0.0, custom_path: "" },
+        PipelineStage::{ id: "a2", kind: "cas", enabled: true, param_a: 0.25, param_b: 0.0, custom_path: "" },
+      ],
+      fg_engine: "auto_of",
+      fg_mode: "fixed",
+      fg_multiplier: 2,
+      fg_target_fps: 120,
+      fg_flow_scale: 85,
+      fg_quality: "quality",
+      fg_hud_protect: true,
+      capture_api: "wgc",
+      queue_target: 1,
+      sync_mode: "vrr",
+      max_latency: 1,
+      vrr_support: true,
+      hdr_mode: "auto",
+      draw_hud: true,
+      cursor_clip: false,
+      cursor_scale: false,
+      cursor_hide: true,
+      cursor_decouple: true,
+      gpu_index: 0,
+      display_index: 0,
+      crop_enabled: false,
+      crop_left: 0,
+      crop_top: 0,
+      crop_right: 0,
+      crop_bottom: 0,
+      split_compare: false,
+      split_pos: 0.5,
+    },
+    ScalingProfile::{
+      id: "pixel",
+      name: "Retro & Pixel Art",
+      match_exe: "retroarch.exe",
+      match_title: "",
+      auto_scale: false,
+      auto_delay_ms: 0,
+      scaling_mode: "auto",
+      fit_mode: "integer",
+      scale_factor: 2.0,
+      windowed_mode: false,
+      resize_before: false,
+      stages: [
+        PipelineStage::{ id: "p1", kind: "integer", enabled: true, param_a: 1.0, param_b: 0.0, custom_path: "" },
+      ],
+      fg_engine: "off",
+      fg_mode: "fixed",
+      fg_multiplier: 2,
+      fg_target_fps: 120,
+      fg_flow_scale: 100,
+      fg_quality: "balanced",
+      fg_hud_protect: true,
+      capture_api: "wgc",
+      queue_target: 1,
+      sync_mode: "vsync",
+      max_latency: 1,
+      vrr_support: true,
+      hdr_mode: "sdr_clamp",
+      draw_hud: false,
+      cursor_clip: true,
+      cursor_scale: false,
+      cursor_hide: true,
+      cursor_decouple: true,
+      gpu_index: 0,
+      display_index: 0,
+      crop_enabled: false,
+      crop_left: 0,
+      crop_top: 0,
+      crop_right: 0,
+      crop_bottom: 0,
+      split_compare: false,
+      split_pos: 0.5,
+    },
+    ScalingProfile::{
+      id: "hdr-240",
+      name: "4K 240Hz Competitive",
+      match_exe: "",
+      match_title: "",
+      auto_scale: false,
+      auto_delay_ms: 0,
+      scaling_mode: "auto",
+      fit_mode: "aspect",
+      scale_factor: 1.33,
+      windowed_mode: false,
+      resize_before: false,
+      stages: [
+        PipelineStage::{ id: "c1", kind: "nis", enabled: true, param_a: 0.45, param_b: 0.0, custom_path: "" },
+      ],
+      fg_engine: "nofa",
+      fg_mode: "adaptive",
+      fg_multiplier: 2,
+      fg_target_fps: 237,
+      fg_flow_scale: 65,
+      fg_quality: "performance",
+      fg_hud_protect: true,
+      capture_api: "wgc",
+      queue_target: 1,
+      sync_mode: "vrr",
+      max_latency: 1,
+      vrr_support: true,
+      hdr_mode: "auto",
+      draw_hud: true,
+      cursor_clip: true,
+      cursor_scale: false,
+      cursor_hide: false,
+      cursor_decouple: true,
+      gpu_index: 0,
+      display_index: 0,
+      crop_enabled: false,
+      crop_left: 0,
+      crop_top: 0,
+      crop_right: 0,
+      crop_bottom: 0,
+      split_compare: false,
+      split_pos: 0.5,
+    },
+  ]
+}
+
+fn active_stage_summary(p : ScalingProfile) -> String {
+  let sb = StringBuilder::new()
+  let mut count = 0
+  let mut i = 0
+  while i < p.stages.length() {
+    if p.stages[i].enabled {
+      if count > 0 { sb.write_string(" → ") }
+      sb.write_string(stage_kind_label(p.stages[i].kind))
+      count += 1
+    }
+    i += 1
+  }
+  if count == 0 {
+    "Pass-through"
+  } else {
+    sb.to_string()
+  }
+}
+
+fn match_profile_for_window(profiles : Array[ScalingProfile], exe_name : String, title : String) -> Option[ScalingProfile] {
+  let mut i = 0
+  while i < profiles.length() {
+    let p = profiles[i]
+    if p.id != "default" {
+      let exe_hit = p.match_exe != "" && str_contains_ci(exe_name, p.match_exe)
+      let title_hit = p.match_title != "" && str_contains_ci(title, p.match_title)
+      if exe_hit || title_hit {
+        return Some(p)
+      }
+    }
+    i += 1
+  }
+  None
+}
+
+fn compute_output_rect(
+  src_w : Int,
+  src_h : Int,
+  dst_w : Int,
+  dst_h : Int,
+  fit_mode : String,
+  scaling_mode : String,
+  scale_factor : Double,
+) -> (Int, Int, Int, Int) {
+  if src_w <= 0 || src_h <= 0 || dst_w <= 0 || dst_h <= 0 {
+    return (0, 0, dst_w, dst_h)
+  }
+  if scaling_mode == "custom" && scale_factor > 0.1 {
+    let mut w = (src_w.to_double() * scale_factor + 0.5).to_int()
+    let mut h = (src_h.to_double() * scale_factor + 0.5).to_int()
+    if w > dst_w { w = dst_w }
+    if h > dst_h { h = dst_h }
+    return ((dst_w - w) / 2, (dst_h - h) / 2, w, h)
+  }
+  if fit_mode == "fullscreen" {
+    return (0, 0, dst_w, dst_h)
+  }
+  if fit_mode == "integer" {
+    let kx = dst_w / src_w
+    let ky = dst_h / src_h
+    let mut k = if kx < ky { kx } else { ky }
+    if k < 1 { k = 1 }
+    let w = src_w * k
+    let h = src_h * k
+    return ((dst_w - w) / 2, (dst_h - h) / 2, w, h)
+  }
+  let sx = dst_w.to_double() / src_w.to_double()
+  let sy = dst_h.to_double() / src_h.to_double()
+  let s = if sx < sy { sx } else { sy }
+  let w = (src_w.to_double() * s + 0.5).to_int()
+  let h = (src_h.to_double() * s + 0.5).to_int()
+  ((dst_w - w) / 2, (dst_h - h) / 2, w, h)
+}
