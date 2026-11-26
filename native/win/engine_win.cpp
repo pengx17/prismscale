@@ -371,9 +371,16 @@ static bool encode_rgba_png(const uint8_t *rgba, uint32_t w, uint32_t h, std::ve
   if (FAILED(enc->CreateNewFrame(&frame, nullptr))) return false;
   if (FAILED(frame->Initialize(nullptr))) return false;
   if (FAILED(frame->SetSize(w, h))) return false;
-  WICPixelFormatGUID fmt = GUID_WICPixelFormat32bppRGBA;
+  WICPixelFormatGUID fmt = GUID_WICPixelFormat32bppBGRA;
   if (FAILED(frame->SetPixelFormat(&fmt))) return false;
-  if (FAILED(frame->WritePixels(h, w * 4, w * h * 4, const_cast<BYTE *>(rgba)))) return false;
+  std::vector<uint8_t> bgra((size_t)w * h * 4);
+  for (size_t i = 0; i < (size_t)w * h; i++) {
+    bgra[i * 4 + 0] = rgba[i * 4 + 2];
+    bgra[i * 4 + 1] = rgba[i * 4 + 1];
+    bgra[i * 4 + 2] = rgba[i * 4 + 0];
+    bgra[i * 4 + 3] = rgba[i * 4 + 3];
+  }
+  if (FAILED(frame->WritePixels(h, w * 4, w * h * 4, bgra.data()))) return false;
   if (FAILED(frame->Commit())) return false;
   if (FAILED(enc->Commit())) return false;
 
