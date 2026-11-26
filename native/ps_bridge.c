@@ -11,6 +11,10 @@ extern moonbit_bytes_t ps_read_file(moonbit_bytes_t path);
 extern int32_t ps_engine_start(int64_t target_hwnd, moonbit_bytes_t cfg_json);
 extern moonbit_bytes_t ps_engine_bench(moonbit_bytes_t out_dir, int32_t src_w, int32_t src_h, int32_t dst_w, int32_t dst_h);
 extern moonbit_bytes_t ps_engine_preview_png(moonbit_bytes_t algo, double sharpness, double split_pos);
+extern moonbit_bytes_t ps_engine_bench_fg(moonbit_bytes_t out_dir, int32_t w, int32_t h);
+extern moonbit_bytes_t ps_engine_fg_preview_png(moonbit_bytes_t mode, int32_t hud_protect, double split_pos);
+extern moonbit_bytes_t ps_engine_compile_custom_shader(moonbit_bytes_t path_or_src);
+extern moonbit_bytes_t ps_engine_capabilities(void);
 
 static inline moonbit_bytes_t mb_from(const uint8_t *p, int64_t n) {
   return pion_mb_bytes_from_raw(p, n);
@@ -69,5 +73,26 @@ void *pion_ps_engine_preview_png(const uint8_t *a, int64_t al, double sharpness,
   moonbit_bytes_t ba = mb_from(a, al);
   moonbit_bytes_t out = ps_engine_preview_png(ba, sharpness, split_pos);
   moonbit_decref(ba);
+  return out;
+}
+
+void *pion_ps_engine_bench_fg(const uint8_t *d, int64_t dl, int32_t w, int32_t h) {
+  moonbit_bytes_t bd = mb_from(d, dl);
+  moonbit_bytes_t out = ps_engine_bench_fg(bd, w, h);
+  moonbit_decref(bd);
+  return out;
+}
+
+void *pion_ps_engine_fg_preview_png(const uint8_t *m, int64_t ml, int32_t hud_protect, double split_pos) {
+  moonbit_bytes_t bm = mb_from(m, ml);
+  moonbit_bytes_t out = ps_engine_fg_preview_png(bm, hud_protect, split_pos);
+  moonbit_decref(bm);
+  return out;
+}
+
+void *pion_ps_engine_compile_custom_shader(const uint8_t *s, int64_t sl) {
+  moonbit_bytes_t bs = mb_from(s, sl);
+  moonbit_bytes_t out = ps_engine_compile_custom_shader(bs);
+  moonbit_decref(bs);
   return out;
 }

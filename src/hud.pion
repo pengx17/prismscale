@@ -161,7 +161,11 @@ pub fn build_hud_content(root : view::View) -> Unit {
                 let _ = telemetry_ver.get()
                 let t = telemetry_ref.v
                 if t.active {
-                  "Cap \{fmt_2dp(t.capture_ms)}ms · Scale \{fmt_2dp(t.upscale_ms)}ms · Pres \{fmt_2dp(t.present_ms)}ms"
+                  if t.flow_ms > 0.005 {
+                    "Cap \{fmt_2dp(t.capture_ms)} · Scale \{fmt_2dp(t.upscale_ms)} · OF \{fmt_2dp(t.flow_ms)}ms"
+                  } else {
+                    "Cap \{fmt_2dp(t.capture_ms)}ms · Scale \{fmt_2dp(t.upscale_ms)}ms · Pres \{fmt_2dp(t.present_ms)}ms"
+                  }
                 } else {
                   let _ = profiles_ver.get()
                   let _ = selected_profile_id.get()

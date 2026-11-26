@@ -119,6 +119,45 @@ pub struct BenchResultItem {
   pub out_path : String
 }
 
+pub struct FgBenchResultItem {
+  pub engine : String
+  pub label : String
+  pub width : Int
+  pub height : Int
+  pub gpu_ms : Double
+  pub psnr_db : Double
+  pub motion_psnr_db : Double
+  pub hud_psnr_db : Double
+  pub hud_mask_pct : Double
+  pub out_path : String
+}
+
+pub struct EngineCapabilities {
+  pub capture_zero_copy : Bool
+  pub capture_label : String
+  pub hdr_scrgb : Bool
+  pub sdr_white_nits : Double
+  pub hw_of_name : String
+  pub hw_of_ready : Bool
+  pub custom_shader_ready : Bool
+  pub multi_stage_pingpong : Bool
+  pub summary : String
+}
+
+fn empty_capabilities() -> EngineCapabilities {
+  EngineCapabilities::{
+    capture_zero_copy: true,
+    capture_label: "Zero-Copy GPU Capture",
+    hdr_scrgb: true,
+    sdr_white_nits: 240.0,
+    hw_of_name: "PrismFlow Optical Flow",
+    hw_of_ready: true,
+    custom_shader_ready: true,
+    multi_stage_pingpong: true,
+    summary: "Multi-Stage Ping-Pong · Optical Flow FG · HUD Protection",
+  }
+}
+
 fn empty_telemetry() -> EngineTelemetry {
   EngineTelemetry::{
     active: false,
@@ -534,5 +573,54 @@ fn parse_telemetry_obj(o : json::JsonObject) -> EngineTelemetry {
     dropped_frames: jint(o, "dropped", 0),
     backend_name: jstr(o, "backend", "Idle"),
     error: jstr(o, "error", ""),
+  }
+}
+
+fn parse_fg_bench_json(raw : String) -> Array[FgBenchResultItem] {
+  match json_of(raw) {
+    Some(json::Json::Object(o)) => {
+      let arr = jarr(o, "results")
+      let out : Array[FgBenchResultItem] = []
+      let mut i = 0
+      while i < arr.length() {
+        match arr[i] {
+          json::Json::Object(ro) =>
+            out.push(FgBenchResultItem::{
+              engine: jstr(ro, "engine", ""),
+              label: jstr(ro, "label", ""),
+              width: jint(ro, "width", 1280),
+              height: jint(ro, "height", 720),
+              gpu_ms: jnum(ro, "gpu_ms", 0.0),
+              psnr_db: jnum(ro, "psnr_db", 0.0),
+              motion_psnr_db: jnum(ro, "motion_psnr_db", 0.0),
+              hud_psnr_db: jnum(ro, "hud_psnr_db", 0.0),
+              hud_mask_pct: jnum(ro, "hud_mask_pct", 0.0),
+              out_path: jstr(ro, "out_path", ""),
+            })
+          _ => ()
+        }
+        i += 1
+      }
+      out
+    }
+    _ => []
+  }
+}
+
+fn parse_capabilities_json(raw : String) -> EngineCapabilities {
+  match json_of(raw) {
+    Some(json::Json::Object(o)) =>
+      EngineCapabilities::{
+        capture_zero_copy: jbool(o, "capture_zero_copy", true),
+        capture_label: jstr(o, "capture_label", "GPU Capture"),
+        hdr_scrgb: jbool(o, "hdr_scrgb", false),
+        sdr_white_nits: jnum(o, "sdr_white_nits", 240.0),
+        hw_of_name: jstr(o, "hw_of_name", "PrismFlow Compute OF"),
+        hw_of_ready: jbool(o, "hw_of_ready", false),
+        custom_shader_ready: jbool(o, "custom_shader_ready", true),
+        multi_stage_pingpong: jbool(o, "multi_stage_pingpong", true),
+        summary: jstr(o, "summary", "Multi-Stage Ping-Pong · Optical Flow FG"),
+      }
+    _ => empty_capabilities()
   }
 }

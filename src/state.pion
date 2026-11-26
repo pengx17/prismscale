@@ -3,7 +3,7 @@ import "signals"
 import "ui"
 import "view"
 
-let app_version : String = "0.1.0"
+let app_version : String = "0.2.0"
 
 let app_dark : signals::Signal[Bool] = signals::signal(true)
 let tray_ready : signals::Signal[Bool] = signals::signal(false)
@@ -45,7 +45,14 @@ let frametime_ver : signals::Signal[Int] = signals::signal(0)
 
 let bench_items_ref : signals::Ref[Array[BenchResultItem]] = signals::ref_new([])
 let bench_ver : signals::Signal[Int] = signals::signal(0)
+let fg_bench_items_ref : signals::Ref[Array[FgBenchResultItem]] = signals::ref_new([])
+let fg_bench_ver : signals::Signal[Int] = signals::signal(0)
+let capabilities_ref : signals::Ref[EngineCapabilities] = signals::ref_new(empty_capabilities())
+let capabilities_ver : signals::Signal[Int] = signals::signal(0)
+let custom_shader_status : signals::Signal[String] = signals::signal("Built-in Vibrance + Scanline shader ready for hot-load")
 let preview_image_key : signals::Signal[String] = signals::signal("")
+let fg_preview_image_key : signals::Signal[String] = signals::signal("")
+let fg_preview_mode : signals::Signal[String] = signals::signal("quad")
 let preview_algo_idx : signals::Signal[Int] = signals::signal(0)
 let preview_split_ratio : signals::Signal[Double] = signals::signal(0.5)
 
@@ -183,13 +190,18 @@ fn add_pipeline_stage(kind : String) -> Unit {
       i += 1
     }
     let sid = "st-\{next.length() + 1}"
+    let default_path = if kind == "custom" {
+      if platform_os.untracked() == "macOS" { "shaders/prism_vibrance_scanline.metal" } else { "shaders/prism_vibrance_scanline.hlsl" }
+    } else {
+      ""
+    }
     next.push(PipelineStage::{
       id: sid,
       kind,
       enabled: true,
       param_a: 0.55,
       param_b: 0.0,
-      custom_path: "",
+      custom_path: default_path,
     })
     ScalingProfile::{ ..p, stages: next }
   })
@@ -319,6 +331,14 @@ fn seed_demo_hardware_if_empty() -> Unit {
       BenchResultItem::{ algo: "integer", label: "Integer Pixel Perfect", src_w: 1280, src_h: 720, dst_w: 2560, dst_h: 1440, gpu_ms: 0.08, psnr_db: 28.4, out_path: "" },
     ]
     bench_ver.set(bench_ver.untracked() + 1)
+  }
+  if fg_bench_items_ref.v.length() == 0 {
+    fg_bench_items_ref.v = [
+      FgBenchResultItem::{ engine: "naive_blend", label: "Naive 50/50 Blend (Baseline)", width: 1280, height: 720, gpu_ms: 0.01, psnr_db: 22.8, motion_psnr_db: 17.4, hud_psnr_db: 52.0, hud_mask_pct: 0.0, out_path: "" },
+      FgBenchResultItem::{ engine: "prismflow_no_hud", label: "PrismFlow OF (HUD Protect OFF)", width: 1280, height: 720, gpu_ms: 1.42, psnr_db: 31.2, motion_psnr_db: 30.8, hud_psnr_db: 28.4, hud_mask_pct: 0.0, out_path: "" },
+      FgBenchResultItem::{ engine: "prismflow_hud", label: "PrismFlow OF (HUD Protect ON)", width: 1280, height: 720, gpu_ms: 1.48, psnr_db: 34.9, motion_psnr_db: 31.1, hud_psnr_db: 55.2, hud_mask_pct: 9.4, out_path: "" },
+    ]
+    fg_bench_ver.set(fg_bench_ver.untracked() + 1)
   }
 }
 

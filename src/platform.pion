@@ -21,6 +21,7 @@ extern "C" fn c_ps_list_windows() -> Ptr = "ps_list_windows"
 extern "C" fn c_ps_list_gpus() -> Ptr = "ps_list_gpus"
 extern "C" fn c_ps_list_displays() -> Ptr = "ps_list_displays"
 extern "C" fn c_ps_engine_telemetry() -> Ptr = "ps_engine_telemetry"
+extern "C" fn c_ps_engine_capabilities() -> Ptr = "ps_engine_capabilities"
 extern "C" fn c_ps_set_menu(s : Ptr, sl : Int64) -> Unit = "pion_ps_set_menu"
 extern "C" fn c_ps_snap_window(wid : Int, p : Ptr, pl : Int64) -> Int = "pion_ps_snap_window"
 extern "C" fn c_ps_write_file(p : Ptr, pl : Int64, d : Ptr, dl : Int64) -> Int = "pion_ps_write_file"
@@ -28,6 +29,9 @@ extern "C" fn c_ps_read_file(p : Ptr, pl : Int64) -> Ptr = "pion_ps_read_file"
 extern "C" fn c_ps_engine_start(target_hwnd : Int64, cfg : Ptr, cfgl : Int64) -> Int = "pion_ps_engine_start"
 extern "C" fn c_ps_engine_bench(out_dir : Ptr, outl : Int64, src_w : Int, src_h : Int, dst_w : Int, dst_h : Int) -> Ptr = "pion_ps_engine_bench"
 extern "C" fn c_ps_engine_preview_png(algo : Ptr, al : Int64, sharpness : Double, split_pos : Double) -> Ptr = "pion_ps_engine_preview_png"
+extern "C" fn c_ps_engine_bench_fg(out_dir : Ptr, outl : Int64, w : Int, h : Int) -> Ptr = "pion_ps_engine_bench_fg"
+extern "C" fn c_ps_engine_fg_preview_png(mode : Ptr, ml : Int64, hud_protect : Int, split_pos : Double) -> Ptr = "pion_ps_engine_fg_preview_png"
+extern "C" fn c_ps_engine_compile_custom_shader(src : Ptr, sl : Int64) -> Ptr = "pion_ps_engine_compile_custom_shader"
 extern "C" fn c_ps_stdout(s : Ptr, sl : Int64) -> Unit = "pion_ps_stdout"
 
 fn take_mb_bytes(p : Ptr) -> Bytes {
@@ -99,6 +103,7 @@ fn ps_list_windows_text() -> String { text_of(take_mb_bytes(c_ps_list_windows())
 fn ps_list_gpus_text() -> String { text_of(take_mb_bytes(c_ps_list_gpus())) }
 fn ps_list_displays_text() -> String { text_of(take_mb_bytes(c_ps_list_displays())) }
 fn ps_engine_telemetry_text() -> String { text_of(take_mb_bytes(c_ps_engine_telemetry())) }
+fn ps_engine_capabilities_text() -> String { text_of(take_mb_bytes(c_ps_engine_capabilities())) }
 
 fn ps_set_menu_text(spec : String) -> Unit {
   let b = spec.to_bytes()
@@ -137,6 +142,22 @@ fn ps_engine_bench_run(out_dir : String, src_w : Int, src_h : Int, dst_w : Int, 
 fn ps_engine_preview_png_bytes(algo : String, sharpness : Double, split_pos : Double) -> Bytes {
   let b = algo.to_bytes()
   take_mb_bytes(c_ps_engine_preview_png(bytes_data_ptr(b), b.length().to_int64(), sharpness, split_pos))
+}
+
+fn ps_engine_bench_fg_run(out_dir : String, w : Int, h : Int) -> String {
+  let b = out_dir.to_bytes()
+  text_of(take_mb_bytes(c_ps_engine_bench_fg(bytes_data_ptr(b), b.length().to_int64(), w, h)))
+}
+
+fn ps_engine_fg_preview_png_bytes(mode : String, hud_protect : Bool, split_pos : Double) -> Bytes {
+  let b = mode.to_bytes()
+  let hp = if hud_protect { 1 } else { 0 }
+  take_mb_bytes(c_ps_engine_fg_preview_png(bytes_data_ptr(b), b.length().to_int64(), hp, split_pos))
+}
+
+fn ps_engine_compile_custom_shader_text(path_or_src : String) -> String {
+  let b = path_or_src.to_bytes()
+  text_of(take_mb_bytes(c_ps_engine_compile_custom_shader(bytes_data_ptr(b), b.length().to_int64())))
 }
 
 fn ps_println(line : String) -> Unit {

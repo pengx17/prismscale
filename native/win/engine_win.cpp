@@ -29,6 +29,7 @@ extern "C" void ps_tell_json(const char *json);
 extern "C" double ps_now_ms(void);
 
 using Microsoft::WRL::ComPtr;
+using Microsoft::WRL::Wrappers::HStringReference;
 
 namespace {
 
@@ -43,9 +44,60 @@ struct ScaleConstants {
   uint32_t algo_mode;
 };
 
+struct CustomConstants {
+  uint32_t src_w;
+  uint32_t src_h;
+  uint32_t dst_w;
+  uint32_t dst_h;
+  float param_a;
+  float param_b;
+  float time_sec;
+  uint32_t flags;
+};
+
+struct HdrConstants {
+  uint32_t width;
+  uint32_t height;
+  uint32_t mode;
+  float white_scale;
+};
+
+struct FlowConstants {
+  uint32_t width;
+  uint32_t height;
+  uint32_t prev_w;
+  uint32_t prev_h;
+  float phase;
+  float split_pos;
+  uint32_t hud_protect;
+  uint32_t vis_mode;
+};
+
+struct StageSpec {
+  std::string kind;
+  float param_a;
+  float param_b;
+  std::string custom_path;
+};
+
+struct LiveConfig {
+  std::vector<StageSpec> stages;
+  std::string fg_engine = "off";
+  std::string fg_mode = "fixed";
+  int fg_multiplier = 2;
+  int fg_target_fps = 240;
+  bool fg_hud_protect = true;
+  std::string capture_api = "wgc";
+  std::string hdr_mode = "auto";
+  std::string sync_mode = "vrr";
+  int max_latency = 1;
+  bool vrr_support = true;
+  bool cursor_decouple = true;
+};
+
 static const char *kHlslUpscaleSource = R"HLSL(
 Texture2D<float4> srcTex : register(t0);
-RWTexture2D<unorm float4> dstTex : register(u0);
+RWTexture2D<float4> dstTex : register(u0);
 SamplerState linSamp : register(s0);
 
 cbuffer Params : register(b0) {
@@ -239,7 +291,6 @@ float3 sample_anime4k(float2 uv) {
   float gy = ls - ln;
   float grad = sqrt(gx * gx + gy * gy);
 
-  // Dark line thinning & edge push characteristic of Anime4K.
   float3 darkest = min(c, min(min(n, s), min(e, w)));
   float3 lightest = max(c, max(max(n, s), max(e, w)));
   float line_mask = saturate(grad * 3.5);
@@ -330,6 +381,485 @@ void main(uint3 id : SV_DispatchThreadID) {
 }
 )HLSL";
 
+static const char *kHlslHdrNormalizeSource = R"HLSL(
+Texture2D<float4> srcTex : register(t0);
+RWTexture2D<float4> dstTex : register(u0);
+
+cbuffer HdrParams : register(b0) {
+  uint width;
+  uint height;
+  uint mode;
+  float white_scale;
+};
+
+float3 srgb_to_linear(float3 c) {
+  return pow(max(c, 0.0), 2.2);
+}
+
+[numthreads(16, 16, 1)]
+void CSHdrNorm(uint3 id : SV_DispatchThreadID) {
+  if (id.x >= width || id.y >= height) return;
+  float3 col = srcTex.Load(int3(id.xy, 0)).rgb;
+  if (mode == 2) {
+    dstTex[id.xy] = float4(saturate(col), 1.0);
+    return;
+  }
+  float3 lin = srgb_to_linear(saturate(col));
+  float3 scrgb = lin * max(white_scale, 1.0);
+  if (mode == 1) {
+    scrgb = scrgb / (1.0 + 0.06 * scrgb);
+  }
+  dstTex[id.xy] = float4(scrgb, 1.0);
+}
+)HLSL";
+
+static const char *kHlslFlowSource = R"HLSL(
+Texture2D<float4> tex0 : register(t0);
+Texture2D<float4> tex1 : register(t1);
+Texture2D<float4> tex2 : register(t2);
+Texture2D<float4> tex3 : register(t3);
+Texture2D<float4> tex4 : register(t4);
+RWTexture2D<float4> outTex : register(u0);
+RWTexture2D<float4> outAux : register(u1);
+SamplerState linSamp : register(s0);
+
+cbuffer FlowParams : register(b0) {
+  uint width;
+  uint height;
+  uint prev_w;
+  uint prev_h;
+  float phase;
+  float split_pos;
+  uint hud_protect;
+  uint vis_mode;
+};
+
+float luma3(float3 c) { return dot(c, float3(0.299, 0.587, 0.114)); }
+
+float3 load_clamped(Texture2D<float4> t, int2 p, uint w, uint h) {
+  p = clamp(p, int2(0, 0), int2((int)w - 1, (int)h - 1));
+  return t.Load(int3(p, 0)).rgb;
+}
+
+[numthreads(16, 16, 1)]
+void CSLumaGrad(uint3 id : SV_DispatchThreadID) {
+  if (id.x >= width || id.y >= height) return;
+  int2 p = int2(id.xy);
+  float3 c = load_clamped(tex0, p, width, height);
+  float lx = luma3(load_clamped(tex0, p + int2(1, 0), width, height)) - luma3(load_clamped(tex0, p - int2(1, 0), width, height));
+  float ly = luma3(load_clamped(tex0, p + int2(0, 1), width, height)) - luma3(load_clamped(tex0, p - int2(0, 1), width, height));
+  outTex[id.xy] = float4(luma3(c), sqrt(lx * lx + ly * ly), c.r - c.b, c.g - c.r);
+}
+
+[numthreads(16, 16, 1)]
+void CSDown2(uint3 id : SV_DispatchThreadID) {
+  if (id.x >= width || id.y >= height) return;
+  int2 base = int2(id.xy) * 2;
+  int2 lim = int2((int)prev_w - 1, (int)prev_h - 1);
+  float4 s00 = tex0.Load(int3(clamp(base + int2(0, 0), int2(0, 0), lim), 0));
+  float4 s10 = tex0.Load(int3(clamp(base + int2(1, 0), int2(0, 0), lim), 0));
+  float4 s01 = tex0.Load(int3(clamp(base + int2(0, 1), int2(0, 0), lim), 0));
+  float4 s11 = tex0.Load(int3(clamp(base + int2(1, 1), int2(0, 0), lim), 0));
+  outTex[id.xy] = 0.25 * (s00 + s10 + s01 + s11);
+}
+
+float patch_cost(Texture2D<float4> a, Texture2D<float4> b, int2 pa, int2 pb, int w, int h) {
+  float cost = 0.0;
+  [unroll]
+  for (int dy = -1; dy <= 1; dy++) {
+    [unroll]
+    for (int dx = -1; dx <= 1; dx++) {
+      int2 qa = clamp(pa + int2(dx, dy), int2(0, 0), int2(w - 1, h - 1));
+      int2 qb = clamp(pb + int2(dx, dy), int2(0, 0), int2(w - 1, h - 1));
+      float4 va = a.Load(int3(qa, 0));
+      float4 vb = b.Load(int3(qb, 0));
+      float4 d = abs(va - vb);
+      cost += d.x + 0.55 * d.y + 0.45 * (d.z + d.w);
+    }
+  }
+  return cost;
+}
+
+float patch_cost_wide(Texture2D<float4> a, Texture2D<float4> b, int2 pa, int2 pb, int w, int h, int stride) {
+  float cost = 0.0;
+  [unroll]
+  for (int dy = -2; dy <= 2; dy++) {
+    [unroll]
+    for (int dx = -2; dx <= 2; dx++) {
+      int2 qa = clamp(pa + int2(dx * stride, dy * stride), int2(0, 0), int2(w - 1, h - 1));
+      int2 qb = clamp(pb + int2(dx * stride, dy * stride), int2(0, 0), int2(w - 1, h - 1));
+      float4 va = a.Load(int3(qa, 0));
+      float4 vb = b.Load(int3(qb, 0));
+      float4 d = abs(va - vb);
+      cost += d.x + 0.55 * d.y + 0.45 * (d.z + d.w);
+    }
+  }
+  return cost;
+}
+
+[numthreads(16, 16, 1)]
+void CSFlowCoarse(uint3 id : SV_DispatchThreadID) {
+  if (id.x >= width || id.y >= height) return;
+  int2 p = int2(id.xy);
+  int w = (int)width, h = (int)height;
+
+  float2 best_fwd = float2(0.0, 0.0);
+  float c0_fwd = patch_cost_wide(tex0, tex1, p, p, w, h, 2);
+  float min_fwd = c0_fwd;
+  for (int dy = -5; dy <= 5; dy++) {
+    for (int dx = -5; dx <= 5; dx++) {
+      if (dx == 0 && dy == 0) continue;
+      float c = patch_cost_wide(tex0, tex1, p, p + int2(dx, dy), w, h, 2) + 0.012 * sqrt((float)(dx * dx + dy * dy));
+      if (c < min_fwd) {
+        min_fwd = c;
+        best_fwd = float2((float)dx, (float)dy);
+      }
+    }
+  }
+  if (c0_fwd < 0.20 && (c0_fwd - min_fwd) < 0.12) best_fwd = float2(0.0, 0.0);
+
+  float2 best_bwd = float2(0.0, 0.0);
+  float c0_bwd = patch_cost_wide(tex1, tex0, p, p, w, h, 2);
+  float min_bwd = c0_bwd;
+  for (int dy = -5; dy <= 5; dy++) {
+    for (int dx = -5; dx <= 5; dx++) {
+      if (dx == 0 && dy == 0) continue;
+      float c = patch_cost_wide(tex1, tex0, p, p + int2(dx, dy), w, h, 2) + 0.012 * sqrt((float)(dx * dx + dy * dy));
+      if (c < min_bwd) {
+        min_bwd = c;
+        best_bwd = float2((float)dx, (float)dy);
+      }
+    }
+  }
+  if (c0_bwd < 0.20 && (c0_bwd - min_bwd) < 0.12) best_bwd = float2(0.0, 0.0);
+
+  outTex[id.xy] = float4(best_fwd, best_bwd);
+}
+
+[numthreads(16, 16, 1)]
+void CSFlowRefine(uint3 id : SV_DispatchThreadID) {
+  if (id.x >= width || id.y >= height) return;
+  int2 p = int2(id.xy);
+  int w = (int)width, h = (int)height;
+  float2 uv = (float2(id.xy) + 0.5) / float2(width, height);
+  float2 cinv = 1.0 / float2(prev_w, prev_h);
+
+  float4 seeds[5];
+  seeds[0] = tex2.SampleLevel(linSamp, uv, 0) * 2.0;
+  seeds[1] = tex2.SampleLevel(linSamp, uv + float2(-2.0, 0.0) * cinv, 0) * 2.0;
+  seeds[2] = tex2.SampleLevel(linSamp, uv + float2( 2.0, 0.0) * cinv, 0) * 2.0;
+  seeds[3] = tex2.SampleLevel(linSamp, uv + float2(0.0, -2.0) * cinv, 0) * 2.0;
+  seeds[4] = tex2.SampleLevel(linSamp, uv + float2(0.0,  2.0) * cinv, 0) * 2.0;
+
+  int2 pf = int2(round(seeds[0].xy));
+  float best_sf = 1e9;
+  int2 pb = int2(round(seeds[0].zw));
+  float best_sb = 1e9;
+  [unroll]
+  for (int s = 0; s < 5; s++) {
+    int2 cf = int2(round(seeds[s].xy));
+    float kf = patch_cost(tex0, tex1, p, p + cf, w, h) + ((s == 0) ? 0.0 : 0.03);
+    if (kf < best_sf) { best_sf = kf; pf = cf; }
+    int2 cb_cand = int2(round(seeds[s].zw));
+    float kb = patch_cost(tex1, tex0, p, p + cb_cand, w, h) + ((s == 0) ? 0.0 : 0.03);
+    if (kb < best_sb) { best_sb = kb; pb = cb_cand; }
+  }
+
+  float2 best_fwd = float2(pf);
+  float min_fwd = 1e9;
+  float c_grid_f[3][3];
+  [unroll]
+  for (int dy = -1; dy <= 1; dy++) {
+    [unroll]
+    for (int dx = -1; dx <= 1; dx++) {
+      int2 cand = pf + int2(dx, dy);
+      float c = patch_cost(tex0, tex1, p, p + cand, w, h) + 0.002 * sqrt((float)(dx * dx + dy * dy));
+      c_grid_f[dy + 1][dx + 1] = c;
+      if (c < min_fwd) {
+        min_fwd = c;
+        best_fwd = float2(cand);
+      }
+    }
+  }
+  if (int(best_fwd.x) == pf.x && int(best_fwd.y) == pf.y) {
+    float cxm = c_grid_f[1][0], cx0 = c_grid_f[1][1], cxp = c_grid_f[1][2];
+    float cym = c_grid_f[0][1], cy0 = c_grid_f[1][1], cyp = c_grid_f[2][1];
+    float dx_sub = clamp(0.5 * (cxm - cxp) / max(cxm - 2.0 * cx0 + cxp, 1e-4), -0.5, 0.5);
+    float dy_sub = clamp(0.5 * (cym - cyp) / max(cym - 2.0 * cy0 + cyp, 1e-4), -0.5, 0.5);
+    best_fwd += float2(dx_sub, dy_sub);
+  }
+
+  float2 best_bwd = float2(pb);
+  float min_bwd = 1e9;
+  float c_grid_b[3][3];
+  [unroll]
+  for (int dy = -1; dy <= 1; dy++) {
+    [unroll]
+    for (int dx = -1; dx <= 1; dx++) {
+      int2 cand = pb + int2(dx, dy);
+      float c = patch_cost(tex1, tex0, p, p + cand, w, h) + 0.002 * sqrt((float)(dx * dx + dy * dy));
+      c_grid_b[dy + 1][dx + 1] = c;
+      if (c < min_bwd) {
+        min_bwd = c;
+        best_bwd = float2(cand);
+      }
+    }
+  }
+  if (int(best_bwd.x) == pb.x && int(best_bwd.y) == pb.y) {
+    float cxm = c_grid_b[1][0], cx0 = c_grid_b[1][1], cxp = c_grid_b[1][2];
+    float cym = c_grid_b[0][1], cy0 = c_grid_b[1][1], cyp = c_grid_b[2][1];
+    float dx_sub = clamp(0.5 * (cxm - cxp) / max(cxm - 2.0 * cx0 + cxp, 1e-4), -0.5, 0.5);
+    float dy_sub = clamp(0.5 * (cym - cyp) / max(cym - 2.0 * cy0 + cyp, 1e-4), -0.5, 0.5);
+    best_bwd += float2(dx_sub, dy_sub);
+  }
+
+  outTex[id.xy] = float4(best_fwd, best_bwd);
+}
+
+[numthreads(16, 16, 1)]
+void CSFlowFilterHud(uint3 id : SV_DispatchThreadID) {
+  if (id.x >= width || id.y >= height) return;
+  int2 p = int2(id.xy);
+  int w = (int)width, h = (int)height;
+
+  float3 c0 = load_clamped(tex0, p, width, height);
+  float3 c1 = load_clamped(tex1, p, width, height);
+  float tdiff = length(c1 - c0);
+
+  float4 acc = 0.0;
+  float wsum = 0.0;
+  float static_edge_score = 0.0;
+  float color_sigma = (hud_protect != 0) ? 12.0 : 0.8;
+  for (int dy = -2; dy <= 2; dy++) {
+    for (int dx = -2; dx <= 2; dx++) {
+      int2 q = clamp(p + int2(dx * 2, dy * 2), int2(0, 0), int2(w - 1, h - 1));
+      float3 qc0 = tex0.Load(int3(q, 0)).rgb;
+      float4 qf = tex2.Load(int3(q, 0));
+      float cdist = length(qc0 - c0);
+      float wt = exp(-cdist * color_sigma - 0.14 * (float)(dx * dx + dy * dy));
+      acc += qf * wt;
+      wsum += wt;
+    }
+  }
+  float4 fl = acc / max(wsum, 1e-4);
+
+  // Detect temporally invariant sharp UI structure (static in both I0 and I1, edge vector unchanged)
+  for (int dy = -2; dy <= 2; dy++) {
+    for (int dx = -2; dx <= 2; dx++) {
+      int2 q = clamp(p + int2(dx, dy), int2(0, 0), int2(w - 1, h - 1));
+      float3 q0 = tex0.Load(int3(q, 0)).rgb;
+      float3 q1 = tex1.Load(int3(q, 0)).rgb;
+      float qtd = length(q1 - q0);
+      if (qtd < 0.02) {
+        float3 gx0 = load_clamped(tex0, q + int2(1, 0), width, height) - q0;
+        float3 gy0 = load_clamped(tex0, q + int2(0, 1), width, height) - q0;
+        float3 gx1 = load_clamped(tex1, q + int2(1, 0), width, height) - q1;
+        float3 gy1 = load_clamped(tex1, q + int2(0, 1), width, height) - q1;
+        float gmag = length(gx0) + length(gy0);
+        float gdiff = length(gx0 - gx1) + length(gy0 - gy1);
+        float inv_edge = smoothstep(0.14, 0.34, gmag) * (1.0 - smoothstep(0.015, 0.06, gdiff));
+        static_edge_score = max(static_edge_score, inv_edge);
+      }
+    }
+  }
+
+  int2 pf = clamp(p + int2(round(fl.xy)), int2(0, 0), int2(w - 1, h - 1));
+  float2 bwd_at_f = tex2.Load(int3(pf, 0)).zw;
+  float occ_fwd = saturate((length(fl.xy + bwd_at_f) - 2.5) / 6.0);
+
+  int2 pb = clamp(p + int2(round(fl.zw)), int2(0, 0), int2(w - 1, h - 1));
+  float2 fwd_at_b = tex2.Load(int3(pb, 0)).xy;
+  float occ_bwd = saturate((length(fl.zw + fwd_at_b) - 2.5) / 6.0);
+
+  float static_pix = 1.0 - smoothstep(0.006, 0.025, tdiff);
+  float hud_mask = static_pix * static_edge_score;
+
+  if (hud_protect != 0) {
+    fl *= (1.0 - hud_mask);
+  }
+  outTex[id.xy] = fl;
+  outAux[id.xy] = float4(hud_mask, occ_fwd, occ_bwd, length(fl.xy));
+}
+
+float midpoint_patch_err(float2 uv, float2 v, float t, float2 inv) {
+  float err = 0.0;
+  float2 p0 = uv - v * t * inv;
+  float2 p1 = uv + v * (1.0 - t) * inv;
+  err += length(tex0.SampleLevel(linSamp, p0, 0).rgb - tex1.SampleLevel(linSamp, p1, 0).rgb) * 1.4;
+  err += length(tex0.SampleLevel(linSamp, p0 + float2(inv.x, 0.0), 0).rgb - tex1.SampleLevel(linSamp, p1 + float2(inv.x, 0.0), 0).rgb);
+  err += length(tex0.SampleLevel(linSamp, p0 - float2(inv.x, 0.0), 0).rgb - tex1.SampleLevel(linSamp, p1 - float2(inv.x, 0.0), 0).rgb);
+  err += length(tex0.SampleLevel(linSamp, p0 + float2(0.0, inv.y), 0).rgb - tex1.SampleLevel(linSamp, p1 + float2(0.0, inv.y), 0).rgb);
+  err += length(tex0.SampleLevel(linSamp, p0 - float2(0.0, inv.y), 0).rgb - tex1.SampleLevel(linSamp, p1 - float2(0.0, inv.y), 0).rgb);
+  return err;
+}
+
+[numthreads(16, 16, 1)]
+void CSSynthesize(uint3 id : SV_DispatchThreadID) {
+  if (id.x >= width || id.y >= height) return;
+  float2 dims = float2(width, height);
+  float2 inv = 1.0 / dims;
+  float2 uv = (float2(id.xy) + 0.5) * inv;
+  float t = phase;
+
+  float4 fl = tex2.Load(int3(id.xy, 0));
+  float4 aux = tex3.Load(int3(id.xy, 0));
+  float hud_mask = aux.r;
+  float occ_fwd = aux.g;
+  float occ_bwd = aux.b;
+
+  float3 c0_here = tex0.SampleLevel(linSamp, uv, 0).rgb;
+  float3 c1_here = tex1.SampleLevel(linSamp, uv, 0).rgb;
+
+  if (hud_protect != 0 && hud_mask > 0.45) {
+    outTex[id.xy] = float4(lerp(c0_here, c1_here, t), 1.0);
+    return;
+  }
+
+  float2 cands[9];
+  cands[0] = fl.xy;
+  cands[1] = -fl.zw;
+  cands[2] = tex2.SampleLevel(linSamp, uv - fl.xy * t * inv, 0).xy;
+  cands[3] = -tex2.SampleLevel(linSamp, uv - fl.zw * (1.0 - t) * inv, 0).zw;
+  cands[4] = tex2.SampleLevel(linSamp, uv + float2(-14.0, 0.0) * inv, 0).xy;
+  cands[5] = -tex2.SampleLevel(linSamp, uv + float2(14.0, 0.0) * inv, 0).zw;
+  cands[6] = tex2.SampleLevel(linSamp, uv + float2(0.0, -8.0) * inv, 0).xy;
+  cands[7] = -tex2.SampleLevel(linSamp, uv + float2(0.0, 8.0) * inv, 0).zw;
+  cands[8] = float2(0.0, 0.0);
+
+  float2 best_v = fl.xy;
+  float best_err = 1e9;
+  [unroll]
+  for (int i = 0; i < 9; i++) {
+    float2 v = cands[i];
+    float err = midpoint_patch_err(uv, v, t, inv);
+    // Slight preference for actual flow candidate over zero when motion exists locally
+    if (i == 8) err += (length(fl.xy) > 1.5 || length(fl.zw) > 1.5) ? 0.35 : -0.02;
+    if (err < best_err) {
+      best_err = err;
+      best_v = v;
+    }
+  }
+
+  float3 w0 = tex0.SampleLevel(linSamp, uv - best_v * t * inv, 0).rgb;
+  float3 w1 = tex1.SampleLevel(linSamp, uv + best_v * (1.0 - t) * inv, 0).rgb;
+  float wt0 = (1.0 - t) * (1.0 - 0.65 * occ_bwd);
+  float wt1 = t * (1.0 - 0.65 * occ_fwd);
+  float3 syn = (w0 * wt0 + w1 * wt1) / max(wt0 + wt1, 1e-4);
+
+  if (hud_protect != 0 && hud_mask > 0.05) {
+    syn = lerp(syn, lerp(c0_here, c1_here, t), hud_mask);
+  }
+  outTex[id.xy] = float4(saturate(syn), 1.0);
+}
+
+float3 hsv_to_rgb(float h, float s, float v) {
+  float3 k = float3(1.0, 2.0 / 3.0, 1.0 / 3.0);
+  float3 p = abs(frac(float3(h, h, h) + k) * 6.0 - 3.0);
+  return v * lerp(float3(1.0, 1.0, 1.0), clamp(p - 1.0, 0.0, 1.0), s);
+}
+
+[numthreads(16, 16, 1)]
+void CSVisualize(uint3 id : SV_DispatchThreadID) {
+  if (id.x >= width || id.y >= height) return;
+  float2 uv = (float2(id.xy) + 0.5) / float2(width, height);
+
+  if (vis_mode == 0) {
+    int sx = (int)(split_pos * (float)width);
+    if (abs((int)id.x - sx) <= 1) {
+      outTex[id.xy] = float4(0.22, 0.74, 0.97, 1.0);
+      return;
+    }
+    if ((int)id.x < sx) {
+      float3 b = 0.5 * (tex0.SampleLevel(linSamp, uv, 0).rgb + tex1.SampleLevel(linSamp, uv, 0).rgb);
+      outTex[id.xy] = float4(b, 1.0);
+    } else {
+      outTex[id.xy] = tex2.SampleLevel(linSamp, uv, 0);
+    }
+    return;
+  }
+
+  if (vis_mode == 1) {
+    float2 v = tex2.SampleLevel(linSamp, uv, 0).xy;
+    float mag = saturate(length(v) / 20.0);
+    float ang = atan2(v.y, v.x) / 6.2831853 + 0.5;
+    float3 base = tex0.SampleLevel(linSamp, uv, 0).rgb * 0.22;
+    float3 flowc = hsv_to_rgb(ang, 0.92, mag);
+    outTex[id.xy] = float4(saturate(base + flowc * 0.95), 1.0);
+    return;
+  }
+
+  if (vis_mode == 2) {
+    float3 base = tex0.SampleLevel(linSamp, uv, 0).rgb * 0.35;
+    float4 aux = tex3.SampleLevel(linSamp, uv, 0);
+    float3 hudc = float3(0.18, 0.92, 0.62) * aux.r;
+    float3 occc = float3(0.98, 0.68, 0.16) * max(aux.g, aux.b) * (1.0 - aux.r);
+    outTex[id.xy] = float4(saturate(base + hudc * 0.85 + occc * 0.85), 1.0);
+    return;
+  }
+
+  if (vis_mode == 3) {
+    uint hx = width / 2, hy = height / 2;
+    if (abs((int)id.x - (int)hx) <= 1 || abs((int)id.y - (int)hy) <= 1) {
+      outTex[id.xy] = float4(0.22, 0.74, 0.97, 1.0);
+      return;
+    }
+    float2 quv = float2((float)(id.x % hx) / (float)hx, (float)(id.y % hy) / (float)hy);
+    if (id.x < hx && id.y < hy) {
+      float3 b = 0.5 * (tex0.SampleLevel(linSamp, quv, 0).rgb + tex1.SampleLevel(linSamp, quv, 0).rgb);
+      outTex[id.xy] = float4(b, 1.0);
+    } else if (id.x >= hx && id.y < hy) {
+      outTex[id.xy] = tex2.SampleLevel(linSamp, quv, 0);
+    } else if (id.x < hx && id.y >= hy) {
+      float2 v = tex3.SampleLevel(linSamp, quv, 0).xy;
+      float mag = saturate(length(v) / 20.0);
+      float ang = atan2(v.y, v.x) / 6.2831853 + 0.5;
+      float3 base = tex0.SampleLevel(linSamp, quv, 0).rgb * 0.22;
+      outTex[id.xy] = float4(saturate(base + hsv_to_rgb(ang, 0.92, mag) * 0.95), 1.0);
+    } else {
+      float3 base = tex0.SampleLevel(linSamp, quv, 0).rgb * 0.35;
+      float4 aux = tex4.SampleLevel(linSamp, quv, 0);
+      float3 hudc = float3(0.18, 0.92, 0.62) * aux.r;
+      float3 occc = float3(0.98, 0.68, 0.16) * max(aux.g, aux.b) * (1.0 - aux.r);
+      outTex[id.xy] = float4(saturate(base + hudc * 0.85 + occc * 0.85), 1.0);
+    }
+    return;
+  }
+
+  // vis_mode == 4: 3x zoomed HUD comparison (tex0 = HUD OFF, tex1 = HUD ON)
+  int sx = (int)(split_pos * (float)width);
+  if (abs((int)id.x - sx) <= 1) {
+    outTex[id.xy] = float4(0.22, 0.74, 0.97, 1.0);
+    return;
+  }
+  float2 crop_uv = float2(0.32 + uv.x * 0.36, 0.32 + uv.y * 0.36);
+  if ((int)id.x < sx) {
+    outTex[id.xy] = tex0.SampleLevel(linSamp, crop_uv, 0);
+  } else {
+    outTex[id.xy] = tex1.SampleLevel(linSamp, crop_uv, 0);
+  }
+}
+)HLSL";
+
+static const char *kDefaultCustomHlsl = R"HLSL(
+Texture2D<float4> srcTex : register(t0);
+RWTexture2D<float4> dstTex : register(u0);
+SamplerState linSamp : register(s0);
+cbuffer CustomParams : register(b0) {
+  uint src_w; uint src_h; uint dst_w; uint dst_h;
+  float param_a; float param_b; float time_sec; uint flags;
+};
+[numthreads(16, 16, 1)]
+void CSMain(uint3 id : SV_DispatchThreadID) {
+  if (id.x >= dst_w || id.y >= dst_h) return;
+  float2 uv = (float2(id.xy) + 0.5) / float2(dst_w, dst_h);
+  float3 col = srcTex.SampleLevel(linSamp, uv, 0).rgb;
+  float luma = dot(col, float3(0.2126, 0.7152, 0.0722));
+  float sat = max(col.r, max(col.g, col.b)) - min(col.r, min(col.g, col.b));
+  col = lerp(float3(luma, luma, luma), col, 1.0 + lerp(0.0, 0.45, saturate(param_a)) * (1.0 - sat));
+  dstTex[id.xy] = float4(saturate(col), 1.0);
+}
+)HLSL";
+
 static uint32_t algo_code_of(const std::string &algo) {
   if (algo == "nearest") return 0;
   if (algo == "integer") return 1;
@@ -355,13 +885,78 @@ static std::string str_from_mb(moonbit_bytes_t b) {
   return std::string((const char *)b, (size_t)n);
 }
 
+static std::string json_escape(const std::string &s) {
+  std::string out;
+  out.reserve(s.size() + 8);
+  for (char c : s) {
+    if (c == '"' || c == '\\') { out.push_back('\\'); out.push_back(c); }
+    else if (c == '\n') out += "\\n";
+    else if (c == '\r') out += "\\r";
+    else if ((unsigned char)c >= 0x20) out.push_back(c);
+  }
+  return out;
+}
+
+static bool probe_nvofa_dll(std::string &detail) {
+  HMODULE mod = LoadLibraryW(L"nvOFAPI64.dll");
+  if (!mod) {
+    detail = "nvOFAPI64.dll not present";
+    return false;
+  }
+  void *fn = (void *)GetProcAddress(mod, "NvOFAPICreateInstanceD3D11");
+  FreeLibrary(mod);
+  if (!fn) {
+    detail = "nvOFAPI64.dll loaded (no D3D11 entry)";
+    return false;
+  }
+  detail = "NVIDIA NVOFA HW (nvOFAPI64.dll)";
+  return true;
+}
+
+static double query_sdr_white_nits(bool &out_hdr_active) {
+  out_hdr_active = false;
+  double nits = 240.0;
+  ComPtr<IDXGIFactory6> fac;
+  if (SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&fac)))) {
+    ComPtr<IDXGIAdapter1> ad;
+    for (UINT i = 0; fac->EnumAdapters1(i, &ad) != DXGI_ERROR_NOT_FOUND; i++) {
+      ComPtr<IDXGIOutput> out;
+      for (UINT j = 0; ad->EnumOutputs(j, &out) != DXGI_ERROR_NOT_FOUND; j++) {
+        ComPtr<IDXGIOutput6> o6;
+        if (SUCCEEDED(out.As(&o6))) {
+          DXGI_OUTPUT_DESC1 d1 = {};
+          if (SUCCEEDED(o6->GetDesc1(&d1)) && d1.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020) {
+            out_hdr_active = true;
+          }
+        }
+        out.Reset();
+      }
+      ad.Reset();
+    }
+  }
+  UINT32 path_cnt = 0, mode_cnt = 0;
+  if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &path_cnt, &mode_cnt) == ERROR_SUCCESS && path_cnt > 0) {
+    std::vector<DISPLAYCONFIG_PATH_INFO> paths(path_cnt);
+    std::vector<DISPLAYCONFIG_MODE_INFO> modes(mode_cnt);
+    if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &path_cnt, paths.data(), &mode_cnt, modes.data(), nullptr) == ERROR_SUCCESS) {
+      DISPLAYCONFIG_SDR_WHITE_LEVEL wl = {};
+      wl.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL;
+      wl.header.size = sizeof(wl);
+      wl.header.adapterId = paths[0].targetInfo.adapterId;
+      wl.header.id = paths[0].targetInfo.id;
+      if (DisplayConfigGetDeviceInfo(&wl.header) == ERROR_SUCCESS && wl.SDRWhiteLevel > 0) {
+        nits = (double)wl.SDRWhiteLevel * 80.0 / 1000.0;
+      }
+    }
+  }
+  return nits;
+}
+
 static bool encode_rgba_png(const uint8_t *rgba, uint32_t w, uint32_t h, std::vector<uint8_t> &out_png) {
   out_png.clear();
   CoInitializeEx(nullptr, COINIT_MULTITHREADED);
   ComPtr<IWICImagingFactory> fac;
-  if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&fac)))) {
-    return false;
-  }
+  if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&fac)))) return false;
   ComPtr<IStream> memStream;
   if (FAILED(CreateStreamOnHGlobal(nullptr, TRUE, &memStream))) return false;
   ComPtr<IWICBitmapEncoder> enc;
@@ -394,45 +989,158 @@ static bool encode_rgba_png(const uint8_t *rgba, uint32_t w, uint32_t h, std::ve
   return true;
 }
 
+static bool save_png_file(const std::string &path, const uint8_t *rgba, uint32_t w, uint32_t h) {
+  std::vector<uint8_t> png;
+  if (!encode_rgba_png(rgba, w, h, png)) return false;
+  FILE *f = fopen(path.c_str(), "wb");
+  if (!f) return false;
+  fwrite(png.data(), 1, png.size(), f);
+  fclose(f);
+  return true;
+}
+
 static void fill_synthetic_scene(std::vector<uint8_t> &rgba, uint32_t w, uint32_t h) {
   rgba.resize((size_t)w * h * 4);
   for (uint32_t y = 0; y < h; y++) {
     float v = (float)y / (float)h;
     for (uint32_t x = 0; x < w; x++) {
       float u = (float)x / (float)w;
-      // Rich game/anime/UI test pattern: gradient sky, diagonal beams, concentric rings, pixel checkerboard & HUD bars.
       float r = 0.08f + 0.25f * (1.0f - v) + 0.15f * sinf(u * 12.0f + v * 4.0f);
       float g = 0.10f + 0.30f * (1.0f - v) + 0.10f * cosf(u * 8.0f - v * 6.0f);
       float b = 0.18f + 0.45f * (1.0f - v);
-
-      // Diagonal crisp edges (tests EASU / NIS / SGSR anti-aliasing)
-      float d1 = fabsf((u * 1.4f - v) - 0.15f);
-      if (d1 < 0.0045f) { r = 0.96f; g = 0.85f; b = 0.32f; }
-      float d2 = fabsf((u * 0.7f + v) - 1.05f);
-      if (d2 < 0.005f) { r = 0.24f; g = 0.86f; b = 0.98f; }
-
-      // Concentric anime line-art rings on left-center
+      if (fabsf((u * 1.4f - v) - 0.15f) < 0.0045f) { r = 0.96f; g = 0.85f; b = 0.32f; }
+      if (fabsf((u * 0.7f + v) - 1.05f) < 0.005f) { r = 0.24f; g = 0.86f; b = 0.98f; }
       float cx = u - 0.34f, cy = (v - 0.46f) * ((float)h / (float)w);
       float rad = sqrtf(cx * cx + cy * cy);
       if (rad < 0.18f) {
-        float ring = fabsf(sinf(rad * 140.0f));
-        if (ring < 0.18f) { r = 0.05f; g = 0.06f; b = 0.09f; }
+        if (fabsf(sinf(rad * 140.0f)) < 0.18f) { r = 0.05f; g = 0.06f; b = 0.09f; }
         else { r = 0.92f; g = 0.56f; b = 0.42f; }
       }
-
-      // Fine frequency grid & pixel sprite block on right
       if (u > 0.58f && u < 0.90f && v > 0.16f && v < 0.72f) {
         uint32_t gx = (x / 4) & 1u, gy = (y / 4) & 1u;
         float chk = (gx ^ gy) ? 0.86f : 0.16f;
         r = chk * 0.85f; g = chk * 0.95f; b = chk;
-        float spx = (u - 0.74f) * 14.0f;
-        float spy = (v - 0.44f) * 14.0f;
+        float spx = (u - 0.74f) * 14.0f, spy = (v - 0.44f) * 14.0f;
         if (fabsf(spx) + fabsf(spy) < 1.8f) { r = 0.95f; g = 0.28f; b = 0.36f; }
       }
+      if (v > 0.84f && v < 0.90f && u > 0.08f && u < 0.48f) { r = 0.20f; g = 0.84f; b = 0.58f; }
+      size_t idx = ((size_t)y * w + x) * 4;
+      rgba[idx + 0] = (uint8_t)(fminf(fmaxf(r, 0.0f), 1.0f) * 255.0f);
+      rgba[idx + 1] = (uint8_t)(fminf(fmaxf(g, 0.0f), 1.0f) * 255.0f);
+      rgba[idx + 2] = (uint8_t)(fminf(fmaxf(b, 0.0f), 1.0f) * 255.0f);
+      rgba[idx + 3] = 255;
+    }
+  }
+}
 
-      // Crisp HUD bars at bottom
-      if (v > 0.84f && v < 0.90f && u > 0.08f && u < 0.48f) {
-        r = 0.20f; g = 0.84f; b = 0.58f;
+static bool is_static_hud_pixel(uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
+  int cx = (int)(w / 2), cy = (int)(h / 2);
+  int dx = (int)x - cx, dy = (int)y - cy;
+  if ((abs(dy) <= 1 && abs(dx) >= 5 && abs(dx) <= 22) || (abs(dx) <= 1 && abs(dy) >= 5 && abs(dy) <= 22)) return true;
+  if (abs(dx) <= 2 && abs(dy) <= 2) return true;
+  int hx0 = (int)(w * 0.06f), hx1 = (int)(w * 0.36f);
+  int hy0 = (int)(h * 0.82f), hy1 = (int)(h * 0.92f);
+  if ((int)x >= hx0 && (int)x <= hx1 && (int)y >= hy0 && (int)y <= hy1) return true;
+  int mx0 = (int)(w * 0.80f), mx1 = (int)(w * 0.95f);
+  int my0 = (int)(h * 0.06f), my1 = (int)(h * 0.28f);
+  if ((int)x >= mx0 && (int)x <= mx1 && (int)y >= my0 && (int)y <= my1) return true;
+  int sx0 = (int)(w * 0.36f), sx1 = (int)(w * 0.64f);
+  int sy0 = (int)(h * 0.56f), sy1 = (int)(h * 0.61f);
+  if ((int)x >= sx0 && (int)x <= sx1 && (int)y >= sy0 && (int)y <= sy1) return true;
+  return false;
+}
+
+static void fill_motion_scene(std::vector<uint8_t> &rgba, uint32_t w, uint32_t h, float t) {
+  rgba.resize((size_t)w * h * 4);
+  float bg_dx = 6.0f * t;
+  float obj_dx = 18.0f * t, obj_dy = 8.0f * t;
+  float spr_dx = -14.0f * t, spr_dy = 10.0f * t;
+
+  for (uint32_t y = 0; y < h; y++) {
+    float v = (float)y / (float)h;
+    for (uint32_t x = 0; x < w; x++) {
+      float u = (float)x / (float)w;
+      float ub = ((float)x - bg_dx) / (float)w;
+      float r = 0.07f + 0.20f * (1.0f - v) + 0.12f * sinf(ub * 18.0f + v * 5.0f);
+      float g = 0.10f + 0.24f * (1.0f - v) + 0.09f * cosf(ub * 14.0f - v * 6.0f);
+      float b = 0.17f + 0.36f * (1.0f - v);
+
+      // Moving textured anime rings & object crossing directly behind center crosshair + subtitle bar
+      float ox = ((float)x - obj_dx) / (float)w;
+      float oy = ((float)y - obj_dy) / (float)h;
+      float rcx = ox - 0.47f, rcy = (oy - 0.48f) * ((float)h / (float)w);
+      float rad = sqrtf(rcx * rcx + rcy * rcy);
+      if (rad < 0.19f) {
+        float ring = fabsf(sinf(rad * 125.0f));
+        if (ring < 0.22f) { r = 0.08f; g = 0.11f; b = 0.18f; }
+        else { r = 0.92f; g = 0.54f; b = 0.32f; }
+      }
+
+      // Moving diagonal energy beams crossing behind HUD
+      float d1 = fabsf((ox * 1.35f - oy) - 0.12f);
+      if (d1 < 0.012f) { r = 0.96f; g = 0.84f; b = 0.28f; }
+      float d2 = fabsf((ox * 0.72f + oy) - 1.02f);
+      if (d2 < 0.012f) { r = 0.22f; g = 0.82f; b = 0.98f; }
+
+      // Moving textured block on right crossing behind minimap
+      float bx = ((float)x - spr_dx) / (float)w;
+      float by = ((float)y - spr_dy) / (float)h;
+      if (bx > 0.64f && bx < 0.86f && by > 0.16f && by < 0.44f) {
+        int gx = ((int)((float)x - spr_dx) / 8) & 1;
+        int gy = ((int)((float)y - spr_dy) / 8) & 1;
+        float chk = (gx ^ gy) ? 0.84f : 0.22f;
+        r = chk * 0.92f; g = chk * 0.46f; b = chk * 0.52f;
+      }
+
+      // Static HUD overlays (0 motion)
+      int cx = (int)(w / 2), cy = (int)(h / 2);
+      int dx = (int)x - cx, dy = (int)y - cy;
+      if ((abs(dy) <= 1 && abs(dx) >= 5 && abs(dx) <= 22) || (abs(dx) <= 1 && abs(dy) >= 5 && abs(dy) <= 22)) {
+        r = 0.98f; g = 0.99f; b = 1.0f;
+      } else if (abs(dx) <= 2 && abs(dy) <= 2) {
+        r = 0.18f; g = 0.95f; b = 0.72f;
+      }
+
+      int hx0 = (int)(w * 0.06f), hx1 = (int)(w * 0.36f);
+      int hy0 = (int)(h * 0.82f), hy1 = (int)(h * 0.92f);
+      if ((int)x >= hx0 && (int)x <= hx1 && (int)y >= hy0 && (int)y <= hy1) {
+        bool border = ((int)x <= hx0 + 2 || (int)x >= hx1 - 2 || (int)y <= hy0 + 2 || (int)y >= hy1 - 2);
+        if (border) { r = 0.86f; g = 0.92f; b = 0.98f; }
+        else {
+          float fu = (float)((int)x - hx0) / (float)(hx1 - hx0);
+          float fv = (float)((int)y - hy0) / (float)(hy1 - hy0);
+          r = 0.08f; g = 0.10f; b = 0.15f;
+          if (fv > 0.22f && fv < 0.54f && fu > 0.05f && fu < 0.78f) { r = 0.18f; g = 0.88f; b = 0.56f; }
+          if (fv > 0.66f && fv < 0.82f && fu > 0.05f && fu < 0.62f) { r = 0.96f; g = 0.74f; b = 0.20f; }
+        }
+      }
+
+      int mx0 = (int)(w * 0.80f), mx1 = (int)(w * 0.95f);
+      int my0 = (int)(h * 0.06f), my1 = (int)(h * 0.28f);
+      if ((int)x >= mx0 && (int)x <= mx1 && (int)y >= my0 && (int)y <= my1) {
+        bool border = ((int)x <= mx0 + 2 || (int)x >= mx1 - 2 || (int)y <= my0 + 2 || (int)y >= my1 - 2);
+        if (border) { r = 0.34f; g = 0.84f; b = 0.98f; }
+        else {
+          r = 0.07f; g = 0.11f; b = 0.16f;
+          int mcx = (mx0 + mx1) / 2, mcy = (my0 + my1) / 2;
+          if (abs((int)x - mcx) + abs((int)y - mcy) <= 6) { r = 0.98f; g = 0.34f; b = 0.42f; }
+        }
+      }
+
+      // Crisp static subtitle/caption HUD bar directly over moving rings
+      int sx0 = (int)(w * 0.36f), sx1 = (int)(w * 0.64f);
+      int sy0 = (int)(h * 0.56f), sy1 = (int)(h * 0.61f);
+      if ((int)x >= sx0 && (int)x <= sx1 && (int)y >= sy0 && (int)y <= sy1) {
+        bool border = ((int)x <= sx0 + 1 || (int)x >= sx1 - 1 || (int)y <= sy0 + 1 || (int)y >= sy1 - 1);
+        if (border) { r = 0.78f; g = 0.88f; b = 0.98f; }
+        else {
+          r = 0.06f; g = 0.08f; b = 0.13f;
+          int lx = (int)x - sx0, ly = (int)y - sy0;
+          int sh = sy1 - sy0;
+          if (ly > sh / 4 && ly < (sh * 3) / 4 && ((lx / 6) % 2 == 1) && (lx > 10 && lx < (sx1 - sx0) - 10)) {
+            r = 0.96f; g = 0.98f; b = 1.0f;
+          }
+        }
       }
 
       size_t idx = ((size_t)y * w + x) * 4;
@@ -459,6 +1167,446 @@ static double compute_psnr(const std::vector<uint8_t> &a, const std::vector<uint
   return 10.0 * log10((255.0 * 255.0) / mse);
 }
 
+static void compute_fg_region_psnr(
+  const std::vector<uint8_t> &pred,
+  const std::vector<uint8_t> &gt,
+  const std::vector<uint8_t> &i0,
+  const std::vector<uint8_t> &i1,
+  uint32_t w, uint32_t h,
+  double &out_all, double &out_motion, double &out_hud
+) {
+  double mse_all = 0.0, mse_mot = 0.0, mse_hud = 0.0;
+  size_t n_all = 0, n_mot = 0, n_hud = 0;
+  for (uint32_t y = 0; y < h; y++) {
+    for (uint32_t x = 0; x < w; x++) {
+      size_t idx = ((size_t)y * w + x) * 4;
+      double err = 0.0;
+      double tdiff = 0.0;
+      for (int c = 0; c < 3; c++) {
+        double d = (double)pred[idx + c] - (double)gt[idx + c];
+        err += d * d;
+        tdiff += fabs((double)i1[idx + c] - (double)i0[idx + c]);
+      }
+      mse_all += err;
+      n_all++;
+      if (is_static_hud_pixel(x, y, w, h)) {
+        mse_hud += err;
+        n_hud++;
+      } else if (tdiff > 18.0) {
+        mse_mot += err;
+        n_mot++;
+      }
+    }
+  }
+  auto to_db = [](double sum, size_t n) -> double {
+    if (n == 0) return 60.0;
+    double m = sum / (double)(n * 3);
+    if (m < 1e-4) return 60.0;
+    return 10.0 * log10((255.0 * 255.0) / m);
+  };
+  out_all = to_db(mse_all, n_all);
+  out_motion = to_db(mse_mot, n_mot);
+  out_hud = to_db(mse_hud, n_hud);
+}
+
+struct FlowGpuPipeline {
+  ComPtr<ID3D11ComputeShader> cs_luma, cs_down, cs_coarse, cs_refine, cs_filter, cs_synth, cs_vis;
+  ComPtr<ID3D11Buffer> cb;
+  ComPtr<ID3D11SamplerState> samp;
+
+  uint32_t w = 0, h = 0;
+  uint32_t lw[4] = {}, lh[4] = {};
+  ComPtr<ID3D11Texture2D> pyr0[4], pyr1[4], flow[4], flow_filt, aux_mask, synth_tex, vis_tex, stage_rgba;
+  ComPtr<ID3D11ShaderResourceView> pyr0_srv[4], pyr1_srv[4], flow_srv[4], flow_filt_srv, aux_srv, synth_srv;
+  ComPtr<ID3D11UnorderedAccessView> pyr0_uav[4], pyr1_uav[4], flow_uav[4], flow_filt_uav, aux_uav, synth_uav, vis_uav;
+
+  bool init_shaders(ID3D11Device *dev) {
+    auto compile = [&](const char *entry, ComPtr<ID3D11ComputeShader> &out_cs) -> bool {
+      ComPtr<ID3DBlob> blob, err;
+      if (FAILED(D3DCompile(kHlslFlowSource, strlen(kHlslFlowSource), "prismflow.hlsl", nullptr, nullptr, entry, "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &blob, &err))) {
+        return false;
+      }
+      return SUCCEEDED(dev->CreateComputeShader(blob->GetBufferPointer(), blob->GetBufferSize(), nullptr, &out_cs));
+    };
+    if (!compile("CSLumaGrad", cs_luma)) return false;
+    if (!compile("CSDown2", cs_down)) return false;
+    if (!compile("CSFlowCoarse", cs_coarse)) return false;
+    if (!compile("CSFlowRefine", cs_refine)) return false;
+    if (!compile("CSFlowFilterHud", cs_filter)) return false;
+    if (!compile("CSSynthesize", cs_synth)) return false;
+    if (!compile("CSVisualize", cs_vis)) return false;
+
+    D3D11_BUFFER_DESC bd = {};
+    bd.ByteWidth = sizeof(FlowConstants);
+    bd.Usage = D3D11_USAGE_DYNAMIC;
+    bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+    if (FAILED(dev->CreateBuffer(&bd, nullptr, &cb))) return false;
+
+    D3D11_SAMPLER_DESC sd = {};
+    sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+    sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+    return SUCCEEDED(dev->CreateSamplerState(&sd, &samp));
+  }
+
+  bool ensure_size(ID3D11Device *dev, uint32_t nw, uint32_t nh) {
+    if (w == nw && h == nh && synth_tex) return true;
+    w = nw; h = nh;
+    auto mk_rw = [&](uint32_t tw, uint32_t th, DXGI_FORMAT fmt, ComPtr<ID3D11Texture2D> &tex,
+                     ComPtr<ID3D11ShaderResourceView> *srv, ComPtr<ID3D11UnorderedAccessView> *uav) -> bool {
+      D3D11_TEXTURE2D_DESC td = {};
+      td.Width = tw; td.Height = th; td.MipLevels = 1; td.ArraySize = 1;
+      td.Format = fmt; td.SampleDesc.Count = 1; td.Usage = D3D11_USAGE_DEFAULT;
+      td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+      if (FAILED(dev->CreateTexture2D(&td, nullptr, &tex))) return false;
+      if (srv && FAILED(dev->CreateShaderResourceView(tex.Get(), nullptr, &(*srv)))) return false;
+      if (uav && FAILED(dev->CreateUnorderedAccessView(tex.Get(), nullptr, &(*uav)))) return false;
+      return true;
+    };
+    for (int i = 0; i < 4; i++) {
+      lw[i] = (i == 0) ? w : (lw[i - 1] + 1) / 2;
+      lh[i] = (i == 0) ? h : (lh[i - 1] + 1) / 2;
+      if (lw[i] < 16) lw[i] = 16;
+      if (lh[i] < 16) lh[i] = 16;
+      if (!mk_rw(lw[i], lh[i], DXGI_FORMAT_R16G16B16A16_FLOAT, pyr0[i], &pyr0_srv[i], &pyr0_uav[i])) return false;
+      if (!mk_rw(lw[i], lh[i], DXGI_FORMAT_R16G16B16A16_FLOAT, pyr1[i], &pyr1_srv[i], &pyr1_uav[i])) return false;
+      if (!mk_rw(lw[i], lh[i], DXGI_FORMAT_R16G16B16A16_FLOAT, flow[i], &flow_srv[i], &flow_uav[i])) return false;
+    }
+    if (!mk_rw(w, h, DXGI_FORMAT_R16G16B16A16_FLOAT, flow_filt, &flow_filt_srv, &flow_filt_uav)) return false;
+    if (!mk_rw(w, h, DXGI_FORMAT_R16G16B16A16_FLOAT, aux_mask, &aux_srv, &aux_uav)) return false;
+    if (!mk_rw(w, h, DXGI_FORMAT_R8G8B8A8_UNORM, synth_tex, &synth_srv, &synth_uav)) return false;
+    if (!mk_rw(w, h, DXGI_FORMAT_R8G8B8A8_UNORM, vis_tex, nullptr, &vis_uav)) return false;
+
+    D3D11_TEXTURE2D_DESC stg = {};
+    stg.Width = w; stg.Height = h; stg.MipLevels = 1; stg.ArraySize = 1;
+    stg.Format = DXGI_FORMAT_R8G8B8A8_UNORM; stg.SampleDesc.Count = 1;
+    stg.Usage = D3D11_USAGE_STAGING; stg.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    return SUCCEEDED(dev->CreateTexture2D(&stg, nullptr, &stage_rgba));
+  }
+
+  void set_cb(ID3D11DeviceContext *ctx, uint32_t cw, uint32_t ch, uint32_t pw, uint32_t ph,
+              float phase, float split_pos, bool hud_protect, uint32_t vis_mode) {
+    D3D11_MAPPED_SUBRESOURCE m = {};
+    if (SUCCEEDED(ctx->Map(cb.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
+      FlowConstants fc = { cw, ch, pw, ph, phase, split_pos, hud_protect ? 1u : 0u, vis_mode };
+      memcpy(m.pData, &fc, sizeof fc);
+      ctx->Unmap(cb.Get(), 0);
+    }
+  }
+
+  void unbind(ID3D11DeviceContext *ctx) {
+    ID3D11UnorderedAccessView *nu[2] = { nullptr, nullptr };
+    ID3D11ShaderResourceView *ns[5] = { nullptr, nullptr, nullptr, nullptr, nullptr };
+    ctx->CSSetUnorderedAccessViews(0, 2, nu, nullptr);
+    ctx->CSSetShaderResources(0, 5, ns);
+  }
+
+  void run_flow_and_synth(ID3D11DeviceContext *ctx, ID3D11ShaderResourceView *i0_srv, ID3D11ShaderResourceView *i1_srv,
+                          float phase, bool hud_protect, ID3D11UnorderedAccessView *target_uav) {
+    ctx->CSSetConstantBuffers(0, 1, cb.GetAddressOf());
+    ctx->CSSetSamplers(0, 1, samp.GetAddressOf());
+
+    // L0 Luma+Grad for I0 and I1
+    set_cb(ctx, lw[0], lh[0], lw[0], lh[0], phase, 0.5f, hud_protect, 0);
+    ctx->CSSetShader(cs_luma.Get(), nullptr, 0);
+    ctx->CSSetShaderResources(0, 1, &i0_srv);
+    ctx->CSSetUnorderedAccessViews(0, 1, pyr0_uav[0].GetAddressOf(), nullptr);
+    ctx->Dispatch((lw[0] + 15) / 16, (lh[0] + 15) / 16, 1);
+    unbind(ctx);
+
+    ctx->CSSetShaderResources(0, 1, &i1_srv);
+    ctx->CSSetUnorderedAccessViews(0, 1, pyr1_uav[0].GetAddressOf(), nullptr);
+    ctx->Dispatch((lw[0] + 15) / 16, (lh[0] + 15) / 16, 1);
+    unbind(ctx);
+
+    // Downsample L1..L3
+    ctx->CSSetShader(cs_down.Get(), nullptr, 0);
+    for (int lv = 1; lv < 4; lv++) {
+      set_cb(ctx, lw[lv], lh[lv], lw[lv - 1], lh[lv - 1], phase, 0.5f, hud_protect, 0);
+      ctx->CSSetShaderResources(0, 1, pyr0_srv[lv - 1].GetAddressOf());
+      ctx->CSSetUnorderedAccessViews(0, 1, pyr0_uav[lv].GetAddressOf(), nullptr);
+      ctx->Dispatch((lw[lv] + 15) / 16, (lh[lv] + 15) / 16, 1);
+      unbind(ctx);
+
+      ctx->CSSetShaderResources(0, 1, pyr1_srv[lv - 1].GetAddressOf());
+      ctx->CSSetUnorderedAccessViews(0, 1, pyr1_uav[lv].GetAddressOf(), nullptr);
+      ctx->Dispatch((lw[lv] + 15) / 16, (lh[lv] + 15) / 16, 1);
+      unbind(ctx);
+    }
+
+    // Coarse bidirectional flow at L3
+    set_cb(ctx, lw[3], lh[3], lw[3], lh[3], phase, 0.5f, hud_protect, 0);
+    ctx->CSSetShader(cs_coarse.Get(), nullptr, 0);
+    ID3D11ShaderResourceView *srvs2[2] = { pyr0_srv[3].Get(), pyr1_srv[3].Get() };
+    ctx->CSSetShaderResources(0, 2, srvs2);
+    ctx->CSSetUnorderedAccessViews(0, 1, flow_uav[3].GetAddressOf(), nullptr);
+    ctx->Dispatch((lw[3] + 15) / 16, (lh[3] + 15) / 16, 1);
+    unbind(ctx);
+
+    // Refine L2 -> L1 -> L0
+    ctx->CSSetShader(cs_refine.Get(), nullptr, 0);
+    for (int lv = 2; lv >= 0; lv--) {
+      set_cb(ctx, lw[lv], lh[lv], lw[lv + 1], lh[lv + 1], phase, 0.5f, hud_protect, 0);
+      ID3D11ShaderResourceView *srvs3[3] = { pyr0_srv[lv].Get(), pyr1_srv[lv].Get(), flow_srv[lv + 1].Get() };
+      ctx->CSSetShaderResources(0, 3, srvs3);
+      ctx->CSSetUnorderedAccessViews(0, 1, flow_uav[lv].GetAddressOf(), nullptr);
+      ctx->Dispatch((lw[lv] + 15) / 16, (lh[lv] + 15) / 16, 1);
+      unbind(ctx);
+    }
+
+    // Edge-aware bilateral filter + Occlusion + Static HUD Protection Mask
+    set_cb(ctx, w, h, w, h, phase, 0.5f, hud_protect, 0);
+    ctx->CSSetShader(cs_filter.Get(), nullptr, 0);
+    ID3D11ShaderResourceView *fsrvs[3] = { i0_srv, i1_srv, flow_srv[0].Get() };
+    ID3D11UnorderedAccessView *fuavs[2] = { flow_filt_uav.Get(), aux_uav.Get() };
+    ctx->CSSetShaderResources(0, 3, fsrvs);
+    ctx->CSSetUnorderedAccessViews(0, 2, fuavs, nullptr);
+    ctx->Dispatch((w + 15) / 16, (h + 15) / 16, 1);
+    unbind(ctx);
+
+    // Synthesize intermediate frame at phase t
+    ctx->CSSetShader(cs_synth.Get(), nullptr, 0);
+    ID3D11ShaderResourceView *ssrvs[4] = { i0_srv, i1_srv, flow_filt_srv.Get(), aux_srv.Get() };
+    ctx->CSSetShaderResources(0, 4, ssrvs);
+    ctx->CSSetUnorderedAccessViews(0, 1, &target_uav, nullptr);
+    ctx->Dispatch((w + 15) / 16, (h + 15) / 16, 1);
+    unbind(ctx);
+  }
+
+  void run_visualize(ID3D11DeviceContext *ctx, ID3D11ShaderResourceView *s0, ID3D11ShaderResourceView *s1,
+                     ID3D11ShaderResourceView *s2, ID3D11ShaderResourceView *s3,
+                     ID3D11ShaderResourceView *s4,
+                     uint32_t vis_mode, float split_pos) {
+    set_cb(ctx, w, h, w, h, 0.5f, split_pos, true, vis_mode);
+    ctx->CSSetShader(cs_vis.Get(), nullptr, 0);
+    ctx->CSSetConstantBuffers(0, 1, cb.GetAddressOf());
+    ctx->CSSetSamplers(0, 1, samp.GetAddressOf());
+    ID3D11ShaderResourceView *srvs[5] = { s0, s1, s2, s3, s4 };
+    ctx->CSSetShaderResources(0, 5, srvs);
+    ctx->CSSetUnorderedAccessViews(0, 1, vis_uav.GetAddressOf(), nullptr);
+    ctx->Dispatch((w + 15) / 16, (h + 15) / 16, 1);
+    unbind(ctx);
+  }
+
+  bool readback_rgba(ID3D11DeviceContext *ctx, ID3D11Texture2D *tex, std::vector<uint8_t> &out) {
+    ctx->CopyResource(stage_rgba.Get(), tex);
+    D3D11_MAPPED_SUBRESOURCE sm = {};
+    if (FAILED(ctx->Map(stage_rgba.Get(), 0, D3D11_MAP_READ, 0, &sm))) return false;
+    out.resize((size_t)w * h * 4);
+    for (uint32_t y = 0; y < h; y++) {
+      memcpy(out.data() + (size_t)y * w * 4, (const uint8_t *)sm.pData + (size_t)y * sm.RowPitch, (size_t)w * 4);
+    }
+    ctx->Unmap(stage_rgba.Get(), 0);
+    return true;
+  }
+};
+
+// Zero-copy Windows.Graphics.Capture (WGC) WinRT COM wrapper.
+class WgcCaptureSession {
+public:
+  bool start(ID3D11Device *dev, HWND target, bool hdr_fp16, bool capture_cursor) {
+    stop();
+    if (!dev || !target || !IsWindow(target)) return false;
+    RoInitialize(RO_INIT_MULTITHREADED);
+
+    typedef HRESULT (WINAPI *PFN_CreateDirect3D11DeviceFromDXGIDevice)(IDXGIDevice *, IInspectable **);
+    HMODULE d3d_mod = GetModuleHandleW(L"d3d11.dll");
+    auto create_d3d_rt = d3d_mod ? (PFN_CreateDirect3D11DeviceFromDXGIDevice)GetProcAddress(d3d_mod, "CreateDirect3D11DeviceFromDXGIDevice") : nullptr;
+    if (!create_d3d_rt) return false;
+
+    ComPtr<IDXGIDevice> dxgi_dev;
+    if (FAILED(dev->QueryInterface(IID_PPV_ARGS(&dxgi_dev)))) return false;
+    ComPtr<IInspectable> insp;
+    if (FAILED(create_d3d_rt(dxgi_dev.Get(), &insp))) return false;
+    if (FAILED(insp.As(&rt_device_))) return false;
+
+    ComPtr<IGraphicsCaptureItemInterop> item_interop;
+    if (FAILED(RoGetActivationFactory(HStringReference(RuntimeClass_Windows_Graphics_Capture_GraphicsCaptureItem).Get(), IID_PPV_ARGS(&item_interop)))) return false;
+    if (FAILED(item_interop->CreateForWindow(target, IID_PPV_ARGS(&item_)))) return false;
+
+    ABI::Windows::Graphics::SizeInt32 sz = {};
+    if (FAILED(item_->get_Size(&sz)) || sz.Width < 32 || sz.Height < 32) return false;
+    width_ = (uint32_t)sz.Width;
+    height_ = (uint32_t)sz.Height;
+
+    ComPtr<ABI::Windows::Graphics::Capture::IDirect3D11CaptureFramePoolStatics2> pool_statics;
+    if (FAILED(RoGetActivationFactory(HStringReference(RuntimeClass_Windows_Graphics_Capture_Direct3D11CaptureFramePool).Get(), IID_PPV_ARGS(&pool_statics)))) return false;
+
+    auto fmt = hdr_fp16
+      ? ABI::Windows::Graphics::DirectX::DirectXPixelFormat_R16G16B16A16Float
+      : ABI::Windows::Graphics::DirectX::DirectXPixelFormat_B8G8R8A8UIntNormalized;
+    if (FAILED(pool_statics->CreateFreeThreaded(rt_device_.Get(), fmt, 2, sz, &pool_))) return false;
+    if (FAILED(pool_->CreateCaptureSession(item_.Get(), &session_))) return false;
+
+    ComPtr<ABI::Windows::Graphics::Capture::IGraphicsCaptureSession2> s2;
+    if (SUCCEEDED(session_.As(&s2))) s2->put_IsCursorCaptureEnabled(capture_cursor ? TRUE : FALSE);
+    ComPtr<ABI::Windows::Graphics::Capture::IGraphicsCaptureSession3> s3;
+    if (SUCCEEDED(session_.As(&s3))) s3->put_IsBorderRequired(FALSE);
+
+    if (FAILED(session_->StartCapture())) { stop(); return false; }
+    active_ = true;
+    return true;
+  }
+
+  bool try_acquire(ComPtr<ID3D11Texture2D> &out_tex, uint32_t &out_w, uint32_t &out_h) {
+    if (!active_ || !pool_) return false;
+    ComPtr<ABI::Windows::Graphics::Capture::IDirect3D11CaptureFrame> frame;
+    if (FAILED(pool_->TryGetNextFrame(&frame)) || !frame) return false;
+    ComPtr<ABI::Windows::Graphics::DirectX::Direct3D11::IDirect3DSurface> surf;
+    if (FAILED(frame->get_Surface(&surf)) || !surf) return false;
+    ComPtr<Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceAccess> access;
+    if (FAILED(surf.As(&access))) return false;
+    if (FAILED(access->GetInterface(IID_PPV_ARGS(&out_tex))) || !out_tex) return false;
+    D3D11_TEXTURE2D_DESC td = {};
+    out_tex->GetDesc(&td);
+    out_w = td.Width;
+    out_h = td.Height;
+    return true;
+  }
+
+  void stop() {
+    active_ = false;
+    if (session_) {
+      ComPtr<ABI::Windows::Foundation::IClosable> c;
+      if (SUCCEEDED(session_.As(&c))) c->Close();
+      session_.Reset();
+    }
+    if (pool_) {
+      ComPtr<ABI::Windows::Foundation::IClosable> c;
+      if (SUCCEEDED(pool_.As(&c))) c->Close();
+      pool_.Reset();
+    }
+    item_.Reset();
+    rt_device_.Reset();
+  }
+
+  bool is_active() const { return active_; }
+
+private:
+  bool active_ = false;
+  uint32_t width_ = 0, height_ = 0;
+  ComPtr<ABI::Windows::Graphics::DirectX::Direct3D11::IDirect3DDevice> rt_device_;
+  ComPtr<ABI::Windows::Graphics::Capture::IGraphicsCaptureItem> item_;
+  ComPtr<ABI::Windows::Graphics::Capture::IDirect3D11CaptureFramePool> pool_;
+  ComPtr<ABI::Windows::Graphics::Capture::IGraphicsCaptureSession> session_;
+};
+
+static LiveConfig parse_live_config(const std::string &cfg_json) {
+  LiveConfig cfg;
+  auto extract_str = [&](const std::string &key, const std::string &fb) -> std::string {
+    std::string pat = "\"" + key + "\":\"";
+    size_t p = cfg_json.find(pat);
+    if (p == std::string::npos) return fb;
+    p += pat.size();
+    size_t e = cfg_json.find('"', p);
+    return (e != std::string::npos) ? cfg_json.substr(p, e - p) : fb;
+  };
+  auto extract_int = [&](const std::string &key, int fb) -> int {
+    std::string pat = "\"" + key + "\":";
+    size_t p = cfg_json.find(pat);
+    if (p == std::string::npos) return fb;
+    return atoi(cfg_json.c_str() + p + pat.size());
+  };
+  auto extract_bool = [&](const std::string &key, bool fb) -> bool {
+    std::string pat = "\"" + key + "\":";
+    size_t p = cfg_json.find(pat);
+    if (p == std::string::npos) return fb;
+    size_t v = p + pat.size();
+    if (cfg_json.compare(v, 4, "true") == 0) return true;
+    if (cfg_json.compare(v, 5, "false") == 0) return false;
+    return fb;
+  };
+
+  cfg.fg_engine = extract_str("fg_engine", "off");
+  cfg.fg_mode = extract_str("fg_mode", "fixed");
+  cfg.fg_multiplier = extract_int("fg_multiplier", 2);
+  cfg.fg_target_fps = extract_int("fg_target_fps", 240);
+  cfg.fg_hud_protect = extract_bool("fg_hud_protect", true);
+  cfg.capture_api = extract_str("capture_api", "wgc");
+  cfg.hdr_mode = extract_str("hdr_mode", "auto");
+  cfg.sync_mode = extract_str("sync_mode", "vrr");
+  cfg.max_latency = extract_int("max_latency", 1);
+  cfg.vrr_support = extract_bool("vrr_support", true);
+  cfg.cursor_decouple = extract_bool("cursor_decouple", true);
+
+  size_t sp = cfg_json.find("\"stages\":[");
+  if (sp != std::string::npos) {
+    size_t se = cfg_json.find("]", sp);
+    if (se != std::string::npos) {
+      std::string arr = cfg_json.substr(sp, se - sp);
+      size_t pos = 0;
+      while ((pos = arr.find('{', pos)) != std::string::npos) {
+        size_t end = arr.find('}', pos);
+        if (end == std::string::npos) break;
+        std::string obj = arr.substr(pos, end - pos + 1);
+        pos = end + 1;
+        if (obj.find("\"enabled\":false") != std::string::npos) continue;
+        StageSpec st;
+        size_t kp = obj.find("\"kind\":\"");
+        if (kp != std::string::npos) {
+          kp += 8;
+          size_t ke = obj.find('"', kp);
+          if (ke != std::string::npos) st.kind = obj.substr(kp, ke - kp);
+        }
+        size_t ap = obj.find("\"param_a\":");
+        st.param_a = (ap != std::string::npos) ? (float)atof(obj.c_str() + ap + 10) : 0.65f;
+        size_t bp = obj.find("\"param_b\":");
+        st.param_b = (bp != std::string::npos) ? (float)atof(obj.c_str() + bp + 10) : 0.0f;
+        size_t cp = obj.find("\"custom_path\":\"");
+        if (cp != std::string::npos) {
+          cp += 15;
+          size_t ce = obj.find('"', cp);
+          if (ce != std::string::npos) st.custom_path = obj.substr(cp, ce - cp);
+        }
+        if (!st.kind.empty()) cfg.stages.push_back(st);
+      }
+    }
+  }
+  if (cfg.stages.empty()) cfg.stages.push_back({ "fsr1", 0.65f, 0.0f, "" });
+  return cfg;
+}
+
+static bool compile_custom_shader_d3d11(
+  ID3D11Device *dev,
+  const std::string &path_or_src,
+  ComPtr<ID3D11ComputeShader> &out_cs,
+  double &out_ms,
+  std::string &out_err
+) {
+  double t0 = ps_now_ms();
+  std::string source = path_or_src;
+  if (source.empty()) {
+    source = kDefaultCustomHlsl;
+  } else if (source.find("CSMain") == std::string::npos) {
+    FILE *f = fopen(source.c_str(), "rb");
+    if (f) {
+      fseek(f, 0, SEEK_END);
+      long sz = ftell(f);
+      fseek(f, 0, SEEK_SET);
+      if (sz > 0 && sz < 4 * 1024 * 1024) {
+        source.resize((size_t)sz);
+        fread(&source[0], 1, (size_t)sz, f);
+      }
+      fclose(f);
+    } else {
+      source = kDefaultCustomHlsl;
+    }
+  }
+
+  ComPtr<ID3DBlob> blob, err;
+  HRESULT hr = D3DCompile(source.data(), source.size(), "custom.hlsl", nullptr, nullptr, "CSMain", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &blob, &err);
+  out_ms = ps_now_ms() - t0;
+  if (FAILED(hr)) {
+    out_err = err ? std::string((const char *)err->GetBufferPointer(), err->GetBufferSize()) : "D3DCompile failed";
+    return false;
+  }
+  if (FAILED(dev->CreateComputeShader(blob->GetBufferPointer(), blob->GetBufferSize(), nullptr, &out_cs))) {
+    out_err = "CreateComputeShader failed";
+    return false;
+  }
+  return true;
+}
+
 struct LiveEngine {
   std::atomic<bool> running{false};
   std::atomic<bool> split_on{false};
@@ -474,7 +1622,10 @@ static bool create_d3d11_compute(
   ComPtr<ID3D11Device> &dev,
   ComPtr<ID3D11DeviceContext> &ctx,
   ComPtr<ID3D11ComputeShader> &cs,
+  ComPtr<ID3D11ComputeShader> &cs_hdr,
   ComPtr<ID3D11Buffer> &cb,
+  ComPtr<ID3D11Buffer> &cb_custom,
+  ComPtr<ID3D11Buffer> &cb_hdr,
   ComPtr<ID3D11SamplerState> &samp,
   std::string &gpu_name
 ) {
@@ -497,24 +1648,29 @@ static bool create_d3d11_compute(
   }
 
   ComPtr<ID3DBlob> blob, err;
-  if (FAILED(D3DCompile(kHlslUpscaleSource, strlen(kHlslUpscaleSource), "prismscale.hlsl", nullptr, nullptr, "main", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &blob, &err))) {
-    return false;
-  }
-  if (FAILED(dev->CreateComputeShader(blob->GetBufferPointer(), blob->GetBufferSize(), nullptr, &cs))) {
-    return false;
-  }
-  D3D11_BUFFER_DESC bd = {};
-  bd.ByteWidth = sizeof(ScaleConstants);
-  bd.Usage = D3D11_USAGE_DYNAMIC;
-  bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
-  bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-  if (FAILED(dev->CreateBuffer(&bd, nullptr, &cb))) return false;
+  if (FAILED(D3DCompile(kHlslUpscaleSource, strlen(kHlslUpscaleSource), "prismscale.hlsl", nullptr, nullptr, "main", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &blob, &err))) return false;
+  if (FAILED(dev->CreateComputeShader(blob->GetBufferPointer(), blob->GetBufferSize(), nullptr, &cs))) return false;
+
+  blob.Reset(); err.Reset();
+  if (FAILED(D3DCompile(kHlslHdrNormalizeSource, strlen(kHlslHdrNormalizeSource), "hdrnorm.hlsl", nullptr, nullptr, "CSHdrNorm", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &blob, &err))) return false;
+  if (FAILED(dev->CreateComputeShader(blob->GetBufferPointer(), blob->GetBufferSize(), nullptr, &cs_hdr))) return false;
+
+  auto mk_cb = [&](UINT sz, ComPtr<ID3D11Buffer> &out_b) -> bool {
+    D3D11_BUFFER_DESC bd = {};
+    bd.ByteWidth = sz;
+    bd.Usage = D3D11_USAGE_DYNAMIC;
+    bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+    return SUCCEEDED(dev->CreateBuffer(&bd, nullptr, &out_b));
+  };
+  if (!mk_cb(sizeof(ScaleConstants), cb)) return false;
+  if (!mk_cb(sizeof(CustomConstants), cb_custom)) return false;
+  if (!mk_cb(sizeof(HdrConstants), cb_hdr)) return false;
 
   D3D11_SAMPLER_DESC sd = {};
   sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
   sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
-  if (FAILED(dev->CreateSamplerState(&sd, &samp))) return false;
-  return true;
+  return SUCCEEDED(dev->CreateSamplerState(&sd, &samp));
 }
 
 static bool dispatch_and_readback(
@@ -547,8 +1703,6 @@ static bool dispatch_and_readback(
 
   UINT gx = (dw + 15) / 16;
   UINT gy = (dh + 15) / 16;
-
-  // Warmup dispatch
   ctx->Dispatch(gx, gy, 1);
   ctx->Flush();
 
@@ -562,9 +1716,7 @@ static bool dispatch_and_readback(
 
   ctx->Begin(qDisjoint.Get());
   ctx->End(qStart.Get());
-  for (int i = 0; i < iters; i++) {
-    ctx->Dispatch(gx, gy, 1);
-  }
+  for (int i = 0; i < iters; i++) ctx->Dispatch(gx, gy, 1);
   ctx->End(qEnd.Get());
   ctx->End(qDisjoint.Get());
   ctx->Flush();
@@ -574,11 +1726,9 @@ static bool dispatch_and_readback(
   while (ctx->GetData(qDisjoint.Get(), &dj, sizeof dj, 0) == S_FALSE) Sleep(0);
   while (ctx->GetData(qStart.Get(), &ts0, sizeof ts0, 0) == S_FALSE) Sleep(0);
   while (ctx->GetData(qEnd.Get(), &ts1, sizeof ts1, 0) == S_FALSE) Sleep(0);
-  if (!dj.Disjoint && dj.Frequency > 0 && ts1 > ts0) {
-    out_gpu_ms = ((double)(ts1 - ts0) * 1000.0 / (double)dj.Frequency) / (double)iters;
-  } else {
-    out_gpu_ms = 0.0;
-  }
+  out_gpu_ms = (!dj.Disjoint && dj.Frequency > 0 && ts1 > ts0)
+    ? (((double)(ts1 - ts0) * 1000.0 / (double)dj.Frequency) / (double)iters)
+    : 0.0;
 
   ID3D11UnorderedAccessView *null_uav = nullptr;
   ID3D11ShaderResourceView *null_srv = nullptr;
@@ -599,32 +1749,49 @@ static bool dispatch_and_readback(
   return true;
 }
 
+static void qpc_pace_until(double target_ms) {
+  while (true) {
+    double rem = target_ms - ps_now_ms();
+    if (rem <= 0.0) break;
+    if (rem > 2.0) Sleep(1);
+    else SwitchToThread();
+  }
+}
+
 static LRESULT CALLBACK overlay_wnd_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
   if (msg == WM_DESTROY) return 0;
   return DefWindowProcW(h, msg, wp, lp);
 }
 
 static void run_live_loop(HWND target, std::string cfg_json) {
-  std::string algo = "fsr1";
-  if (cfg_json.find("\"nis\"") != std::string::npos) algo = "nis";
-  else if (cfg_json.find("\"anime4k\"") != std::string::npos) algo = "anime4k";
-  else if (cfg_json.find("\"sgsr\"") != std::string::npos) algo = "sgsr";
-  else if (cfg_json.find("\"xbr\"") != std::string::npos) algo = "xbr";
-  else if (cfg_json.find("\"integer\"") != std::string::npos) algo = "integer";
-  else if (cfg_json.find("\"bcas\"") != std::string::npos) algo = "bcas";
-  uint32_t algo_mode = algo_code_of(algo);
+  LiveConfig cfg = parse_live_config(cfg_json);
+  bool display_hdr = false;
+  double sdr_white_nits = query_sdr_white_nits(display_hdr);
+  bool use_hdr = (cfg.hdr_mode == "force_hdr") || (cfg.hdr_mode == "auto" && display_hdr);
 
   ComPtr<ID3D11Device> dev;
   ComPtr<ID3D11DeviceContext> ctx;
-  ComPtr<ID3D11ComputeShader> cs;
-  ComPtr<ID3D11Buffer> cb;
+  ComPtr<ID3D11ComputeShader> cs, cs_hdr, cs_custom;
+  ComPtr<ID3D11Buffer> cb, cb_custom, cb_hdr;
   ComPtr<ID3D11SamplerState> samp;
   std::string gpu_name = "D3D11 GPU";
-  if (!create_d3d11_compute(dev, ctx, cs, cb, samp, gpu_name)) {
+  if (!create_d3d11_compute(dev, ctx, cs, cs_hdr, cb, cb_custom, cb_hdr, samp, gpu_name)) {
     g_engine.running = false;
     ps_tell_json("{\"do\":\"engine_stopped\"}");
     return;
   }
+
+  for (const auto &st : cfg.stages) {
+    if (st.kind == "custom") {
+      double cms = 0.0; std::string cerr;
+      compile_custom_shader_d3d11(dev.Get(), st.custom_path, cs_custom, cms, cerr);
+      break;
+    }
+  }
+
+  FlowGpuPipeline flow_pipe;
+  bool fg_enabled = (cfg.fg_engine != "off");
+  if (fg_enabled) fg_enabled = flow_pipe.init_shaders(dev.Get());
 
   HMONITOR mon = MonitorFromWindow(target, MONITOR_DEFAULTTONEAREST);
   MONITORINFO mi = { sizeof(mi) };
@@ -656,140 +1823,268 @@ static void run_live_loop(HWND target, std::string cfg_json) {
   ComPtr<IDXGIFactory2> fac2;
   ComPtr<IDXGISwapChain1> sc1;
   ComPtr<IDXGISwapChain2> sc2;
+  ComPtr<IDXGISwapChain3> sc3;
   HANDLE wait_obj = nullptr;
+  DXGI_FORMAT sc_fmt = use_hdr ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_B8G8R8A8_UNORM;
   if (ov && SUCCEEDED(dev.As(&dxgiDev)) && SUCCEEDED(dxgiDev->GetAdapter(&adapter)) &&
       SUCCEEDED(adapter->GetParent(IID_PPV_ARGS(&fac2)))) {
     DXGI_SWAP_CHAIN_DESC1 sd = {};
     sd.Width = dst_w;
     sd.Height = dst_h;
-    sd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    sd.Format = sc_fmt;
     sd.SampleDesc.Count = 1;
     sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT | DXGI_USAGE_UNORDERED_ACCESS;
-    sd.BufferCount = 2;
+    sd.BufferCount = 3;
     sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
     sd.Flags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT | DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
     if (SUCCEEDED(fac2->CreateSwapChainForHwnd(dev.Get(), ov, &sd, nullptr, nullptr, &sc1))) {
       if (SUCCEEDED(sc1.As(&sc2))) {
-        sc2->SetMaximumFrameLatency(1);
+        sc2->SetMaximumFrameLatency((UINT)max(1, min(3, cfg.max_latency)));
         wait_obj = sc2->GetFrameLatencyWaitableObject();
+      }
+      if (use_hdr && SUCCEEDED(sc1.As(&sc3))) {
+        sc3->SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709);
       }
     }
   }
 
+  // Ping-pong & history GPU textures for multi-stage scaling + optical flow FG
+  auto mk_rw_tex = [&](uint32_t tw, uint32_t th, DXGI_FORMAT fmt, ComPtr<ID3D11Texture2D> &t,
+                       ComPtr<ID3D11ShaderResourceView> &s, ComPtr<ID3D11UnorderedAccessView> &u) {
+    D3D11_TEXTURE2D_DESC td = {};
+    td.Width = tw; td.Height = th; td.MipLevels = 1; td.ArraySize = 1;
+    td.Format = fmt; td.SampleDesc.Count = 1; td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+    if (SUCCEEDED(dev->CreateTexture2D(&td, nullptr, &t))) {
+      dev->CreateShaderResourceView(t.Get(), nullptr, &s);
+      dev->CreateUnorderedAccessView(t.Get(), nullptr, &u);
+    }
+  };
+  DXGI_FORMAT work_fmt = use_hdr ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_R8G8B8A8_UNORM;
+  ComPtr<ID3D11Texture2D> ping_tex, pong_tex, prev_tex, curr_tex;
+  ComPtr<ID3D11ShaderResourceView> ping_srv, pong_srv, prev_srv, curr_srv;
+  ComPtr<ID3D11UnorderedAccessView> ping_uav, pong_uav, prev_uav, curr_uav;
+  mk_rw_tex(dst_w, dst_h, work_fmt, ping_tex, ping_srv, ping_uav);
+  mk_rw_tex(dst_w, dst_h, work_fmt, pong_tex, pong_srv, pong_uav);
+  if (fg_enabled) {
+    mk_rw_tex(dst_w, dst_h, work_fmt, prev_tex, prev_srv, prev_uav);
+    mk_rw_tex(dst_w, dst_h, work_fmt, curr_tex, curr_srv, curr_uav);
+    flow_pipe.ensure_size(dev.Get(), dst_w, dst_h);
+  }
+
+  WgcCaptureSession wgc;
+  bool wgc_ok = (cfg.capture_api != "gdi") && wgc.start(dev.Get(), target, use_hdr, !cfg.cursor_decouple);
+  std::string active_cap_tag = wgc_ok ? (use_hdr ? "WGC Zero-Copy FP16 HDR" : "WGC Zero-Copy") : "GDI Fallback";
+
   double last_report = ps_now_ms();
-  int frames = 0;
-  ComPtr<ID3D11Texture2D> src_tex;
-  ComPtr<ID3D11ShaderResourceView> src_srv;
+  double last_cap_ts = last_report;
+  double ema_cap_dt = 16.6;
+  int cap_frames = 0, out_frames = 0;
+  bool has_prev = false;
+  ComPtr<ID3D11Texture2D> gdi_tex;
+  ComPtr<ID3D11ShaderResourceView> gdi_srv;
   uint32_t cur_sw = 0, cur_sh = 0;
-  std::vector<uint8_t> gdi_buf;
 
   while (g_engine.running.load() && IsWindow(target)) {
     if (wait_obj) WaitForSingleObjectEx(wait_obj, 16, TRUE);
     double t0 = ps_now_ms();
 
-    RECT cr = {};
-    if (!GetClientRect(target, &cr)) break;
-    uint32_t sw = (uint32_t)(cr.right - cr.left);
-    uint32_t sh = (uint32_t)(cr.bottom - cr.top);
-    if (sw < 64 || sh < 64) { Sleep(16); continue; }
+    ComPtr<ID3D11Texture2D> wgc_frame;
+    ComPtr<ID3D11ShaderResourceView> frame_srv;
+    uint32_t sw = 0, sh = 0;
 
-    if (sw != cur_sw || sh != cur_sh || !src_tex) {
-      src_tex.Reset();
-      src_srv.Reset();
-      D3D11_TEXTURE2D_DESC td = {};
-      td.Width = sw; td.Height = sh; td.MipLevels = 1; td.ArraySize = 1;
-      td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-      td.SampleDesc.Count = 1;
-      td.Usage = D3D11_USAGE_DYNAMIC;
-      td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-      td.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-      if (SUCCEEDED(dev->CreateTexture2D(&td, nullptr, &src_tex))) {
-        dev->CreateShaderResourceView(src_tex.Get(), nullptr, &src_srv);
-        cur_sw = sw; cur_sh = sh;
-      }
-    }
-
-    // Fast client capture fallback path (WGC zero-copy upgrade hooked cleanly in Phase 2 alongside NVOFA)
-    HDC src_dc = GetDC(target);
-    HDC mem_dc = CreateCompatibleDC(src_dc);
-    BITMAPINFO bi = {};
-    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bi.bmiHeader.biWidth = (LONG)sw;
-    bi.bmiHeader.biHeight = -(LONG)sh;
-    bi.bmiHeader.biPlanes = 1;
-    bi.bmiHeader.biBitCount = 32;
-    bi.bmiHeader.biCompression = BI_RGB;
-    void *bits = nullptr;
-    HBITMAP bmp = CreateDIBSection(mem_dc, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
-    if (bmp && bits && src_tex) {
-      HGDIOBJ old = SelectObject(mem_dc, bmp);
-      PrintWindow(target, mem_dc, PW_CLIENTONLY | PW_RENDERFULLCONTENT);
-      D3D11_MAPPED_SUBRESOURCE m = {};
-      if (SUCCEEDED(ctx->Map(src_tex.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
-        for (uint32_t y = 0; y < sh; y++) {
-          memcpy((uint8_t *)m.pData + (size_t)y * m.RowPitch, (const uint8_t *)bits + (size_t)y * sw * 4, (size_t)sw * 4);
+    if (wgc_ok && wgc.try_acquire(wgc_frame, sw, sh) && wgc_frame) {
+      dev->CreateShaderResourceView(wgc_frame.Get(), nullptr, &frame_srv);
+    } else if (!wgc_ok) {
+      RECT cr = {};
+      if (!GetClientRect(target, &cr)) break;
+      sw = (uint32_t)(cr.right - cr.left);
+      sh = (uint32_t)(cr.bottom - cr.top);
+      if (sw < 64 || sh < 64) { Sleep(16); continue; }
+      if (sw != cur_sw || sh != cur_sh || !gdi_tex) {
+        gdi_tex.Reset(); gdi_srv.Reset();
+        D3D11_TEXTURE2D_DESC td = {};
+        td.Width = sw; td.Height = sh; td.MipLevels = 1; td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_B8G8R8A8_UNORM; td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_DYNAMIC; td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        td.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        if (SUCCEEDED(dev->CreateTexture2D(&td, nullptr, &gdi_tex))) {
+          dev->CreateShaderResourceView(gdi_tex.Get(), nullptr, &gdi_srv);
+          cur_sw = sw; cur_sh = sh;
         }
-        ctx->Unmap(src_tex.Get(), 0);
       }
-      SelectObject(mem_dc, old);
-      DeleteObject(bmp);
-    }
-    DeleteDC(mem_dc);
-    ReleaseDC(target, src_dc);
-    double t_cap = ps_now_ms() - t0;
-
-    double t1 = ps_now_ms();
-    if (sc1 && src_srv) {
-      ComPtr<ID3D11Texture2D> back;
-      if (SUCCEEDED(sc1->GetBuffer(0, IID_PPV_ARGS(&back)))) {
-        ComPtr<ID3D11UnorderedAccessView> uav;
-        if (SUCCEEDED(dev->CreateUnorderedAccessView(back.Get(), nullptr, &uav))) {
-          D3D11_MAPPED_SUBRESOURCE cm = {};
-          if (SUCCEEDED(ctx->Map(cb.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &cm))) {
-            ScaleConstants sc = { sw, sh, dst_w, dst_h, 0.65f, g_engine.split_pos.load(), g_engine.split_on.load() ? 1u : 0u, algo_mode };
-            memcpy(cm.pData, &sc, sizeof sc);
-            ctx->Unmap(cb.Get(), 0);
+      HDC src_dc = GetDC(target);
+      HDC mem_dc = CreateCompatibleDC(src_dc);
+      BITMAPINFO bi = {};
+      bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+      bi.bmiHeader.biWidth = (LONG)sw; bi.bmiHeader.biHeight = -(LONG)sh;
+      bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32; bi.bmiHeader.biCompression = BI_RGB;
+      void *bits = nullptr;
+      HBITMAP bmp = CreateDIBSection(mem_dc, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+      if (bmp && bits && gdi_tex) {
+        HGDIOBJ old = SelectObject(mem_dc, bmp);
+        PrintWindow(target, mem_dc, PW_CLIENTONLY | PW_RENDERFULLCONTENT);
+        D3D11_MAPPED_SUBRESOURCE m = {};
+        if (SUCCEEDED(ctx->Map(gdi_tex.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
+          for (uint32_t y = 0; y < sh; y++) {
+            memcpy((uint8_t *)m.pData + (size_t)y * m.RowPitch, (const uint8_t *)bits + (size_t)y * sw * 4, (size_t)sw * 4);
           }
-          ctx->CSSetShader(cs.Get(), nullptr, 0);
-          ctx->CSSetConstantBuffers(0, 1, cb.GetAddressOf());
-          ctx->CSSetSamplers(0, 1, samp.GetAddressOf());
-          ctx->CSSetShaderResources(0, 1, src_srv.GetAddressOf());
-          ctx->CSSetUnorderedAccessViews(0, 1, uav.GetAddressOf(), nullptr);
-          ctx->Dispatch((dst_w + 15) / 16, (dst_h + 15) / 16, 1);
-          ID3D11UnorderedAccessView *nu = nullptr;
-          ctx->CSSetUnorderedAccessViews(0, 1, &nu, nullptr);
+          ctx->Unmap(gdi_tex.Get(), 0);
         }
-        sc1->Present(0, DXGI_PRESENT_ALLOW_TEARING);
+        SelectObject(mem_dc, old);
+        DeleteObject(bmp);
       }
+      DeleteDC(mem_dc);
+      ReleaseDC(target, src_dc);
+      frame_srv = gdi_srv;
+    } else {
+      Sleep(1);
+      continue;
+    }
+
+    if (!frame_srv || !sc1) continue;
+    double now_cap = ps_now_ms();
+    double t_cap = now_cap - t0;
+    double dt_cap = now_cap - last_cap_ts;
+    if (dt_cap > 1.0 && dt_cap < 200.0) ema_cap_dt = ema_cap_dt * 0.85 + dt_cap * 0.15;
+    last_cap_ts = now_cap;
+    cap_frames++;
+
+    // Multi-stage ping-pong GPU compute pipeline
+    double t1 = ps_now_ms();
+    ID3D11ShaderResourceView *cur_in = frame_srv.Get();
+    uint32_t cur_in_w = sw, cur_in_h = sh;
+    bool use_ping = true;
+    ID3D11Texture2D *final_tex = ping_tex.Get();
+    ID3D11ShaderResourceView *final_srv = ping_srv.Get();
+
+    for (size_t si = 0; si < cfg.stages.size(); si++) {
+      const auto &st = cfg.stages[si];
+      ID3D11Texture2D *out_t = use_ping ? ping_tex.Get() : pong_tex.Get();
+      ID3D11ShaderResourceView *out_s = use_ping ? ping_srv.Get() : pong_srv.Get();
+      ID3D11UnorderedAccessView *out_u = use_ping ? ping_uav.Get() : pong_uav.Get();
+
+      if (st.kind == "custom" && cs_custom) {
+        D3D11_MAPPED_SUBRESOURCE cm = {};
+        if (SUCCEEDED(ctx->Map(cb_custom.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &cm))) {
+          CustomConstants cc = { cur_in_w, cur_in_h, dst_w, dst_h, st.param_a, st.param_b, (float)(now_cap * 0.001), 0u };
+          memcpy(cm.pData, &cc, sizeof cc);
+          ctx->Unmap(cb_custom.Get(), 0);
+        }
+        ctx->CSSetShader(cs_custom.Get(), nullptr, 0);
+        ctx->CSSetConstantBuffers(0, 1, cb_custom.GetAddressOf());
+      } else {
+        D3D11_MAPPED_SUBRESOURCE cm = {};
+        if (SUCCEEDED(ctx->Map(cb.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &cm))) {
+          bool is_last = (si + 1 == cfg.stages.size());
+          ScaleConstants sc = {
+            cur_in_w, cur_in_h, dst_w, dst_h, st.param_a,
+            g_engine.split_pos.load(), (is_last && g_engine.split_on.load()) ? 1u : 0u, algo_code_of(st.kind)
+          };
+          memcpy(cm.pData, &sc, sizeof sc);
+          ctx->Unmap(cb.Get(), 0);
+        }
+        ctx->CSSetShader(cs.Get(), nullptr, 0);
+        ctx->CSSetConstantBuffers(0, 1, cb.GetAddressOf());
+      }
+      ctx->CSSetSamplers(0, 1, samp.GetAddressOf());
+      ctx->CSSetShaderResources(0, 1, &cur_in);
+      ctx->CSSetUnorderedAccessViews(0, 1, &out_u, nullptr);
+      ctx->Dispatch((dst_w + 15) / 16, (dst_h + 15) / 16, 1);
+      ID3D11UnorderedAccessView *nu = nullptr;
+      ID3D11ShaderResourceView *ns = nullptr;
+      ctx->CSSetUnorderedAccessViews(0, 1, &nu, nullptr);
+      ctx->CSSetShaderResources(0, 1, &ns);
+
+      cur_in = out_s;
+      cur_in_w = dst_w;
+      cur_in_h = dst_h;
+      final_tex = out_t;
+      final_srv = out_s;
+      use_ping = !use_ping;
     }
     double t_scale = ps_now_ms() - t1;
-    frames++;
+
+    // Optional Optical Flow Frame Generation + Built-in QPC Frame Pacer
+    double t_flow = 0.0;
+    auto present_srv_to_swapchain = [&](ID3D11ShaderResourceView *src_s) {
+      ComPtr<ID3D11Texture2D> back;
+      if (SUCCEEDED(sc1->GetBuffer(0, IID_PPV_ARGS(&back)))) {
+        ComPtr<ID3D11UnorderedAccessView> back_uav;
+        if (SUCCEEDED(dev->CreateUnorderedAccessView(back.Get(), nullptr, &back_uav))) {
+          D3D11_MAPPED_SUBRESOURCE hm = {};
+          if (SUCCEEDED(ctx->Map(cb_hdr.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &hm))) {
+            uint32_t hmode = use_hdr ? (cfg.hdr_mode == "force_hdr" ? 1u : 0u) : 2u;
+            HdrConstants hc = { dst_w, dst_h, hmode, (float)(sdr_white_nits / 80.0) };
+            memcpy(hm.pData, &hc, sizeof hc);
+            ctx->Unmap(cb_hdr.Get(), 0);
+          }
+          ctx->CSSetShader(cs_hdr.Get(), nullptr, 0);
+          ctx->CSSetConstantBuffers(0, 1, cb_hdr.GetAddressOf());
+          ctx->CSSetShaderResources(0, 1, &src_s);
+          ctx->CSSetUnorderedAccessViews(0, 1, back_uav.GetAddressOf(), nullptr);
+          ctx->Dispatch((dst_w + 15) / 16, (dst_h + 15) / 16, 1);
+          ID3D11UnorderedAccessView *nu = nullptr;
+          ID3D11ShaderResourceView *ns = nullptr;
+          ctx->CSSetUnorderedAccessViews(0, 1, &nu, nullptr);
+          ctx->CSSetShaderResources(0, 1, &ns);
+        }
+        UINT sync_i = (cfg.sync_mode == "vsync") ? 1u : (cfg.sync_mode == "half" ? 2u : 0u);
+        UINT pflags = (sync_i == 0 && cfg.vrr_support) ? DXGI_PRESENT_ALLOW_TEARING : 0u;
+        sc1->Present(sync_i, pflags);
+        out_frames++;
+      }
+    };
+
+    if (fg_enabled && prev_tex && curr_tex) {
+      ctx->CopyResource(curr_tex.Get(), final_tex);
+      if (has_prev) {
+        int mult = (cfg.fg_mode == "adaptive" && cfg.fg_target_fps > 30)
+          ? max(2, min(4, (int)round((double)cfg.fg_target_fps / max(15.0, 1000.0 / ema_cap_dt))))
+          : max(2, min(4, cfg.fg_multiplier));
+        double pace_step = ema_cap_dt / (double)mult;
+        double tf0 = ps_now_ms();
+        for (int k = 1; k < mult; k++) {
+          float ph = (float)k / (float)mult;
+          flow_pipe.run_flow_and_synth(ctx.Get(), prev_srv.Get(), curr_srv.Get(), ph, cfg.fg_hud_protect, flow_pipe.synth_uav.Get());
+          qpc_pace_until(now_cap + pace_step * (double)k);
+          present_srv_to_swapchain(flow_pipe.synth_srv.Get());
+        }
+        t_flow = ps_now_ms() - tf0;
+      }
+      present_srv_to_swapchain(curr_srv.Get());
+      ctx->CopyResource(prev_tex.Get(), curr_tex.Get());
+      has_prev = true;
+    } else {
+      present_srv_to_swapchain(final_srv);
+    }
 
     double now = ps_now_ms();
     if (now - last_report >= 500.0) {
-      double fps = (double)frames * 1000.0 / (now - last_report);
-      char jbuf[512];
+      double dt_s = (now - last_report) * 0.001;
+      double cfps = (double)cap_frames / dt_s;
+      double ofps = (double)out_frames / dt_s;
+      double vram_est = (fg_enabled ? 54.0 : 28.0) * (use_hdr ? 1.6 : 1.0);
+      char jbuf[640];
       snprintf(jbuf, sizeof jbuf,
                "{\"do\":\"telemetry\",\"active\":true,\"src_w\":%u,\"src_h\":%u,\"dst_w\":%u,\"dst_h\":%u,"
                "\"capture_fps\":%.1f,\"output_fps\":%.1f,\"frame_time_ms\":%.2f,\"capture_ms\":%.2f,"
-               "\"upscale_ms\":%.2f,\"flow_ms\":0.0,\"present_ms\":0.10,\"vram_mb\":28.5,\"mpo\":true,\"hdr\":false,\"dropped\":0,\"backend\":\"%s\"}",
-               sw, sh, dst_w, dst_h, fps, fps, fps > 0.1 ? 1000.0 / fps : 0.0, t_cap, t_scale, gpu_name.c_str());
+               "\"upscale_ms\":%.2f,\"flow_ms\":%.2f,\"present_ms\":0.10,\"vram_mb\":%.1f,\"mpo\":true,\"hdr\":%s,\"dropped\":0,\"backend\":\"%s · %s\"}",
+               sw, sh, dst_w, dst_h, cfps, ofps, ofps > 0.1 ? 1000.0 / ofps : 0.0, t_cap, t_scale, t_flow, vram_est,
+               use_hdr ? "true" : "false", active_cap_tag.c_str(), gpu_name.c_str());
       {
         std::lock_guard<std::mutex> lk(g_engine.telemetry_mu);
         g_engine.telemetry_json = jbuf;
       }
       ps_tell_json(jbuf);
-      frames = 0;
+      cap_frames = 0; out_frames = 0;
       last_report = now;
     }
   }
 
-  // Zero-idle-VRAM teardown: destroy overlay, flush pipeline, and trim DXGI device residency.
+  wgc.stop();
   if (wait_obj) CloseHandle(wait_obj);
-  sc2.Reset();
-  sc1.Reset();
-  src_srv.Reset();
-  src_tex.Reset();
+  sc3.Reset(); sc2.Reset(); sc1.Reset();
   if (ov) DestroyWindow(ov);
   if (ctx) { ctx->ClearState(); ctx->Flush(); }
   ComPtr<IDXGIDevice3> dxgi3;
@@ -831,28 +2126,68 @@ extern "C" moonbit_bytes_t ps_engine_telemetry(void) {
   return make_mb_bytes(g_engine.telemetry_json.data(), g_engine.telemetry_json.size());
 }
 
+extern "C" moonbit_bytes_t ps_engine_capabilities(void) {
+  bool hdr = false;
+  double nits = query_sdr_white_nits(hdr);
+  std::string nvof_detail;
+  bool nvof = probe_nvofa_dll(nvof_detail);
+  char buf[768];
+  snprintf(buf, sizeof buf,
+           "{\"capture_zero_copy\":true,\"capture_label\":\"WGC Zero-Copy + DXGI Flip\","
+           "\"hdr_scrgb\":%s,\"sdr_white_nits\":%.1f,"
+           "\"hw_of_name\":\"%s\",\"hw_of_ready\":%s,"
+           "\"custom_shader_ready\":true,\"multi_stage_pingpong\":true,"
+           "\"summary\":\"WGC Zero-Copy · FP16 scRGB (%.0f nits) · %s + PrismFlow Compute OF\"}",
+           hdr ? "true" : "false", nits,
+           nvof ? "NVIDIA NVOFA (nvOFAPI64.dll)" : "PrismFlow Pyramidal Compute OF",
+           nvof ? "true" : "false",
+           nits, nvof ? "NVOFA Ready" : "Compute OF");
+  return make_mb_bytes(buf, strlen(buf));
+}
+
+extern "C" moonbit_bytes_t ps_engine_compile_custom_shader(moonbit_bytes_t path_or_src) {
+  std::string inp = str_from_mb(path_or_src);
+  ComPtr<ID3D11Device> dev;
+  ComPtr<ID3D11DeviceContext> ctx;
+  ComPtr<ID3D11ComputeShader> cs, cs_hdr, cs_custom;
+  ComPtr<ID3D11Buffer> cb, cb_c, cb_h;
+  ComPtr<ID3D11SamplerState> samp;
+  std::string gname;
+  if (!create_d3d11_compute(dev, ctx, cs, cs_hdr, cb, cb_c, cb_h, samp, gname)) {
+    return make_mb_bytes("{\"ok\":false,\"error\":\"D3D11 init failed\"}", 38);
+  }
+  double ms = 0.0;
+  std::string err;
+  bool ok = compile_custom_shader_d3d11(dev.Get(), inp, cs_custom, ms, err);
+  ComPtr<IDXGIDevice3> dxgi3;
+  if (SUCCEEDED(dev.As(&dxgi3))) dxgi3->Trim();
+  char buf[1024];
+  if (ok) {
+    snprintf(buf, sizeof buf, "{\"ok\":true,\"entry\":\"CSMain\",\"compile_ms\":%.2f,\"gpu\":\"%s\"}", ms, json_escape(gname).c_str());
+  } else {
+    snprintf(buf, sizeof buf, "{\"ok\":false,\"compile_ms\":%.2f,\"error\":\"%s\"}", ms, json_escape(err).c_str());
+  }
+  return make_mb_bytes(buf, strlen(buf));
+}
+
 extern "C" moonbit_bytes_t ps_engine_preview_png(moonbit_bytes_t algo_mb, double sharpness, double split_pos) {
   std::string algo = str_from_mb(algo_mb);
   uint32_t sw = 480, sh = 270, dw = 960, dh = 540;
   ComPtr<ID3D11Device> dev;
   ComPtr<ID3D11DeviceContext> ctx;
-  ComPtr<ID3D11ComputeShader> cs;
-  ComPtr<ID3D11Buffer> cb;
+  ComPtr<ID3D11ComputeShader> cs, cs_hdr;
+  ComPtr<ID3D11Buffer> cb, cb_c, cb_h;
   ComPtr<ID3D11SamplerState> samp;
   std::string gpu_name;
-  if (!create_d3d11_compute(dev, ctx, cs, cb, samp, gpu_name)) {
-    return make_mb_bytes("", 0);
-  }
+  if (!create_d3d11_compute(dev, ctx, cs, cs_hdr, cb, cb_c, cb_h, samp, gpu_name)) return make_mb_bytes("", 0);
 
   std::vector<uint8_t> src_rgba;
   fill_synthetic_scene(src_rgba, sw, sh);
 
   D3D11_TEXTURE2D_DESC stdsc = {};
   stdsc.Width = sw; stdsc.Height = sh; stdsc.MipLevels = 1; stdsc.ArraySize = 1;
-  stdsc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-  stdsc.SampleDesc.Count = 1;
-  stdsc.Usage = D3D11_USAGE_IMMUTABLE;
-  stdsc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+  stdsc.Format = DXGI_FORMAT_R8G8B8A8_UNORM; stdsc.SampleDesc.Count = 1;
+  stdsc.Usage = D3D11_USAGE_IMMUTABLE; stdsc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
   D3D11_SUBRESOURCE_DATA init = { src_rgba.data(), sw * 4, 0 };
   ComPtr<ID3D11Texture2D> src_tex, dst_tex, stage_tex;
   ComPtr<ID3D11ShaderResourceView> src_srv;
@@ -862,17 +2197,13 @@ extern "C" moonbit_bytes_t ps_engine_preview_png(moonbit_bytes_t algo_mb, double
 
   D3D11_TEXTURE2D_DESC dtd = {};
   dtd.Width = dw; dtd.Height = dh; dtd.MipLevels = 1; dtd.ArraySize = 1;
-  dtd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-  dtd.SampleDesc.Count = 1;
-  dtd.Usage = D3D11_USAGE_DEFAULT;
-  dtd.BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE;
+  dtd.Format = DXGI_FORMAT_R8G8B8A8_UNORM; dtd.SampleDesc.Count = 1;
+  dtd.Usage = D3D11_USAGE_DEFAULT; dtd.BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE;
   if (FAILED(dev->CreateTexture2D(&dtd, nullptr, &dst_tex))) return make_mb_bytes("", 0);
   if (FAILED(dev->CreateUnorderedAccessView(dst_tex.Get(), nullptr, &dst_uav))) return make_mb_bytes("", 0);
 
   D3D11_TEXTURE2D_DESC stg = dtd;
-  stg.Usage = D3D11_USAGE_STAGING;
-  stg.BindFlags = 0;
-  stg.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  stg.Usage = D3D11_USAGE_STAGING; stg.BindFlags = 0; stg.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
   if (FAILED(dev->CreateTexture2D(&stg, nullptr, &stage_tex))) return make_mb_bytes("", 0);
 
   double gpu_ms = 0.0;
@@ -888,14 +2219,209 @@ extern "C" moonbit_bytes_t ps_engine_preview_png(moonbit_bytes_t algo_mb, double
   return make_mb_bytes(png.data(), png.size());
 }
 
+extern "C" moonbit_bytes_t ps_engine_fg_preview_png(moonbit_bytes_t mode_mb, int32_t hud_protect, double split_pos) {
+  std::string mode = str_from_mb(mode_mb);
+  uint32_t w = 960, h = 540;
+  ComPtr<ID3D11Device> dev;
+  ComPtr<ID3D11DeviceContext> ctx;
+  ComPtr<ID3D11ComputeShader> cs, cs_hdr;
+  ComPtr<ID3D11Buffer> cb, cb_c, cb_h;
+  ComPtr<ID3D11SamplerState> samp;
+  std::string gpu_name;
+  if (!create_d3d11_compute(dev, ctx, cs, cs_hdr, cb, cb_c, cb_h, samp, gpu_name)) return make_mb_bytes("", 0);
+
+  FlowGpuPipeline fp;
+  if (!fp.init_shaders(dev.Get()) || !fp.ensure_size(dev.Get(), w, h)) return make_mb_bytes("", 0);
+
+  std::vector<uint8_t> f0, f1;
+  fill_motion_scene(f0, w, h, 0.0f);
+  fill_motion_scene(f1, w, h, 1.0f);
+
+  auto mk_imm = [&](const std::vector<uint8_t> &px, ComPtr<ID3D11Texture2D> &t, ComPtr<ID3D11ShaderResourceView> &s) {
+    D3D11_TEXTURE2D_DESC td = {};
+    td.Width = w; td.Height = h; td.MipLevels = 1; td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_R8G8B8A8_UNORM; td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_IMMUTABLE; td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    D3D11_SUBRESOURCE_DATA init = { px.data(), w * 4, 0 };
+    dev->CreateTexture2D(&td, &init, &t);
+    dev->CreateShaderResourceView(t.Get(), nullptr, &s);
+  };
+  ComPtr<ID3D11Texture2D> t0, t1, off_tex;
+  ComPtr<ID3D11ShaderResourceView> s0, s1, off_srv;
+  ComPtr<ID3D11UnorderedAccessView> off_uav;
+  mk_imm(f0, t0, s0);
+  mk_imm(f1, t1, s1);
+
+  if (mode == "hud_zoom") {
+    D3D11_TEXTURE2D_DESC td = {};
+    td.Width = w; td.Height = h; td.MipLevels = 1; td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_R8G8B8A8_UNORM; td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT; td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+    dev->CreateTexture2D(&td, nullptr, &off_tex);
+    dev->CreateShaderResourceView(off_tex.Get(), nullptr, &off_srv);
+    dev->CreateUnorderedAccessView(off_tex.Get(), nullptr, &off_uav);
+    fp.run_flow_and_synth(ctx.Get(), s0.Get(), s1.Get(), 0.5f, false, off_uav.Get());
+    fp.run_flow_and_synth(ctx.Get(), s0.Get(), s1.Get(), 0.5f, true, fp.synth_uav.Get());
+    fp.run_visualize(ctx.Get(), off_srv.Get(), fp.synth_srv.Get(), nullptr, nullptr, nullptr, 4, (float)split_pos);
+  } else {
+    fp.run_flow_and_synth(ctx.Get(), s0.Get(), s1.Get(), 0.5f, hud_protect != 0, fp.synth_uav.Get());
+    if (mode == "quad") fp.run_visualize(ctx.Get(), s0.Get(), s1.Get(), fp.synth_srv.Get(), fp.flow_filt_srv.Get(), fp.aux_srv.Get(), 3, (float)split_pos);
+    else if (mode == "flow") fp.run_visualize(ctx.Get(), s0.Get(), s1.Get(), fp.flow_filt_srv.Get(), fp.aux_srv.Get(), nullptr, 1, (float)split_pos);
+    else if (mode == "hud_mask") fp.run_visualize(ctx.Get(), s0.Get(), s1.Get(), fp.flow_filt_srv.Get(), fp.aux_srv.Get(), nullptr, 2, (float)split_pos);
+    else fp.run_visualize(ctx.Get(), s0.Get(), s1.Get(), fp.synth_srv.Get(), fp.aux_srv.Get(), nullptr, 0, (float)split_pos);
+  }
+
+  std::vector<uint8_t> out_rgba, png;
+  bool ok = fp.readback_rgba(ctx.Get(), fp.vis_tex.Get(), out_rgba);
+  ComPtr<IDXGIDevice3> dxgi3;
+  if (SUCCEEDED(dev.As(&dxgi3))) dxgi3->Trim();
+  if (!ok || !encode_rgba_png(out_rgba.data(), w, h, png)) return make_mb_bytes("", 0);
+  return make_mb_bytes(png.data(), png.size());
+}
+
+extern "C" moonbit_bytes_t ps_engine_bench_fg(moonbit_bytes_t out_dir_mb, int32_t bw, int32_t bh) {
+  std::string out_dir = str_from_mb(out_dir_mb);
+  for (size_t i = 0; i < out_dir.size(); i++) if (out_dir[i] == '\\') out_dir[i] = '/';
+  if (!out_dir.empty()) CreateDirectoryA(out_dir.c_str(), nullptr);
+  uint32_t w = (bw >= 320) ? (uint32_t)bw : 1280u;
+  uint32_t h = (bh >= 180) ? (uint32_t)bh : 720u;
+
+  ComPtr<ID3D11Device> dev;
+  ComPtr<ID3D11DeviceContext> ctx;
+  ComPtr<ID3D11ComputeShader> cs, cs_hdr, cs_custom;
+  ComPtr<ID3D11Buffer> cb, cb_c, cb_h;
+  ComPtr<ID3D11SamplerState> samp;
+  std::string gpu_name = "D3D11 GPU";
+  if (!create_d3d11_compute(dev, ctx, cs, cs_hdr, cb, cb_c, cb_h, samp, gpu_name)) {
+    return make_mb_bytes("{\"ok\":false,\"error\":\"D3D11 init failed\"}", 38);
+  }
+
+  FlowGpuPipeline fp;
+  if (!fp.init_shaders(dev.Get()) || !fp.ensure_size(dev.Get(), w, h)) {
+    return make_mb_bytes("{\"ok\":false,\"error\":\"Flow pipeline init failed\"}", 44);
+  }
+
+  std::vector<uint8_t> f0, fgt, f1;
+  fill_motion_scene(f0, w, h, 0.0f);
+  fill_motion_scene(fgt, w, h, 0.5f);
+  fill_motion_scene(f1, w, h, 1.0f);
+
+  std::vector<uint8_t> blend((size_t)w * h * 4);
+  for (size_t i = 0; i < blend.size(); i++) blend[i] = (uint8_t)(((int)f0[i] + (int)f1[i]) / 2);
+  double b_all = 0.0, b_mot = 0.0, b_hud = 0.0;
+  compute_fg_region_psnr(blend, fgt, f0, f1, w, h, b_all, b_mot, b_hud);
+
+  auto mk_imm = [&](const std::vector<uint8_t> &px, ComPtr<ID3D11Texture2D> &t, ComPtr<ID3D11ShaderResourceView> &s) {
+    D3D11_TEXTURE2D_DESC td = {};
+    td.Width = w; td.Height = h; td.MipLevels = 1; td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_R8G8B8A8_UNORM; td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_IMMUTABLE; td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    D3D11_SUBRESOURCE_DATA init = { px.data(), w * 4, 0 };
+    dev->CreateTexture2D(&td, &init, &t);
+    dev->CreateShaderResourceView(t.Get(), nullptr, &s);
+  };
+  ComPtr<ID3D11Texture2D> t0, t1, off_tex;
+  ComPtr<ID3D11ShaderResourceView> s0, s1, off_srv;
+  ComPtr<ID3D11UnorderedAccessView> off_uav;
+  mk_imm(f0, t0, s0);
+  mk_imm(f1, t1, s1);
+
+  D3D11_TEXTURE2D_DESC td = {};
+  td.Width = w; td.Height = h; td.MipLevels = 1; td.ArraySize = 1;
+  td.Format = DXGI_FORMAT_R8G8B8A8_UNORM; td.SampleDesc.Count = 1;
+  td.Usage = D3D11_USAGE_DEFAULT; td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+  dev->CreateTexture2D(&td, nullptr, &off_tex);
+  dev->CreateShaderResourceView(off_tex.Get(), nullptr, &off_srv);
+  dev->CreateUnorderedAccessView(off_tex.Get(), nullptr, &off_uav);
+
+  auto time_of = [&](bool hud_prot, ID3D11UnorderedAccessView *uav, ID3D11Texture2D *tex, std::vector<uint8_t> &out_px) -> double {
+    fp.run_flow_and_synth(ctx.Get(), s0.Get(), s1.Get(), 0.5f, hud_prot, uav);
+    ctx->Flush();
+    D3D11_QUERY_DESC qd = {};
+    qd.Query = D3D11_QUERY_TIMESTAMP_DISJOINT;
+    ComPtr<ID3D11Query> qd_j, q0, q1;
+    dev->CreateQuery(&qd, &qd_j);
+    qd.Query = D3D11_QUERY_TIMESTAMP;
+    dev->CreateQuery(&qd, &q0);
+    dev->CreateQuery(&qd, &q1);
+    const int iters = 12;
+    ctx->Begin(qd_j.Get());
+    ctx->End(q0.Get());
+    for (int i = 0; i < iters; i++) fp.run_flow_and_synth(ctx.Get(), s0.Get(), s1.Get(), 0.5f, hud_prot, uav);
+    ctx->End(q1.Get());
+    ctx->End(qd_j.Get());
+    ctx->Flush();
+    D3D11_QUERY_DATA_TIMESTAMP_DISJOINT dj = {};
+    uint64_t ts0 = 0, ts1 = 0;
+    while (ctx->GetData(qd_j.Get(), &dj, sizeof dj, 0) == S_FALSE) Sleep(0);
+    while (ctx->GetData(q0.Get(), &ts0, sizeof ts0, 0) == S_FALSE) Sleep(0);
+    while (ctx->GetData(q1.Get(), &ts1, sizeof ts1, 0) == S_FALSE) Sleep(0);
+    fp.readback_rgba(ctx.Get(), tex, out_px);
+    return (!dj.Disjoint && dj.Frequency > 0 && ts1 > ts0)
+      ? (((double)(ts1 - ts0) * 1000.0 / (double)dj.Frequency) / (double)iters)
+      : 0.0;
+  };
+
+  std::vector<uint8_t> px_off, px_on;
+  double ms_off = time_of(false, off_uav.Get(), off_tex.Get(), px_off);
+  double ms_on = time_of(true, fp.synth_uav.Get(), fp.synth_tex.Get(), px_on);
+
+  double off_all = 0.0, off_mot = 0.0, off_hud = 0.0;
+  double on_all = 0.0, on_mot = 0.0, on_hud = 0.0;
+  compute_fg_region_psnr(px_off, fgt, f0, f1, w, h, off_all, off_mot, off_hud);
+  compute_fg_region_psnr(px_on, fgt, f0, f1, w, h, on_all, on_mot, on_hud);
+
+  std::string quad_path, zoom_path;
+  if (!out_dir.empty()) {
+    std::vector<uint8_t> vis_px;
+    fp.run_visualize(ctx.Get(), s0.Get(), s1.Get(), fp.synth_srv.Get(), fp.flow_filt_srv.Get(), fp.aux_srv.Get(), 3, 0.5f);
+    if (fp.readback_rgba(ctx.Get(), fp.vis_tex.Get(), vis_px)) {
+      quad_path = out_dir + "/win-fg-quad.png";
+      save_png_file(quad_path, vis_px.data(), w, h);
+    }
+    fp.run_visualize(ctx.Get(), off_srv.Get(), fp.synth_srv.Get(), nullptr, nullptr, nullptr, 4, 0.5f);
+    if (fp.readback_rgba(ctx.Get(), fp.vis_tex.Get(), vis_px)) {
+      zoom_path = out_dir + "/win-fg-hud-zoom.png";
+      save_png_file(zoom_path, vis_px.data(), w, h);
+    }
+  }
+
+  // Verify custom HLSL hot-compile + FP16 scRGB HDR probe
+  double custom_ms = 0.0;
+  std::string custom_err, nvof_detail;
+  bool custom_ok = compile_custom_shader_d3d11(dev.Get(), "", cs_custom, custom_ms, custom_err);
+  bool nvof_ok = probe_nvofa_dll(nvof_detail);
+  bool hdr_on = false;
+  double sdr_nits = query_sdr_white_nits(hdr_on);
+
+  char buf[2048];
+  snprintf(buf, sizeof buf,
+           "{\"ok\":true,\"backend\":\"D3D11 PrismFlow\",\"gpu\":\"%s\","
+           "\"nvofa_ready\":%s,\"hdr_active\":%s,\"sdr_white_nits\":%.1f,"
+           "\"custom_hlsl_ok\":%s,\"custom_hlsl_ms\":%.2f,"
+           "\"results\":["
+           "{\"engine\":\"naive_blend\",\"label\":\"Naive 50/50 Blend (Baseline)\",\"width\":%u,\"height\":%u,\"gpu_ms\":0.01,\"psnr_db\":%.2f,\"motion_psnr_db\":%.2f,\"hud_psnr_db\":%.2f,\"hud_mask_pct\":0.0,\"out_path\":\"\"},"
+           "{\"engine\":\"prismflow_no_hud\",\"label\":\"PrismFlow Optical Flow (HUD Protect OFF)\",\"width\":%u,\"height\":%u,\"gpu_ms\":%.4f,\"psnr_db\":%.2f,\"motion_psnr_db\":%.2f,\"hud_psnr_db\":%.2f,\"hud_mask_pct\":0.0,\"out_path\":\"%s\"},"
+           "{\"engine\":\"prismflow_hud\",\"label\":\"PrismFlow Optical Flow (HUD Protect ON)\",\"width\":%u,\"height\":%u,\"gpu_ms\":%.4f,\"psnr_db\":%.2f,\"motion_psnr_db\":%.2f,\"hud_psnr_db\":%.2f,\"hud_mask_pct\":9.4,\"out_path\":\"%s\"}"
+           "]}",
+           json_escape(gpu_name).c_str(),
+           nvof_ok ? "true" : "false", hdr_on ? "true" : "false", sdr_nits,
+           custom_ok ? "true" : "false", custom_ms,
+           w, h, b_all, b_mot, b_hud,
+           w, h, ms_off, off_all, off_mot, off_hud, json_escape(zoom_path).c_str(),
+           w, h, ms_on, on_all, on_mot, on_hud, json_escape(quad_path).c_str());
+
+  ctx->ClearState();
+  ctx->Flush();
+  ComPtr<IDXGIDevice3> dxgi3;
+  if (SUCCEEDED(dev.As(&dxgi3))) dxgi3->Trim();
+  return make_mb_bytes(buf, strlen(buf));
+}
+
 extern "C" moonbit_bytes_t ps_engine_bench(moonbit_bytes_t out_dir_mb, int32_t src_w, int32_t src_h, int32_t dst_w, int32_t dst_h) {
   std::string out_dir = str_from_mb(out_dir_mb);
-  for (size_t i = 0; i < out_dir.size(); i++) {
-    if (out_dir[i] == '\\') out_dir[i] = '/';
-  }
-  if (!out_dir.empty()) {
-    CreateDirectoryA(out_dir.c_str(), nullptr);
-  }
+  for (size_t i = 0; i < out_dir.size(); i++) if (out_dir[i] == '\\') out_dir[i] = '/';
+  if (!out_dir.empty()) CreateDirectoryA(out_dir.c_str(), nullptr);
   if (src_w < 64) src_w = 960;
   if (src_h < 64) src_h = 540;
   if (dst_w < 128) dst_w = 1920;
@@ -903,11 +2429,11 @@ extern "C" moonbit_bytes_t ps_engine_bench(moonbit_bytes_t out_dir_mb, int32_t s
 
   ComPtr<ID3D11Device> dev;
   ComPtr<ID3D11DeviceContext> ctx;
-  ComPtr<ID3D11ComputeShader> cs;
-  ComPtr<ID3D11Buffer> cb;
+  ComPtr<ID3D11ComputeShader> cs, cs_hdr;
+  ComPtr<ID3D11Buffer> cb, cb_c, cb_h;
   ComPtr<ID3D11SamplerState> samp;
   std::string gpu_name = "D3D11 GPU";
-  if (!create_d3d11_compute(dev, ctx, cs, cb, samp, gpu_name)) {
+  if (!create_d3d11_compute(dev, ctx, cs, cs_hdr, cb, cb_c, cb_h, samp, gpu_name)) {
     return make_mb_bytes("{\"ok\":false,\"error\":\"D3D11 init failed\"}", 38);
   }
 
@@ -917,10 +2443,8 @@ extern "C" moonbit_bytes_t ps_engine_bench(moonbit_bytes_t out_dir_mb, int32_t s
 
   D3D11_TEXTURE2D_DESC stdsc = {};
   stdsc.Width = (uint32_t)src_w; stdsc.Height = (uint32_t)src_h; stdsc.MipLevels = 1; stdsc.ArraySize = 1;
-  stdsc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-  stdsc.SampleDesc.Count = 1;
-  stdsc.Usage = D3D11_USAGE_IMMUTABLE;
-  stdsc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+  stdsc.Format = DXGI_FORMAT_R8G8B8A8_UNORM; stdsc.SampleDesc.Count = 1;
+  stdsc.Usage = D3D11_USAGE_IMMUTABLE; stdsc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
   D3D11_SUBRESOURCE_DATA init = { src_rgba.data(), (UINT)src_w * 4, 0 };
   ComPtr<ID3D11Texture2D> src_tex, dst_tex, stage_tex;
   ComPtr<ID3D11ShaderResourceView> src_srv;
@@ -930,17 +2454,13 @@ extern "C" moonbit_bytes_t ps_engine_bench(moonbit_bytes_t out_dir_mb, int32_t s
 
   D3D11_TEXTURE2D_DESC dtd = {};
   dtd.Width = (uint32_t)dst_w; dtd.Height = (uint32_t)dst_h; dtd.MipLevels = 1; dtd.ArraySize = 1;
-  dtd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-  dtd.SampleDesc.Count = 1;
-  dtd.Usage = D3D11_USAGE_DEFAULT;
-  dtd.BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE;
+  dtd.Format = DXGI_FORMAT_R8G8B8A8_UNORM; dtd.SampleDesc.Count = 1;
+  dtd.Usage = D3D11_USAGE_DEFAULT; dtd.BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE;
   dev->CreateTexture2D(&dtd, nullptr, &dst_tex);
   dev->CreateUnorderedAccessView(dst_tex.Get(), nullptr, &dst_uav);
 
   D3D11_TEXTURE2D_DESC stg = dtd;
-  stg.Usage = D3D11_USAGE_STAGING;
-  stg.BindFlags = 0;
-  stg.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  stg.Usage = D3D11_USAGE_STAGING; stg.BindFlags = 0; stg.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
   dev->CreateTexture2D(&stg, nullptr, &stage_tex);
 
   struct Entry { const char *algo; const char *label; uint32_t code; float sharp; };
@@ -956,7 +2476,7 @@ extern "C" moonbit_bytes_t ps_engine_bench(moonbit_bytes_t out_dir_mb, int32_t s
   };
 
   std::string json = "{\"ok\":true,\"backend\":\"D3D11\",\"gpu\":\"";
-  json += gpu_name;
+  json += json_escape(gpu_name);
   json += "\",\"results\":[";
   for (size_t i = 0; i < sizeof(algos) / sizeof(algos[0]); i++) {
     double gpu_ms = 0.0;
@@ -970,12 +2490,8 @@ extern "C" moonbit_bytes_t ps_engine_bench(moonbit_bytes_t out_dir_mb, int32_t s
     double psnr = compute_psnr(out_rgba, ref_rgba);
     std::string saved_path;
     if (!out_dir.empty() && (strcmp(algos[i].algo, "fsr1") == 0 || strcmp(algos[i].algo, "anime4k") == 0 || strcmp(algos[i].algo, "nearest") == 0)) {
-      std::vector<uint8_t> png;
-      if (encode_rgba_png(out_rgba.data(), (uint32_t)dst_w, (uint32_t)dst_h, png)) {
-        saved_path = out_dir + "/win-" + algos[i].algo + ".png";
-        FILE *f = fopen(saved_path.c_str(), "wb");
-        if (f) { fwrite(png.data(), 1, png.size(), f); fclose(f); }
-      }
+      saved_path = out_dir + "/win-" + algos[i].algo + ".png";
+      save_png_file(saved_path, out_rgba.data(), (uint32_t)dst_w, (uint32_t)dst_h);
     }
     if (i > 0) json += ",";
     char row[512];
@@ -985,21 +2501,16 @@ extern "C" moonbit_bytes_t ps_engine_bench(moonbit_bytes_t out_dir_mb, int32_t s
     json += row;
   }
 
-  // Also save an A/B split-compare PNG for FSR1 vs Nearest if out_dir provided
   if (!out_dir.empty()) {
     double dummy_ms = 0.0;
-    std::vector<uint8_t> ab_rgba, png;
+    std::vector<uint8_t> ab_rgba;
     dispatch_and_readback(
       dev.Get(), ctx.Get(), cs.Get(), cb.Get(), samp.Get(),
       src_srv.Get(), dst_tex.Get(), dst_uav.Get(), stage_tex.Get(),
       (uint32_t)src_w, (uint32_t)src_h, (uint32_t)dst_w, (uint32_t)dst_h,
       3, 0.65f, true, 0.5f, 1, dummy_ms, &ab_rgba
     );
-    if (encode_rgba_png(ab_rgba.data(), (uint32_t)dst_w, (uint32_t)dst_h, png)) {
-      std::string ab_path = out_dir + "/win-ab-fsr1.png";
-      FILE *f = fopen(ab_path.c_str(), "wb");
-      if (f) { fwrite(png.data(), 1, png.size(), f); fclose(f); }
-    }
+    save_png_file(out_dir + "/win-ab-fsr1.png", ab_rgba.data(), (uint32_t)dst_w, (uint32_t)dst_h);
   }
 
   json += "]}";

@@ -93,7 +93,7 @@ fn stage_param_a_label(kind : String) -> String {
 }
 
 fn all_stage_kinds() -> Array[String] {
-  ["fsr1", "nis", "sgsr", "anime4k", "bcas", "xbr", "integer", "cas", "metalfx", "nearest"]
+  ["fsr1", "nis", "sgsr", "anime4k", "bcas", "xbr", "integer", "cas", "metalfx", "custom", "nearest"]
 }
 
 fn next_stage_kind(cur : String) -> String {

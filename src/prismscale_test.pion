@@ -55,7 +55,27 @@ test "main console passes apple ui audit across all tabs in dark and light" {
   check_tab(2, true, "prismscale-capture-dark")
   check_tab(3, true, "prismscale-preview-dark")
   check_tab(0, false, "prismscale-pipeline-light")
+  check_tab(1, false, "prismscale-fg-light")
   check_tab(3, false, "prismscale-preview-light")
+}
+
+test "phase 2 capabilities, fg benchmark json, and custom shader stage roundtrip" {
+  let caps_raw = "{\"capture_zero_copy\":true,\"capture_label\":\"WGC Zero-Copy\",\"hdr_scrgb\":true,\"sdr_white_nits\":240.0,\"hw_of_name\":\"NVIDIA NVOFA\",\"hw_of_ready\":true,\"custom_shader_ready\":true,\"multi_stage_pingpong\":true,\"summary\":\"WGC + scRGB + NVOFA\"}"
+  let caps = parse_capabilities_json(caps_raw)
+  debug_assert(caps.capture_zero_copy && caps.hdr_scrgb && caps.hw_of_ready, "caps parsed")
+  debug_assert(caps.sdr_white_nits > 239.0 && caps.sdr_white_nits < 241.0, "sdr white nits")
+
+  let fg_raw = "{\"ok\":true,\"results\":[{\"engine\":\"naive_blend\",\"label\":\"Naive\",\"width\":1280,\"height\":720,\"gpu_ms\":0.01,\"psnr_db\":22.5,\"motion_psnr_db\":17.2,\"hud_psnr_db\":52.0,\"hud_mask_pct\":0.0,\"out_path\":\"\"},{\"engine\":\"prismflow_hud\",\"label\":\"PrismFlow\",\"width\":1280,\"height\":720,\"gpu_ms\":1.25,\"psnr_db\":35.1,\"motion_psnr_db\":31.4,\"hud_psnr_db\":56.8,\"hud_mask_pct\":9.5,\"out_path\":\"quad.png\"}]}"
+  let fg_items = parse_fg_bench_json(fg_raw)
+  debug_assert(fg_items.length() == 2, "2 fg bench items")
+  debug_assert(fg_items[1].motion_psnr_db > fg_items[0].motion_psnr_db, "prismflow beats naive on motion")
+  debug_assert(fg_items[1].hud_psnr_db > 50.0, "hud protected psnr high")
+
+  let custom_st = PipelineStage::{ id: "c1", kind: "custom", enabled: true, param_a: 0.7, param_b: 0.0, custom_path: "shaders/prism_vibrance_scanline.hlsl" }
+  let prof = ScalingProfile::{ ..default_profiles()[0], stages: [custom_st] }
+  let rt = parse_profiles_json(profiles_to_json([prof]))
+  debug_assert(rt.length() == 1 && rt[0].stages[0].kind == "custom", "custom stage kind preserved")
+  debug_assert(rt[0].stages[0].custom_path == "shaders/prism_vibrance_scanline.hlsl", "custom path preserved")
 }
 
 test "floating telemetry hud has zero nested glass" {

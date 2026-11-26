@@ -33,6 +33,7 @@ frameworks = [
   "Metal",
   "MetalFX",
   "ScreenCaptureKit",
+  "VideoToolbox",
   "CoreGraphics",
   "CoreMedia",
   "CoreVideo",

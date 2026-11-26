@@ -596,8 +596,12 @@ fn build_pipeline_tab(parent : view::View) -> Unit {
           .ink(view::Live::By(fn() { lg::surface().ink }))
         })
 
-        build_outline_btn(flow_hdr, fn() { "+ Add CAS" }, false, false, fn() { add_pipeline_stage("cas") })
-        build_outline_btn(flow_hdr, fn() { "+ Add Pass" }, false, false, fn() { add_pipeline_stage("anime4k") })
+        build_outline_btn(flow_hdr, fn() { "+ CAS" }, false, false, fn() { add_pipeline_stage("cas") })
+        build_outline_btn(flow_hdr, fn() { "+ Anime4K" }, false, false, fn() { add_pipeline_stage("anime4k") })
+        build_outline_btn(flow_hdr, fn() { "+ Custom" }, false, false, fn() {
+          add_pipeline_stage("custom")
+          test_compile_custom_shader("")
+        })
       })
 
       build_hairline(chain_card)
@@ -797,6 +801,34 @@ fn build_pipeline_tab(parent : view::View) -> Unit {
         build_chip(quick, "Integer", false, fn() { set_single("integer", 1.0) })
         build_chip(quick, "MetalFX", false, fn() { set_single("metalfx", 0.50) })
       })
+
+      let _ = chain_card.box(fn(cs_row) {
+        let _ = cs_row
+        .row(view::Live::Is(true))
+        .gap(view::Live::Is(8.0))
+        .lines_up(view::Live::Is(Some(view::Along::Middle)))
+
+        let _ = cs_row.box(fn(dot) {
+          let _ = dot
+          .width(view::Live::Is(Some(6.0)))
+          .height(view::Live::Is(Some(6.0)))
+          .radius(view::Live::Is(3.0))
+          .shrink(view::Live::Is(0.0))
+          .ground(view::Live::By(fn() { accent_emerald() }))
+        })
+        let _ = cs_row.box(fn(st) {
+          let _ = st
+          .grow(view::Live::Is(1.0))
+          .basis(view::Live::Is(Some(0.0)))
+          .clip()
+          .words(
+            view::Live::By(fn() { custom_shader_status.get() }),
+            look=view::WordsLook::{ ..view::words_plain, size: 11.0, weight: 500, line: 15.0, wrap: false },
+          )
+          .ink(view::Live::By(fn() { lg::surface().ink_secondary }))
+        })
+        build_ghost_btn(cs_row, fn() { "Test Compile" }, false, fn() { test_compile_custom_shader("") })
+      })
     })
 
     build_section_label(col, "SCALING MODE & GEOMETRY")
@@ -913,24 +945,215 @@ fn build_framegen_tab(parent : view::View) -> Unit {
       .padding(view::Live::Is((16.0, 12.0, 16.0, 12.0)))
       .gap(view::Live::Is(4.0))
       .radius(view::Live::Is(12.0))
-      .ground(view::Live::By(fn() { accent_blue_soft() }))
+      .ground(view::Live::By(fn() { accent_emerald_soft() }))
 
       let _ = notice.box(fn(t) {
         let _ = t
         .words(
-          view::Live::Is("Dual-Layer Open Frame Generation Architecture (Phase 2 Engine Slot Ready)"),
+          view::Live::By(fn() {
+            let _ = capabilities_ver.get()
+            let c = capabilities_ref.v
+            "PrismFlow Optical Flow Engine · \{c.hw_of_name}"
+          }),
           look=view::WordsLook::{ ..view::words_plain, size: 12.5, weight: 600, line: 17.0, wrap: true },
         )
-        .ink(view::Live::By(fn() { accent_blue() }))
+        .ink(view::Live::By(fn() { accent_emerald() }))
       })
       let _ = notice.box(fn(d) {
         let _ = d
         .words(
-          view::Live::Is("Layer 1: Zero-model hardware optical flow (RTX NVOFA silicon / AMD FFX Optical Flow / macOS VTFrameProcessor) with HUD static masking. Layer 2: Optional DirectML ONNX plugin slot for RIFE v4 Lite FP16."),
+          view::Live::By(fn() {
+            let _ = capabilities_ver.get()
+            let c = capabilities_ref.v
+            c.summary
+          }),
           look=view::WordsLook::{ ..view::words_plain, size: 11.5, weight: 400, line: 16.5, wrap: true },
         )
         .ink(view::Live::By(fn() { lg::surface().ink_secondary }))
       })
+    })
+
+    build_section_label(col, "LIVE GPU OPTICAL FLOW & STATIC HUD PROTECTION INSPECTOR")
+
+    let _ = col.box(fn(insp) {
+      let _ = insp
+      .padding(view::Live::Is((16.0, 14.0, 16.0, 14.0)))
+      .gap(view::Live::Is(12.0))
+      .radius(view::Live::Is(12.0))
+      .ground(view::Live::By(fn() { lg::surface().card }))
+      .edge(view::Live::By(fn() { (lg::hairline_w, lg::surface().separator) }))
+
+      let _ = insp.box(fn(stage_box) {
+        let _ = stage_box
+        .height(view::Live::Is(Some(224.0)))
+        .radius(view::Live::Is(9.0))
+        .clip()
+        .ground(view::Live::Is(0x0B0F17FFL))
+        .edge(view::Live::By(fn() { (lg::hairline_w, lg::surface().separator) }))
+
+        stage_box.show(
+          fn() { fg_preview_image_key.get() != "" },
+          fn(slot) {
+            let _ = slot
+            .fill()
+            .image(view::Live::By(fn() {
+              let k = fg_preview_image_key.get()
+              if k == "" { None } else { Some((k, "", 960)) }
+            }))
+          },
+        )
+        stage_box.show(
+          fn() { fg_preview_image_key.get() == "" },
+          fn(slot) {
+            let _ = slot
+            .fill()
+            .lines_up(view::Live::Is(Some(view::Along::Middle)))
+            .lies_along(view::Live::Is(view::Lies::Middle))
+            let _ = slot.box(fn(lbl) {
+              let _ = lbl
+              .words(
+                view::Live::Is("Click 'Run FG Benchmark' to run 4-level pyramidal Optical Flow & HUD mask on GPU"),
+                look=view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 500, line: 16.0, wrap: false },
+              )
+              .ink(view::Live::By(fn() { lg::surface().ink_secondary }))
+            })
+          },
+        )
+      })
+
+      let _ = insp.box(fn(ctrl) {
+        let _ = ctrl
+        .row(view::Live::Is(true))
+        .gap(view::Live::Is(10.0))
+        .lines_up(view::Live::Is(Some(view::Along::Middle)))
+
+        let _ = lg::liquid_segmented_node(
+          ctrl,
+          fn() { ["2×2 Quad", "A/B Split", "Flow Field", "HUD 3×"] },
+          fn() {
+            let m = fg_preview_mode.get()
+            if m == "interp" { 1 } else if m == "flow" { 2 } else if m == "hud_zoom" { 3 } else { 0 }
+          },
+          fn(idx) {
+            let next_m = if idx == 1 { "interp" } else if idx == 2 { "flow" } else if idx == 3 { "hud_zoom" } else { "quad" }
+            fg_preview_mode.set(next_m)
+            refresh_fg_preview_image()
+          },
+          width=320.0,
+          height=28.0,
+        )
+
+        let _ = ctrl.box(fn(sp) { let _ = sp.grow(view::Live::Is(1.0)) })
+
+        build_outline_btn(ctrl, fn() { "Run FG Benchmark" }, true, false, fn() {
+          run_fg_benchmark_in_app()
+        })
+      })
+
+      build_hairline(insp)
+
+      let _ = insp.box(fn(th) {
+        let _ = th
+        .row(view::Live::Is(true))
+        .gap(view::Live::Is(12.0))
+        .lines_up(view::Live::Is(Some(view::Along::Middle)))
+
+        let _ = th.box(fn(c0) {
+          let _ = c0.grow(view::Live::Is(1.0)).basis(view::Live::Is(Some(0.0))).words(
+            view::Live::Is("ENGINE (1280×720 t=0.5 GROUND-TRUTH)"),
+            look=view::WordsLook::{ ..view::words_plain, size: 10.0, weight: 600, line: 13.0, wrap: false },
+          ).ink(view::Live::By(fn() { lg::surface().ink_tertiary }))
+        })
+        let _ = th.box(fn(c1) {
+          let _ = c1.width(view::Live::Is(Some(72.0))).shrink(view::Live::Is(0.0)).words(
+            view::Live::Is("GPU TIME"),
+            look=view::WordsLook::{ ..view::words_plain, size: 10.0, weight: 600, line: 13.0, wrap: false },
+          ).ink(view::Live::By(fn() { lg::surface().ink_tertiary }))
+        })
+        let _ = th.box(fn(c2) {
+          let _ = c2.width(view::Live::Is(Some(92.0))).shrink(view::Live::Is(0.0)).words(
+            view::Live::Is("MOTION PSNR"),
+            look=view::WordsLook::{ ..view::words_plain, size: 10.0, weight: 600, line: 13.0, wrap: false },
+          ).ink(view::Live::By(fn() { lg::surface().ink_tertiary }))
+        })
+        let _ = th.box(fn(c3) {
+          let _ = c3.width(view::Live::Is(Some(92.0))).shrink(view::Live::Is(0.0)).words(
+            view::Live::Is("HUD PSNR"),
+            look=view::WordsLook::{ ..view::words_plain, size: 10.0, weight: 600, line: 13.0, wrap: false },
+          ).ink(view::Live::By(fn() { lg::surface().ink_tertiary }))
+        })
+      })
+
+      insp.each(
+        fn() {
+          let _ = fg_bench_ver.get()
+          let all = fg_bench_items_ref.v
+          let out : Array[(Int, FgBenchResultItem)] = []
+          let mut i = 0
+          while i < all.length() {
+            out.push((i, all[i]))
+            i += 1
+          }
+          out
+        },
+        fn(p) {
+          let (idx, it) = p
+          "\{idx}:\{it.engine}:\{it.gpu_ms}"
+        },
+        fn(slot, p_sig) {
+          let (idx, it) = p_sig.untracked()
+          if idx > 0 { build_hairline(slot) }
+          let _ = slot.box(fn(row) {
+            let _ = row
+            .row(view::Live::Is(true))
+            .padding(view::Live::Is((0.0, 6.0, 0.0, 6.0)))
+            .gap(view::Live::Is(12.0))
+            .lines_up(view::Live::Is(Some(view::Along::Middle)))
+
+            let _ = row.box(fn(name) {
+              let _ = name
+              .grow(view::Live::Is(1.0))
+              .basis(view::Live::Is(Some(0.0)))
+              .clip()
+              .words(
+                view::Live::Is(it.label),
+                look=view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 500, line: 16.0, wrap: false },
+              )
+              .ink(view::Live::By(fn() { lg::surface().ink }))
+            })
+            let _ = row.box(fn(ms) {
+              let _ = ms
+              .width(view::Live::Is(Some(72.0)))
+              .shrink(view::Live::Is(0.0))
+              .words(
+                view::Live::Is("\{fmt_2dp(it.gpu_ms)} ms"),
+                look=view::WordsLook::{ ..view::words_plain, size: 11.5, weight: 600, line: 15.0, wrap: false },
+              )
+              .ink(view::Live::By(fn() { accent_emerald() }))
+            })
+            let _ = row.box(fn(mot) {
+              let _ = mot
+              .width(view::Live::Is(Some(92.0)))
+              .shrink(view::Live::Is(0.0))
+              .words(
+                view::Live::Is("\{fmt_1dp(it.motion_psnr_db)} dB"),
+                look=view::WordsLook::{ ..view::words_plain, size: 11.5, weight: 500, line: 15.0, wrap: false },
+              )
+              .ink(view::Live::By(fn() { accent_blue() }))
+            })
+            let _ = row.box(fn(hud) {
+              let _ = hud
+              .width(view::Live::Is(Some(92.0)))
+              .shrink(view::Live::Is(0.0))
+              .words(
+                view::Live::Is("\{fmt_1dp(it.hud_psnr_db)} dB"),
+                look=view::WordsLook::{ ..view::words_plain, size: 11.5, weight: 600, line: 15.0, wrap: false },
+              )
+              .ink(view::Live::By(fn() { if it.hud_psnr_db >= 40.0 { accent_emerald() } else { accent_amber() } }))
+            })
+          })
+        },
+      )
     })
 
     build_section_label(col, "FRAME GENERATION")
@@ -1072,6 +1295,7 @@ fn build_framegen_tab(parent : view::View) -> Unit {
             },
             fn(on) {
               update_selected_profile(fn(p) { ScalingProfile::{ ..p, fg_hud_protect: on } })
+              refresh_fg_preview_image()
             },
             fn() { "HUD protection" },
           )
@@ -1306,6 +1530,48 @@ fn build_capture_display_tab(parent : view::View) -> Unit {
       .radius(view::Live::Is(12.0))
       .ground(view::Live::By(fn() { lg::surface().card }))
       .edge(view::Live::By(fn() { (lg::hairline_w, lg::surface().separator) }))
+
+      let _ = hw_card.box(fn(cap_row) {
+        let _ = cap_row
+        .row(view::Live::Is(true))
+        .gap(view::Live::Is(10.0))
+        .lines_up(view::Live::Is(Some(view::Along::Middle)))
+
+        let _ = cap_row.box(fn(cl) {
+          let _ = cl
+          .grow(view::Live::Is(1.0))
+          .basis(view::Live::Is(Some(0.0)))
+          .clip()
+          .words(
+            view::Live::By(fn() {
+              let _ = capabilities_ver.get()
+              let c = capabilities_ref.v
+              "Pipeline: \{c.capture_label} · \{c.hw_of_name}"
+            }),
+            look=view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 600, line: 16.0, wrap: false },
+          )
+          .ink(view::Live::By(fn() { accent_blue() }))
+        })
+        let _ = cap_row.box(fn(cr) {
+          let _ = cr
+          .shrink(view::Live::Is(0.0))
+          .words(
+            view::Live::By(fn() {
+              let _ = capabilities_ver.get()
+              let c = capabilities_ref.v
+              if c.hdr_scrgb {
+                "FP16 scRGB · \{c.sdr_white_nits.to_int()} nits"
+              } else {
+                "SDR · \{c.sdr_white_nits.to_int()} nits"
+              }
+            }),
+            look=view::WordsLook::{ ..view::words_plain, size: 11.5, weight: 500, line: 15.0, wrap: false },
+          )
+          .ink(view::Live::By(fn() { accent_amber() }))
+        })
+      })
+
+      build_hairline(hw_card)
 
       hw_card.each(
         fn() {

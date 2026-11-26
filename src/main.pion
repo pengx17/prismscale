@@ -136,6 +136,65 @@ fn toggle_scaling_now() -> Unit {
   if scaling_active.untracked() { stop_scaling_now() } else { start_scaling_now() }
 }
 
+fn load_capabilities() -> Unit {
+  let raw = ps_engine_capabilities_text()
+  if raw != "" {
+    capabilities_ref.v = parse_capabilities_json(raw)
+    capabilities_ver.set(capabilities_ver.untracked() + 1)
+  }
+}
+
+fn test_compile_custom_shader(path_or_src : String) -> Unit {
+  let raw = ps_engine_compile_custom_shader_text(path_or_src)
+  match json_of(raw) {
+    Some(json::Json::Object(o)) =>
+      if jbool(o, "ok", false) {
+        let ms = jnum(o, "compile_ms", 0.0)
+        let entry = jstr(o, "entry", "CSMain")
+        let gpu = jstr(o, "gpu", gpu_backend_label.untracked())
+        custom_shader_status.set("Custom shader \{entry} compiled in \{fmt_2dp(ms)} ms on \{gpu}")
+      } else {
+        custom_shader_status.set("Shader compile error: \{jstr(o, "error", "unknown")}")
+      }
+    _ => ()
+  }
+}
+
+fn refresh_fg_preview_image() -> Unit {
+  let p = selected_profile()
+  let mode = fg_preview_mode.untracked()
+  let hp = p.fg_hud_protect
+  let split = preview_split_ratio.untracked()
+  let png = ps_engine_fg_preview_png_bytes(mode, hp, split)
+  if png.length() > 8 {
+    let old = fg_preview_image_key.untracked()
+    let hp_tag = if hp { "1" } else { "0" }
+    let next_key = "fg-\{mode}-\{hp_tag}-\{(split * 100.0).to_int()}"
+    ui::add_image(next_key, png)
+    fg_preview_image_key.set(next_key)
+    if old != "" && old != next_key {
+      ui::forget_image(old)
+    }
+  }
+}
+
+fn run_fg_benchmark_in_app() -> Unit {
+  let dir = ps_data_dir_text()
+  let out_dir = if dir != "" { "\{dir}/bench" } else { "" }
+  let raw = ps_engine_bench_fg_run(out_dir, 1280, 720)
+  let items = parse_fg_bench_json(raw)
+  if items.length() > 0 {
+    fg_bench_items_ref.v = items
+    fg_bench_ver.set(fg_bench_ver.untracked() + 1)
+    match json_of(raw) {
+      Some(json::Json::Object(o)) =>
+        banner_text.set("Optical Flow FG benchmark complete on \{jstr(o, "gpu", gpu_backend_label.untracked())} (\{items.length()} engines).")
+      _ => ()
+    }
+  }
+  refresh_fg_preview_image()
+}
+
 fn run_gpu_benchmark_in_app() -> Unit {
   let dir = ps_data_dir_text()
   let out_dir = if dir != "" { "\{dir}/bench" } else { "" }
@@ -256,7 +315,7 @@ fn seed_live_demo_telemetry() -> Unit {
     frame_time_ms: 4.16,
     capture_ms: 0.14,
     upscale_ms: 0.34,
-    flow_ms: 0.0,
+    flow_ms: 0.42,
     present_ms: 0.11,
     vram_mb: 38.4,
     mpo_active: true,
@@ -280,8 +339,11 @@ fn run_gpu_shots(out_dir : String, prefix : String) -> Unit {
 
   lg::set_dark(Some(true))
   app_dark.set(true)
+  load_capabilities()
   refresh_hardware_and_windows()
+  test_compile_custom_shader("")
   run_gpu_benchmark_in_app()
+  run_fg_benchmark_in_app()
   banner_text.set("")
   active_tab.set(0)
 
@@ -361,6 +423,28 @@ pub fn main(_world : World) -> Int {
     ps_println(ps_list_windows_text())
     return 0
   }
+  if args.length() > 0 && args[0] == "--caps" {
+    ps_println(ps_engine_capabilities_text())
+    return 0
+  }
+  if args.length() > 0 && args[0] == "--compile-shader" {
+    let path = if args.length() > 1 { args[1] } else { "" }
+    let res = ps_engine_compile_custom_shader_text(path)
+    ps_println(res)
+    match json_of(res) {
+      Some(json::Json::Object(o)) => return if jbool(o, "ok", false) { 0 } else { 1 }
+      _ => return 1
+    }
+  }
+  if args.length() > 0 && args[0] == "--bench-fg" {
+    let out_dir = if args.length() > 1 { args[1] } else { "" }
+    let res = ps_engine_bench_fg_run(out_dir, 1280, 720)
+    ps_println(res)
+    match json_of(res) {
+      Some(json::Json::Object(o)) => return if jbool(o, "ok", false) { 0 } else { 1 }
+      _ => return 1
+    }
+  }
   if args.length() > 0 && args[0] == "--bench-gpu" {
     let out_dir = if args.length() > 1 { args[1] } else { "" }
     let res = ps_engine_bench_run(out_dir, 960, 540, 1920, 1080)
@@ -375,6 +459,7 @@ pub fn main(_world : World) -> Int {
   let snap_gpu_prefix = if args.length() > 2 && args[0] == "--snap-gpu" { args[2] } else { "shot" }
   let snap_live_dir = if args.length() > 1 && args[0] == "--snap-live" { args[1] } else { "" }
 
+  load_capabilities()
   load_persisted_profiles()
   refresh_hardware_and_windows()
 
@@ -419,7 +504,9 @@ pub fn main(_world : World) -> Int {
       }
       refresh_preview_image()
       if snap_live_dir != "" {
+        test_compile_custom_shader("")
         run_gpu_benchmark_in_app()
+        run_fg_benchmark_in_app()
         banner_text.set("")
         seed_live_demo_telemetry()
         show_hud_window()
@@ -431,11 +518,16 @@ pub fn main(_world : World) -> Int {
         let s0 = ps_snap_window_path(0, "\{snap_live_dir}/win-console-pipeline.png")
         let s1 = if hud_wid.v > 0 { ps_snap_window_path(hud_wid.v, "\{snap_live_dir}/win-hud.png") } else { false }
         ps_println("snap-live-1: pipeline=\{s0} hud=\{s1}")
+        active_tab.set(1)
+        ps_invalidate(0)
+      } else if snap_step.v == 34 {
+        let s_fg = ps_snap_window_path(0, "\{snap_live_dir}/win-console-fg.png")
+        ps_println("snap-live-2: fg=\{s_fg}")
         active_tab.set(3)
         ps_invalidate(0)
-      } else if snap_step.v == 40 {
+      } else if snap_step.v == 54 {
         let s2 = ps_snap_window_path(0, "\{snap_live_dir}/win-console-preview.png")
-        ps_println("snap-live-2: preview=\{s2}")
+        ps_println("snap-live-3: preview=\{s2}")
         ps_quit()
       } else {
         ps_invalidate(0)
