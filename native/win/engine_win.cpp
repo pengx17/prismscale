@@ -22,6 +22,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -3044,11 +3045,15 @@ public:
       : ABI::Windows::Graphics::DirectX::DirectXPixelFormat_B8G8R8A8UIntNormalized;
     if (FAILED(pool_statics->CreateFreeThreaded(rt_device_.Get(), fmt_, 3, sz, &pool_))) { stop(); return false; }
     if (!frame_ev_) frame_ev_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    arrived_seq_ = std::make_shared<std::atomic<uint64_t>>(0);
+    acquired_seq_ = 0;
     if (frame_ev_) {
       ResetEvent(frame_ev_);
+      auto seq = arrived_seq_;
       auto cb = Microsoft::WRL::Callback<ABI::Windows::Foundation::ITypedEventHandler<
         ABI::Windows::Graphics::Capture::Direct3D11CaptureFramePool *, IInspectable *>>(
-        [ev = frame_ev_](ABI::Windows::Graphics::Capture::IDirect3D11CaptureFramePool *, IInspectable *) -> HRESULT {
+        [ev = frame_ev_, seq](ABI::Windows::Graphics::Capture::IDirect3D11CaptureFramePool *, IInspectable *) -> HRESULT {
+          seq->fetch_add(1, std::memory_order_release);
           SetEvent(ev);
           return S_OK;
         });
@@ -3099,6 +3104,10 @@ public:
   ) {
     if (!active_ || !pool_) return false;
     if (FAILED(pool_->TryGetNextFrame(&out_frame)) || !out_frame) return false;
+    acquired_seq_++;
+    if (arrived_seq_ && acquired_seq_ > arrived_seq_->load(std::memory_order_acquire)) {
+      acquired_seq_ = arrived_seq_->load(std::memory_order_acquire);
+    }
     if (out_ts_ms) {
       ABI::Windows::Foundation::TimeSpan ts = {};
       if (SUCCEEDED(out_frame->get_SystemRelativeTime(&ts)) && ts.Duration > 0) {
@@ -3160,12 +3169,17 @@ public:
   }
 
   bool is_active() const { return active_; }
+  bool has_pending() const { return arrived_seq_ && arrived_seq_->load(std::memory_order_acquire) > acquired_seq_; }
+  const std::atomic<uint64_t> *arrived_seq_ptr() const { return arrived_seq_.get(); }
+  uint64_t acquired_seq() const { return acquired_seq_; }
 
 private:
   bool active_ = false;
   bool has_token_ = false;
   EventRegistrationToken frame_token_ = {};
   HANDLE frame_ev_ = nullptr;
+  std::shared_ptr<std::atomic<uint64_t>> arrived_seq_;
+  uint64_t acquired_seq_ = 0;
   uint32_t width_ = 0, height_ = 0;
   ABI::Windows::Graphics::DirectX::DirectXPixelFormat fmt_ =
     ABI::Windows::Graphics::DirectX::DirectXPixelFormat_B8G8R8A8UIntNormalized;
@@ -3579,12 +3593,19 @@ struct ScopedHighResTimer {
   }
 };
 
-static void qpc_pace_until(double target_ms, const ScopedHighResTimer *hrt = nullptr) {
+static void qpc_pace_until(
+  double target_ms,
+  const ScopedHighResTimer *hrt = nullptr,
+  const std::atomic<uint64_t> *wake_seq = nullptr,
+  uint64_t wake_gt = 0
+) {
   while (g_engine.running.load()) {
+    if (wake_seq && wake_seq->load(std::memory_order_acquire) > wake_gt) break;
     double rem = target_ms - ps_now_ms();
     if (rem <= 0.0) break;
     if (rem > 1.5) {
-      if (hrt) hrt->sleep_us((int64_t)((rem - 1.0) * 1000.0));
+      double slice = wake_seq ? min(rem - 1.0, 1.2) : (rem - 1.0);
+      if (hrt) hrt->sleep_us((int64_t)(slice * 1000.0));
       else Sleep(1);
     } else {
       SwitchToThread();
@@ -4420,13 +4441,24 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
     if (!frame_srv || !sc1) continue;
     double now_cap = ps_now_ms();
     double t_cap = now_cap - t0;
+    static thread_local int slow_streak = 0;
+    if (total_cap_frames == 0) slow_streak = 0;
     double dt_cap = (wgc_ts_ms > 0.0 && last_wgc_ts > 0.0) ? (wgc_ts_ms - last_wgc_ts) : (now_cap - last_cap_ts);
     if (dt_cap > 2.0 && dt_cap < 150.0) {
       if (total_cap_frames <= 3) {
         ema_cap_dt = (total_cap_frames == 0) ? dt_cap : (ema_cap_dt * 0.5 + dt_cap * 0.5);
+        slow_streak = 0;
+      } else if (dt_cap > ema_cap_dt * 1.45) {
+        slow_streak++;
+        if (slow_streak >= 3) {
+          ema_cap_dt = ema_cap_dt * 0.70 + min(ema_cap_dt * 2.1, dt_cap) * 0.30;
+          slow_streak = 0;
+        }
       } else {
-        double clamped_dt = max(ema_cap_dt * 0.65, min(ema_cap_dt * 1.45, dt_cap));
-        ema_cap_dt = ema_cap_dt * 0.80 + clamped_dt * 0.20;
+        slow_streak = 0;
+        double alpha = (dt_cap < ema_cap_dt) ? 0.30 : 0.15;
+        double clamped_dt = max(ema_cap_dt * 0.60, dt_cap);
+        ema_cap_dt = ema_cap_dt * (1.0 - alpha) + clamped_dt * alpha;
       }
     }
     if (wgc_ts_ms > 0.0) last_wgc_ts = wgc_ts_ms;
@@ -4750,7 +4782,7 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
           out_frames++;
           double now_p = ps_now_ms();
           double dt_p = (prev_present_wall_ms > 0.0) ? (now_p - prev_present_wall_ms) : 0.0;
-          if (prev_present_wall_ms > 0.0 && dt_p > 0.05 && dt_p < 500.0) {
+          if (prev_present_wall_ms > 0.0 && total_real_frames >= 3 && dt_p > 0.05 && dt_p < 500.0) {
             if (dt_p < min_gap_ms) min_gap_ms = dt_p;
             sum_gap_ms += dt_p;
             gap_count++;
@@ -4778,6 +4810,7 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
             flow_pipe.run_compute_flow_only(ctx.Get(), prev_srv.Get(), curr_srv.Get(), cfg.fg_hud_protect, of_hscale, true);
           }
         }
+        double flow_work_ms = ps_now_ms() - tf0;
 
         double span = max(4.0, min(85.0, ema_cap_dt));
         double min_step = max(2.0, (1000.0 / (double)max(60, mon_hz)) * 0.78);
@@ -4792,19 +4825,22 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
         }
 
         double ideal_step = span / (double)total_out;
-        double anchor = (last_present_ms > 0.0) ? last_present_ms : (now_cap - ideal_step);
-        if (anchor < now_cap - ideal_step * 1.25) anchor = now_cap - ideal_step * 0.5;
-        double deadline = now_cap + span * 0.96;
+        double lead = min(2.4, ideal_step * 0.55);
+        double anchor = (last_present_ms > 0.0) ? last_present_ms : (now_cap - lead);
+        if (anchor < now_cap - max(lead * 1.8, ideal_step * 1.25)) anchor = now_cap - lead;
+        double deadline = now_cap + max(ideal_step * 0.5, span - lead);
         double step = (deadline - anchor) / (double)total_out;
-        step = max(min_step, min(ideal_step * 1.04, max(ideal_step * 0.80, step)));
+        step = max(min_step, min(ideal_step * 1.03, max(ideal_step * 0.78, step)));
         double slot_t = anchor;
 
         for (int k = 1; k < total_out && g_engine.running.load(); k++) {
           float ph = (float)k / (float)total_out;
+          double ts0 = ps_now_ms();
           flow_pipe.run_filter_and_synth(ctx.Get(), prev_srv.Get(), curr_srv.Get(), ph, cfg.fg_hud_protect, flow_pipe.synth_uav.Get(), (k == 1) && flow_ready, of_hscale, true);
           ctx->Flush();
+          flow_work_ms += ps_now_ms() - ts0;
           slot_t += step;
-          if (slot_t > ps_now_ms()) {
+          if (slot_t > ps_now_ms() && !(wgc_ok && wgc.has_pending() && (ps_now_ms() - last_present_ms) >= ideal_step * 0.72)) {
             qpc_pace_until(slot_t, &hrt);
             pump_thread_messages();
           }
@@ -4814,12 +4850,12 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
         if (g_engine.running.load()) {
           slot_t += step;
           if (slot_t > ps_now_ms()) {
-            qpc_pace_until(slot_t, &hrt);
+            qpc_pace_until(slot_t, &hrt, wgc_ok ? wgc.arrived_seq_ptr() : nullptr, wgc.acquired_seq());
             pump_thread_messages();
           }
           if (g_engine.running.load()) present_srv_to_swapchain(curr_srv.Get(), false, 1.0f);
         }
-        t_flow = ps_now_ms() - tf0;
+        t_flow = flow_work_ms;
       } else {
         if (g_engine.running.load()) present_srv_to_swapchain(curr_srv.Get(), false, 1.0f);
       }
