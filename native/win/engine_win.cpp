@@ -15,6 +15,7 @@
 #include <windows.graphics.directx.direct3d11.interop.h>
 #include <atomic>
 #include <cmath>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -22,6 +23,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 #include "../moonbit.h"
 #include "../artcnn_hlsl.h"
@@ -1702,6 +1704,57 @@ static bool encode_rgba_png(const uint8_t *rgba, uint32_t w, uint32_t h, std::ve
   return true;
 }
 
+static bool encode_rgba_jpeg(const uint8_t *rgba, uint32_t w, uint32_t h, std::vector<uint8_t> &out_jpg, float quality = 0.92f) {
+  out_jpg.clear();
+  CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+  ComPtr<IWICImagingFactory> fac;
+  if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&fac)))) return false;
+  ComPtr<IStream> memStream;
+  if (FAILED(CreateStreamOnHGlobal(nullptr, TRUE, &memStream))) return false;
+  ComPtr<IWICBitmapEncoder> enc;
+  if (FAILED(fac->CreateEncoder(GUID_ContainerFormatJpeg, nullptr, &enc))) return false;
+  if (FAILED(enc->Initialize(memStream.Get(), WICBitmapEncoderNoCache))) return false;
+  ComPtr<IWICBitmapFrameEncode> frame;
+  ComPtr<IPropertyBag2> props;
+  if (FAILED(enc->CreateNewFrame(&frame, &props))) return false;
+  if (props) {
+    PROPBAG2 opt = {};
+    opt.pstrName = const_cast<LPOLESTR>(L"ImageQuality");
+    VARIANT var;
+    VariantInit(&var);
+    var.vt = VT_R4;
+    var.fltVal = quality;
+    props->Write(1, &opt, &var);
+  }
+  if (FAILED(frame->Initialize(props.Get()))) return false;
+  if (FAILED(frame->SetSize(w, h))) return false;
+  WICPixelFormatGUID fmt = GUID_WICPixelFormat24bppBGR;
+  if (FAILED(frame->SetPixelFormat(&fmt))) return false;
+  UINT stride = ((w * 3u) + 3u) & ~3u;
+  std::vector<uint8_t> bgr((size_t)stride * h);
+  for (uint32_t y = 0; y < h; y++) {
+    const uint8_t *src = rgba + (size_t)y * w * 4;
+    uint8_t *dst = bgr.data() + (size_t)y * stride;
+    for (uint32_t x = 0; x < w; x++) {
+      dst[x * 3 + 0] = src[x * 4 + 2];
+      dst[x * 3 + 1] = src[x * 4 + 1];
+      dst[x * 3 + 2] = src[x * 4 + 0];
+    }
+  }
+  if (FAILED(frame->WritePixels(h, stride, (UINT)bgr.size(), bgr.data()))) return false;
+  if (FAILED(frame->Commit())) return false;
+  if (FAILED(enc->Commit())) return false;
+
+  HGLOBAL hg = nullptr;
+  if (FAILED(GetHGlobalFromStream(memStream.Get(), &hg)) || !hg) return false;
+  SIZE_T sz = GlobalSize(hg);
+  void *ptr = GlobalLock(hg);
+  if (!ptr || sz == 0) return false;
+  out_jpg.assign((const uint8_t *)ptr, (const uint8_t *)ptr + sz);
+  GlobalUnlock(hg);
+  return true;
+}
+
 static bool save_png_file(const std::string &path, const uint8_t *rgba, uint32_t w, uint32_t h) {
   std::vector<uint8_t> png;
   if (!encode_rgba_png(rgba, w, h, png)) return false;
@@ -3377,6 +3430,8 @@ extern "C" moonbit_bytes_t ps_engine_capabilities(void) {
   return make_mb_bytes(buf, strlen(buf));
 }
 
+static bool warm_beauty_preview_cache();
+
 extern "C" moonbit_bytes_t ps_engine_compile_custom_shader(moonbit_bytes_t path_or_src) {
   std::string inp = str_from_mb(path_or_src);
   ComPtr<ID3D11Device> dev;
@@ -3402,11 +3457,13 @@ extern "C" moonbit_bytes_t ps_engine_compile_custom_shader(moonbit_bytes_t path_
     ps_beauty::BeautyGpuPipeline bp;
     bool bp_ok = bp.init(dev.Get());
     double t4 = ps_now_ms();
+    bool lm_ok = warm_beauty_preview_cache();
+    double t5 = ps_now_ms();
     ComPtr<IDXGIDevice3> dxgi3;
     if (SUCCEEDED(dev.As(&dxgi3))) dxgi3->Trim();
     char buf[640];
-    snprintf(buf, sizeof buf, "{\"ok\":%s,\"entry\":\"warm_cache\",\"artcnn_ms\":%.1f,\"flow_nvofa_ms\":%.1f,\"flow_full_ms\":%.1f,\"beauty_ms\":%.1f,\"compile_ms\":%.1f,\"gpu\":\"%s\"}",
-             (ac_ok && fp_fast_ok && fp_ok && bp_ok) ? "true" : "false", t1 - t0, t2 - t1, t3 - t2, t4 - t3, t4 - t0, json_escape(gname).c_str());
+    snprintf(buf, sizeof buf, "{\"ok\":%s,\"entry\":\"warm_cache\",\"artcnn_ms\":%.1f,\"flow_nvofa_ms\":%.1f,\"flow_full_ms\":%.1f,\"beauty_ms\":%.1f,\"portrait_lm_ms\":%.1f,\"compile_ms\":%.1f,\"gpu\":\"%s\"}",
+             (ac_ok && fp_fast_ok && fp_ok && bp_ok && lm_ok) ? "true" : "false", t1 - t0, t2 - t1, t3 - t2, t4 - t3, t5 - t4, t4 - t0, json_escape(gname).c_str());
     return make_mb_bytes(buf, strlen(buf));
   }
   if (inp.rfind("__bench_beauty__:", 0) == 0) {
@@ -3600,8 +3657,12 @@ extern "C" moonbit_bytes_t ps_engine_compile_custom_shader(moonbit_bytes_t path_
 
 struct BeautyPreviewCache {
   std::mutex mu;
-  bool initialized = false;
+  bool src_loaded = false;
+  bool src_ok = false;
+  bool gpu_loaded = false;
   bool ok = false;
+  bool base_prewarmed = false;
+  uint64_t src_file_size = 0;
   ComPtr<ID3D11Device> dev;
   ComPtr<ID3D11DeviceContext> ctx;
   ps_beauty::BeautyGpuPipeline bp;
@@ -3612,11 +3673,88 @@ struct BeautyPreviewCache {
   ComPtr<ID3D11ShaderResourceView> src_srv;
   ComPtr<ID3D11UnorderedAccessView> dst_uav;
 
-  static std::string find_asian_portrait_path() {
-    std::wstring edir = ps_beauty::FaceTrackerDml::exe_dir_w();
+  std::mutex cache_mu;
+  std::unordered_map<std::string, std::vector<uint8_t>> encoded_cache;
+
+  struct Req {
+    std::string key;
+    std::string mode;
+    bool show_lm;
+  };
+  std::mutex q_mu;
+  std::condition_variable q_cv;
+  std::vector<Req> queue;
+  bool worker_started = false;
+
+  struct LmCacheHeader {
+    uint32_t magic;
+    uint32_t w;
+    uint32_t h;
+    uint64_t file_size;
+    uint32_t face_count;
+  };
+
+  static std::wstring local_app_dir_w() {
     wchar_t lad[MAX_PATH] = {};
     DWORD ln = GetEnvironmentVariableW(L"LOCALAPPDATA", lad, MAX_PATH);
-    std::wstring adir = (ln > 0 && ln < MAX_PATH) ? (std::wstring(lad) + L"\\PrismScale") : L"";
+    return (ln > 0 && ln < MAX_PATH) ? (std::wstring(lad) + L"\\PrismScale") : L"";
+  }
+
+  static std::wstring landmark_cache_path() {
+    std::wstring adir = local_app_dir_w();
+    if (adir.empty()) return L"";
+    CreateDirectoryW(adir.c_str(), nullptr);
+    return adir + L"\\portrait_lm_v1.bin";
+  }
+
+  static uint64_t file_size_utf8(const std::string &path) {
+    int n = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
+    if (n <= 1) return 0;
+    std::wstring wp((size_t)(n - 1), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, &wp[0], n);
+    WIN32_FILE_ATTRIBUTE_DATA fad = {};
+    if (!GetFileAttributesExW(wp.c_str(), GetFileExInfoStandard, &fad)) return 0;
+    return ((uint64_t)fad.nFileSizeHigh << 32) | (uint64_t)fad.nFileSizeLow;
+  }
+
+  bool load_landmark_cache() {
+    std::wstring cp = landmark_cache_path();
+    if (cp.empty()) return false;
+    FILE *f = _wfopen(cp.c_str(), L"rb");
+    if (!f) return false;
+    LmCacheHeader hdr = {};
+    bool good = (fread(&hdr, sizeof hdr, 1, f) == 1 && hdr.magic == 0x50534C4Du &&
+                 hdr.w == w && hdr.h == h && hdr.file_size == src_file_size &&
+                 hdr.face_count > 0u && hdr.face_count <= 4u);
+    if (good) {
+      std::vector<ps_beauty::DetectedFace> tmp(hdr.face_count);
+      if (fread(tmp.data(), sizeof(ps_beauty::DetectedFace), hdr.face_count, f) == hdr.face_count) {
+        faces = std::move(tmp);
+      } else {
+        good = false;
+      }
+    }
+    fclose(f);
+    return good;
+  }
+
+  void save_landmark_cache() {
+    if (faces.empty()) return;
+    std::wstring cp = landmark_cache_path();
+    if (cp.empty()) return;
+    std::wstring tmp = cp + L".tmp";
+    FILE *f = _wfopen(tmp.c_str(), L"wb");
+    if (!f) return;
+    LmCacheHeader hdr = { 0x50534C4Du, w, h, src_file_size, (uint32_t)faces.size() };
+    fwrite(&hdr, sizeof hdr, 1, f);
+    fwrite(faces.data(), sizeof(ps_beauty::DetectedFace), faces.size(), f);
+    fclose(f);
+    MoveFileExW(tmp.c_str(), cp.c_str(), MOVEFILE_REPLACE_EXISTING);
+  }
+
+  static std::string find_asian_portrait_path() {
+    std::wstring edir = ps_beauty::FaceTrackerDml::exe_dir_w();
+    std::wstring adir = local_app_dir_w();
     std::vector<std::wstring> cands = {
       edir + L"\\assets\\asian_portrait.jpg",
       edir + L"\\assets\\asian_portrait.png",
@@ -3666,11 +3804,12 @@ struct BeautyPreviewCache {
     }
   }
 
-  bool ensure_init() {
-    if (initialized) return ok;
-    initialized = true;
+  bool ensure_src_loaded() {
+    if (src_loaded) return src_ok;
+    src_loaded = true;
     std::string img_path = find_asian_portrait_path();
     if (img_path.empty()) return false;
+    src_file_size = file_size_utf8(img_path);
     std::vector<uint8_t> raw;
     uint32_t rw = 0, rh = 0;
     if (!decode_image_file_rgba(img_path, raw, rw, rh)) return false;
@@ -3682,18 +3821,29 @@ struct BeautyPreviewCache {
       w = rw; h = rh;
       src_rgba = std::move(raw);
     }
+    src_ok = true;
+    return true;
+  }
 
-    ps_beauty::FaceTrackerDml tracker;
-    if (tracker.init()) {
-      tracker.detect_and_landmarks(src_rgba.data(), w, h, faces);
-      tracker.shutdown();
+  bool ensure_init() {
+    if (gpu_loaded) return ok;
+    gpu_loaded = true;
+    if (!ensure_src_loaded()) return false;
+
+    if (!load_landmark_cache()) {
+      ps_beauty::FaceTrackerDml tracker;
+      if (tracker.init()) {
+        tracker.detect_and_landmarks(src_rgba.data(), w, h, faces);
+        tracker.shutdown();
+        save_landmark_cache();
+      }
     }
 
-    ComPtr<ID3D11ComputeShader> cs, cs_hdr;
-    ComPtr<ID3D11Buffer> cb, cb_c, cb_h;
-    ComPtr<ID3D11SamplerState> samp;
-    std::string gname;
-    if (!create_d3d11_compute(dev, ctx, cs, cs_hdr, cb, cb_c, cb_h, samp, gname)) return false;
+    D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
+    if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, &fl, 1,
+                                 D3D11_SDK_VERSION, &dev, nullptr, &ctx))) {
+      return false;
+    }
     if (!bp.init(dev.Get())) return false;
 
     D3D11_TEXTURE2D_DESC td = {};
@@ -3717,8 +3867,7 @@ struct BeautyPreviewCache {
     return true;
   }
 
-  bool render_png(const ps_beauty::BeautySettings &bs, bool split_on, float split_pos, bool show_lm, std::vector<uint8_t> &png) {
-    std::lock_guard<std::mutex> lk(mu);
+  bool render_encoded_locked(const ps_beauty::BeautySettings &bs, bool split_on, float split_pos, bool show_lm, std::vector<uint8_t> &out, bool use_jpeg) {
     if (!ensure_init()) return false;
     std::vector<uint8_t> out_rgba;
     if (!faces.empty() && (bs.enabled() || split_on)) {
@@ -3752,14 +3901,140 @@ struct BeautyPreviewCache {
         }
       }
     }
-    return encode_rgba_png(out_rgba.data(), w, h, png);
+    return use_jpeg ? encode_rgba_jpeg(out_rgba.data(), w, h, out) : encode_rgba_png(out_rgba.data(), w, h, out);
+  }
+
+  bool render_png(const ps_beauty::BeautySettings &bs, bool split_on, float split_pos, bool show_lm, std::vector<uint8_t> &png) {
+    std::lock_guard<std::mutex> lk(mu);
+    return render_encoded_locked(bs, split_on, split_pos, show_lm, png, true);
+  }
+
+  bool get_cached(const std::string &key, std::vector<uint8_t> &out) {
+    std::lock_guard<std::mutex> lk(cache_mu);
+    auto it = encoded_cache.find(key);
+    if (it == encoded_cache.end() || it->second.empty()) return false;
+    out = it->second;
+    return true;
+  }
+
+  void store_cached(const std::string &key, std::vector<uint8_t> &&bytes) {
+    std::lock_guard<std::mutex> lk(cache_mu);
+    encoded_cache[key] = std::move(bytes);
+  }
+
+  bool has_cached(const std::string &key) {
+    std::lock_guard<std::mutex> lk(cache_mu);
+    auto it = encoded_cache.find(key);
+    return it != encoded_cache.end() && !it->second.empty();
+  }
+
+  void worker_loop() {
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    for (;;) {
+      std::vector<Req> batch;
+      {
+        std::unique_lock<std::mutex> lk(q_mu);
+        q_cv.wait(lk, [&]() { return !queue.empty(); });
+        batch.swap(queue);
+      }
+
+      if (!has_cached("bp-raw")) {
+        std::vector<uint8_t> raw_jpg;
+        bool raw_ok = false;
+        {
+          std::lock_guard<std::mutex> lk(mu);
+          if (ensure_src_loaded()) {
+            raw_ok = encode_rgba_jpeg(src_rgba.data(), w, h, raw_jpg);
+          }
+        }
+        if (raw_ok) {
+          store_cached("bp-raw", std::move(raw_jpg));
+          ps_tell_json("{\"do\":\"beauty_ready\",\"key\":\"bp-raw\"}");
+        }
+      }
+
+      if (!base_prewarmed) {
+        const char *modes[4] = { "lv1", "lv2", "lv3", "lv4" };
+        const char *keys[4] = { "bp-lv1-0", "bp-lv2-0", "bp-lv3-0", "bp-lv4-0" };
+        bool any_ok = false;
+        for (int i = 0; i < 4; i++) {
+          if (has_cached(keys[i])) continue;
+          std::vector<uint8_t> jpg;
+          bool ok_i = false;
+          {
+            std::lock_guard<std::mutex> lk(mu);
+            ok_i = render_encoded_locked(ps_beauty::BeautySettings::from_preset(modes[i]), false, 0.5f, false, jpg, true);
+          }
+          if (ok_i) {
+            store_cached(keys[i], std::move(jpg));
+            any_ok = true;
+          }
+        }
+        base_prewarmed = true;
+        if (any_ok) {
+          ps_tell_json("{\"do\":\"beauty_ready\",\"key\":\"bp-all\"}");
+        }
+      }
+
+      for (const auto &r : batch) {
+        if (r.key.empty() || has_cached(r.key)) continue;
+        std::vector<uint8_t> jpg;
+        bool ok_r = false;
+        {
+          std::lock_guard<std::mutex> lk(mu);
+          ok_r = render_encoded_locked(ps_beauty::BeautySettings::from_preset(r.mode), false, 0.5f, r.show_lm, jpg, true);
+        }
+        if (ok_r) {
+          store_cached(r.key, std::move(jpg));
+          char msg[160];
+          snprintf(msg, sizeof msg, "{\"do\":\"beauty_ready\",\"key\":\"%s\"}", json_escape(r.key).c_str());
+          ps_tell_json(msg);
+        }
+      }
+    }
+  }
+
+  void request_async(const std::string &key, const std::string &mode, bool show_lm) {
+    std::lock_guard<std::mutex> lk(q_mu);
+    if (!worker_started) {
+      worker_started = true;
+      std::thread(&BeautyPreviewCache::worker_loop, this).detach();
+    }
+    queue.push_back(Req{ key, mode, show_lm });
+    q_cv.notify_one();
   }
 };
 
 static BeautyPreviewCache g_beauty_preview;
 
+static bool warm_beauty_preview_cache() {
+  std::lock_guard<std::mutex> lk(g_beauty_preview.mu);
+  return g_beauty_preview.ensure_init();
+}
+
 extern "C" moonbit_bytes_t ps_engine_preview_png(moonbit_bytes_t algo_mb, double sharpness, double split_pos) {
   std::string algo = str_from_mb(algo_mb);
+  if (algo.rfind("beauty_get:", 0) == 0) {
+    std::string key = algo.substr(11);
+    std::vector<uint8_t> cached;
+    if (!g_beauty_preview.get_cached(key, cached)) return make_mb_bytes("", 0);
+    return make_mb_bytes(cached.data(), cached.size());
+  }
+  if (algo.rfind("beauty_async:", 0) == 0) {
+    std::string rest = algo.substr(13);
+    size_t bar = rest.find('|');
+    std::string key = (bar != std::string::npos) ? rest.substr(0, bar) : rest;
+    std::string params = (bar != std::string::npos) ? rest.substr(bar + 1) : "lv2,0";
+    std::vector<uint8_t> cached;
+    if (g_beauty_preview.get_cached(key, cached)) {
+      return make_mb_bytes(cached.data(), cached.size());
+    }
+    char pbuf[32] = "lv2";
+    int show_lm = 0;
+    sscanf(params.c_str(), "%31[^,],%d", pbuf, &show_lm);
+    g_beauty_preview.request_async(key, pbuf, show_lm != 0);
+    return make_mb_bytes("", 0);
+  }
   if (algo.rfind("beauty:", 0) == 0) {
     char pbuf[32] = "lv2";
     int show_lm = 0, split_on = 1;

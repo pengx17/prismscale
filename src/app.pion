@@ -3748,8 +3748,13 @@ fn build_v2_beauty_page(parent : view::View) -> Unit {
               .fill()
               .lines_up(view::Live::Is(Some(view::Along::Middle)))
               .lies_along(view::Live::Is(view::Lies::Middle))
-              build_outline_btn(slot, fn() { tr("加载亚洲人像实时预览", "Load Asian Portrait Preview") }, true, false, fn() {
-                refresh_beauty_preview()
+              let _ = slot.box(fn(lbl) {
+                let _ = lbl
+                .words(
+                  view::Live::By(fn() { tr("正在准备实时预览...", "Preparing live preview...") }),
+                  look=view::WordsLook::{ ..view::words_plain, size: 13.0, weight: 500, line: 18.0, wrap: false },
+                )
+                .ink(view::Live::Is(0xA3ABB7FFL))
               })
             },
           )
