@@ -815,6 +815,13 @@ pub fn main(_world : World) -> Int {
   let snap_gpu_prefix = if args.length() > 2 && args[0] == "--snap-gpu" { args[2] } else { "shot" }
   let snap_live_dir = if args.length() > 1 && args[0] == "--snap-live" { args[1] } else { "" }
   let test_hud_dir = if args.length() > 1 && args[0] == "--test-hud" { args[1] } else { "" }
+  if args.length() > 0 && snap_gpu_dir == "" && snap_live_dir == "" && test_hud_dir == "" {
+    let a0 = args[0].to_bytes()
+    if a0.length() >= 2 && a0[0].to_int() == 45 && a0[1].to_int() == 45 {
+      ps_println("{\"ok\":false,\"error\":\"unknown flag: \{args[0]}\"}")
+      return 2
+    }
+  }
 
   load_persisted_profiles()
   load_persisted_settings()
