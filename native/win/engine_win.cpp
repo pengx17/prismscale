@@ -505,7 +505,7 @@ void CSProbeFrame(uint3 gtid : SV_GroupThreadID, uint gidx : SV_GroupIndex) {
   float edge_hit = 0.0;
   float soft2_hit = 0.0;
   float soft3_hit = 0.0;
-  if (src_w >= 1920 && src_h >= 1080) {
+  if (src_w >= 1920 && src_h >= 1080 && gtid.y >= 2 && gtid.y <= 13) {
     int2 best_p = p00;
     float best_g4 = 0.0;
     bool best_x = true;
@@ -522,7 +522,7 @@ void CSProbeFrame(uint3 gtid : SV_GroupThreadID, uint gidx : SV_GroupIndex) {
         best_x = (gx4 >= gy4);
       }
     }
-    if (best_g4 > 0.065) {
+    if (best_g4 > 0.055) {
       int2 ax = best_x ? int2(1, 0) : int2(0, 1);
       float yc = probe_y(best_p);
       float g1 = max(abs(probe_y(best_p + ax) - yc), abs(yc - probe_y(best_p - ax)));
@@ -531,8 +531,8 @@ void CSProbeFrame(uint3 gtid : SV_GroupThreadID, uint gidx : SV_GroupIndex) {
       float r14 = g1 / max(best_g4, 1e-4);
       float r26 = g2 / max(max(g6, best_g4), 1e-4);
       edge_hit = 1.0;
-      if (r14 < 0.56) soft2_hit = 1.0;
-      if (r14 < 0.40 && r26 < 0.72) soft3_hit = 1.0;
+      if (r14 < 0.60) soft2_hit = 1.0;
+      if (r14 < 0.44 && r26 < 0.78) soft3_hit = 1.0;
     }
   }
   g_acc[gidx] = float4(ch, md, edge_hit, soft2_hit * 1024.0 + soft3_hit);
@@ -637,7 +637,7 @@ struct FrameProbePipeline {
       if (n == 0 || n >= MAX_PATH) return L"";
       std::wstring dir = std::wstring(base) + L"\\PrismScale";
       CreateDirectoryW(dir.c_str(), nullptr);
-      return dir + L"\\prism_probe_v1.cso";
+      return dir + L"\\prism_probe_v2.cso";
     };
     {
       std::lock_guard<std::mutex> lk(mu);
@@ -4913,14 +4913,14 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
           ema_soft3 = ema_soft3 * 0.84 + cur_probe.soft3_ratio * 0.16;
         }
         if (eff_res_tier == 2) {
-          if (ema_soft3 < 0.28 && ema_soft2 < 0.42) eff_res_tier = 0;
-          else if (ema_soft3 < 0.32) eff_res_tier = 1;
+          if (ema_soft3 < 0.22 && ema_soft2 < 0.36) eff_res_tier = 0;
+          else if (ema_soft3 < 0.26) eff_res_tier = 1;
         } else if (eff_res_tier == 1) {
-          if (ema_soft3 > 0.46) eff_res_tier = 2;
-          else if (ema_soft2 < 0.36) eff_res_tier = 0;
+          if (ema_soft3 > 0.36) eff_res_tier = 2;
+          else if (ema_soft2 < 0.32) eff_res_tier = 0;
         } else {
-          if (ema_soft3 > 0.48) eff_res_tier = 2;
-          else if (ema_soft2 > 0.52) eff_res_tier = 1;
+          if (ema_soft3 > 0.38) eff_res_tier = 2;
+          else if (ema_soft2 > 0.44) eff_res_tier = 1;
         }
       } else if (sw < 2000u || sw < (dst_w * 85u) / 100u) {
         eff_res_tier = 0;
@@ -5365,9 +5365,11 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
         }
         if (g_engine.running.load()) {
           slot_t += step;
+          double min_real_t = last_present_ms + max(min_step * 0.72, ideal_step * 0.55);
           while (g_engine.running.load() && slot_t > ps_now_ms()) {
-            if (pump_wgc_during_fg()) break;
-            double rem = slot_t - ps_now_ms();
+            double cur_t = ps_now_ms();
+            if (cur_t >= min_real_t && pump_wgc_during_fg()) break;
+            double rem = slot_t - cur_t;
             if (rem <= 0.0) break;
             if (rem > 1.5) hrt.sleep_us((int64_t)(min(rem - 1.0, 1.2) * 1000.0));
             else SwitchToThread();
