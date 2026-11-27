@@ -24,6 +24,7 @@ let banner_text : signals::Signal[String] = signals::signal("")
 let windows_ref : signals::Ref[Array[LiveWindowInfo]] = signals::ref_new([])
 let windows_ver : signals::Signal[Int] = signals::signal(0)
 let selected_window_handle : signals::Signal[Int64] = signals::signal(0L)
+let capture_scope : signals::Signal[String] = signals::signal("active")
 
 let gpus_ref : signals::Ref[Array[GpuAdapterInfo]] = signals::ref_new([])
 let gpus_ver : signals::Signal[Int] = signals::signal(0)
@@ -363,11 +364,52 @@ fn selected_window_summary() -> String {
     }
     i += 1
   }
-  if all.length() > 0 {
-    let w = all[0]
-    "\{w.title} (\{w.width}×\{w.height})"
+  "Active foreground window"
+}
+
+fn target_summary_text() -> String {
+  let cap_mode = capture_scope.get()
+  if cap_mode == "display" {
+    "Full Display · Captures entire monitor directly"
+  } else if cap_mode == "window" && selected_window_handle.get() > 0L {
+    "Pinned window: \{selected_window_summary()}"
   } else {
-    "Active window on hotkey"
+    "Active Window · Press \{hotkey_label.get()} in any app, or Start (5s delay)"
+  }
+}
+
+fn app_icon_initial(exe : String, title : String) -> String {
+  let src = if exe != "" { exe } else { title }
+  let b = src.to_bytes()
+  let mut i = 0
+  while i < b.length() {
+    let c = b[i].to_int()
+    if (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) {
+      let up = if c >= 97 && c <= 122 { c - 32 } else { c }
+      let sb = StringBuilder::new()
+      sb.write_char(int_to_char(up))
+      return sb.to_string()
+    }
+    i += 1
+  }
+  "A"
+}
+
+fn app_icon_tint(exe : String) -> Int64 {
+  let b = exe.to_bytes()
+  let mut h = 0
+  let mut i = 0
+  while i < b.length() {
+    h = (h * 31 + b[i].to_int()) & 0x7FFFFFFF
+    i += 1
+  }
+  match h % 6 {
+    0 => 0x0284C7FFL
+    1 => 0x059669FFL
+    2 => 0x7C3AEDFFL
+    3 => 0xD97706FFL
+    4 => 0xDB2777FFL
+    _ => 0x2563EBFFL
   }
 }
 

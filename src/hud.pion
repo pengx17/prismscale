@@ -1,201 +1,86 @@
-import "lg"
 import "ui"
 import "view"
 
-let hud_win_w : Double = 312.0
-let hud_win_h : Double = 92.0
-
-fn build_frametime_sparkline(parent : view::View) -> Unit {
-  let _ = parent.box(fn(row) {
-    let _ = row
-    .row(view::Live::Is(true))
-    .grow(view::Live::Is(1.0))
-    .height(view::Live::Is(Some(24.0)))
-    .gap(view::Live::Is(2.0))
-    .lines_up(view::Live::Is(Some(view::Along::End)))
-
-    let mut i = 0
-    while i < 32 {
-      let idx = i
-      let _ = row.box(fn(bar) {
-        let _ = bar
-        .grow(view::Live::Is(1.0))
-        .basis(view::Live::Is(Some(0.0)))
-        .height(view::Live::By(fn() {
-          let _ = frametime_ver.get()
-          let arr = frametime_history_ref.v
-          let ms = if idx < arr.length() { arr[idx] } else { 4.1 }
-          let norm = ms / 16.6
-          let clamped = if norm < 0.12 { 0.12 } else if norm > 1.0 { 1.0 } else { norm }
-          Some(3.0 + clamped * 20.0)
-        }))
-        .radius(view::Live::Is(1.0))
-        .ground(view::Live::By(fn() {
-          let _ = frametime_ver.get()
-          let arr = frametime_history_ref.v
-          let ms = if idx < arr.length() { arr[idx] } else { 4.1 }
-          if ms > 12.0 {
-            accent_amber()
-          } else {
-            accent_emerald()
-          }
-        }))
-      })
-      i += 1
-    }
-  })
-}
+let hud_win_w : Double = 140.0
+let hud_win_h : Double = 30.0
 
 pub fn build_hud_content(root : view::View) -> Unit {
   let _ = root.box(fn(outer) {
     let _ = outer
     .fill()
-    .padding(view::Live::Is((8.0, 8.0, 8.0, 8.0)))
+    .row(view::Live::Is(true))
+    .padding(view::Live::Is((8.0, 4.0, 8.0, 4.0)))
+    .gap(view::Live::Is(5.0))
     .lines_up(view::Live::Is(Some(view::Along::Middle)))
-    .lies_along(view::Live::Is(view::Lies::Middle))
-
-    let _ = outer.box(fn(shell) {
-      let _ = shell
-      .width(view::Live::Is(Some(296.0)))
-      .padding(view::Live::Is((10.0, 8.0, 10.0, 8.0)))
-      .gap(view::Live::Is(6.0))
-      .radius(view::Live::Is(10.0))
-      .ground(view::Live::By(fn() {
-        if lg::is_dark() { 0x161B22F0L } else { 0xFFFFFFF4L }
-      }))
-      .edge(view::Live::By(fn() {
-        (1.0, if lg::is_dark() { 0x30363DFFL } else { 0xD0D7DEFFL })
-      }))
-      .on_drag(fn(ev) {
-        match ev {
-          view::DragEvent::Start(_, _, _) => {
-            if hud_wid.v > 0 { ps_move_window(hud_wid.v) }
-          }
-          _ => ()
+    .ground(view::Live::Is(0x00000000L))
+    .on_drag(fn(ev) {
+      match ev {
+        view::DragEvent::Start(_, _, _) => {
+          if hud_wid.v > 0 { ps_move_window(hud_wid.v) }
         }
-      })
+        _ => ()
+      }
+    })
 
-        let _ = shell.box(fn(top) {
-          let _ = top
-          .row(view::Live::Is(true))
-          .gap(view::Live::Is(8.0))
-          .lines_up(view::Live::Is(Some(view::Along::Middle)))
+    let _ = outer.box(fn(base_fps) {
+      let _ = base_fps
+      .shrink(view::Live::Is(0.0))
+      .words(
+        view::Live::By(fn() {
+          let _ = telemetry_ver.get()
+          let t = telemetry_ref.v
+          if t.active && t.capture_fps > 0.5 {
+            "\{t.capture_fps.to_int()}"
+          } else {
+            "—"
+          }
+        }),
+        look=view::WordsLook::{ ..view::words_plain, size: 15.0, weight: 700, line: 20.0, wrap: false },
+      )
+      .ink(view::Live::Is(0xDCE4EEFFL))
+      .shadow(view::Live::Is((0.0, 1.0, 0x05080DF2L)))
+    })
 
-          let _ = top.box(fn(dot) {
-            let _ = dot
-            .width(view::Live::Is(Some(7.0)))
-            .height(view::Live::Is(Some(7.0)))
-            .radius(view::Live::Is(3.5))
-            .shrink(view::Live::Is(0.0))
-            .ground(view::Live::By(fn() {
-              if scaling_active.get() { accent_emerald() } else { accent_blue() }
-            }))
-          })
+    let _ = outer.box(fn(sep) {
+      let _ = sep
+      .shrink(view::Live::Is(0.0))
+      .words(
+        view::Live::Is("/"),
+        look=view::WordsLook::{ ..view::words_plain, size: 13.5, weight: 600, line: 20.0, wrap: false },
+      )
+      .ink(view::Live::Is(0x94A3B8FFL))
+      .shadow(view::Live::Is((0.0, 1.0, 0x05080DF2L)))
+    })
 
-          let _ = top.box(fn(fps) {
-            let _ = fps
-            .grow(view::Live::Is(1.0))
-            .words(
-              view::Live::By(fn() {
-                let _ = telemetry_ver.get()
-                let t = telemetry_ref.v
-                if t.active {
-                  "\{t.capture_fps.to_int()} → \{t.output_fps.to_int()} FPS"
-                } else {
-                  "PrismScale · Standby"
-                }
-              }),
-              look=view::WordsLook::{ ..view::words_plain, size: 12.5, weight: 700, line: 16.0, wrap: false },
-            )
-            .ink(view::Live::By(fn() { glass_ink_primary() }))
-          })
+    let _ = outer.box(fn(out_fps) {
+      let _ = out_fps
+      .shrink(view::Live::Is(0.0))
+      .words(
+        view::Live::By(fn() {
+          let _ = telemetry_ver.get()
+          let t = telemetry_ref.v
+          if t.active && t.output_fps > 0.5 {
+            "\{t.output_fps.to_int()}"
+          } else {
+            "—"
+          }
+        }),
+        look=view::WordsLook::{ ..view::words_plain, size: 15.0, weight: 700, line: 20.0, wrap: false },
+      )
+      .ink(view::Live::Is(0xFFFFFFFFL))
+      .shadow(view::Live::Is((0.0, 1.0, 0x05080DF2L)))
+    })
 
-          let _ = top.box(fn(badge) {
-            let _ = badge
-            .height(view::Live::Is(Some(18.0)))
-            .padding(view::Live::Is((6.0, 0.0, 6.0, 0.0)))
-            .radius(view::Live::Is(6.0))
-            .shrink(view::Live::Is(0.0))
-            .lines_up(view::Live::Is(Some(view::Along::Middle)))
-            .lies_along(view::Live::Is(view::Lies::Middle))
-            .ground(view::Live::By(fn() {
-              let _ = telemetry_ver.get()
-              if telemetry_ref.v.hdr_active { accent_amber_soft() } else { accent_blue_soft() }
-            }))
-
-            let _ = badge.box(fn(lbl) {
-              let _ = lbl
-              .words(
-                view::Live::By(fn() {
-                  let _ = telemetry_ver.get()
-                  let t = telemetry_ref.v
-                  if t.hdr_active && t.mpo_active {
-                    "HDR · MPO"
-                  } else if t.hdr_active {
-                    "FP16 HDR"
-                  } else if t.mpo_active {
-                    "FLIP · MPO"
-                  } else {
-                    "0 MB IDLE"
-                  }
-                }),
-                look=view::WordsLook::{ ..view::words_plain, size: 9.5, weight: 700, line: 13.0, wrap: false },
-              )
-              .ink(view::Live::By(fn() {
-                let _ = telemetry_ver.get()
-                if telemetry_ref.v.hdr_active { accent_amber() } else { accent_blue() }
-              }))
-            })
-          })
-        })
-
-        build_frametime_sparkline(shell)
-
-        let _ = shell.box(fn(foot) {
-          let _ = foot
-          .row(view::Live::Is(true))
-          .gap(view::Live::Is(8.0))
-          .lines_up(view::Live::Is(Some(view::Along::Middle)))
-
-          let _ = foot.box(fn(stages_lbl) {
-            let _ = stages_lbl
-            .grow(view::Live::Is(1.0))
-            .clip()
-            .words(
-              view::Live::By(fn() {
-                let _ = telemetry_ver.get()
-                let t = telemetry_ref.v
-                if t.active {
-                  if t.flow_ms > 0.005 {
-                    "Cap \{fmt_2dp(t.capture_ms)} · Scale \{fmt_2dp(t.upscale_ms)} · OF \{fmt_2dp(t.flow_ms)}ms"
-                  } else {
-                    "Cap \{fmt_2dp(t.capture_ms)}ms · Scale \{fmt_2dp(t.upscale_ms)}ms · Pres \{fmt_2dp(t.present_ms)}ms"
-                  }
-                } else {
-                  let _ = profiles_ver.get()
-                  let _ = selected_profile_id.get()
-                  active_stage_summary(selected_profile())
-                }
-              }),
-              look=view::WordsLook::{ ..view::words_plain, size: 10.0, weight: 500, line: 13.0, wrap: false },
-            )
-            .ink(view::Live::By(fn() { glass_ink_secondary() }))
-          })
-
-          let _ = foot.box(fn(vram) {
-            let _ = vram
-            .shrink(view::Live::Is(0.0))
-            .words(
-              view::Live::By(fn() {
-                let _ = telemetry_ver.get()
-                let v = telemetry_ref.v.vram_mb
-                if v <= 0.1 { "0 MB" } else { "\{fmt_1dp(v)} MB" }
-              }),
-              look=view::WordsLook::{ ..view::words_plain, size: 10.0, weight: 600, line: 13.0, wrap: false },
-            )
-            .ink(view::Live::By(fn() { glass_ink_tertiary() }))
-          })
-        })
+    let _ = outer.box(fn(dot) {
+      let _ = dot
+      .width(view::Live::Is(Some(6.0)))
+      .height(view::Live::Is(Some(6.0)))
+      .radius(view::Live::Is(3.0))
+      .shrink(view::Live::Is(0.0))
+      .ground(view::Live::By(fn() {
+        if scaling_active.get() { 0x22C55EFFL } else { 0x94A3B8FFL }
+      }))
+      .edge(view::Live::Is((1.0, 0x05080DD8L)))
     })
   })
 }

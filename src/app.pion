@@ -589,16 +589,43 @@ fn build_sidebar(parent : view::View) -> Unit {
           let _ = wh
           .row(view::Live::Is(true))
           .padding(view::Live::Is((4.0, 4.0, 2.0, 2.0)))
+          .gap(view::Live::Is(4.0))
           .lines_up(view::Live::Is(Some(view::Along::Middle)))
           let _ = wh.box(fn(lbl) {
             let _ = lbl
             .grow(view::Live::Is(1.0))
             .words(
-              view::Live::Is("TARGET WINDOWS"),
+              view::Live::Is("PIN WINDOW (OPT)"),
               look=view::WordsLook::{ ..view::words_plain, size: 10.0, weight: 600, line: 13.0, wrap: false },
             )
             .ink(view::Live::By(fn() { lg::surface().ink_tertiary }))
           })
+          wh.show(
+            fn() { capture_scope.get() == "window" && selected_window_handle.get() > 0L },
+            fn(slot) {
+              let _ = slot.box(fn(clr) {
+                let _ = clr
+                .height(view::Live::Is(Some(20.0)))
+                .padding(view::Live::Is((6.0, 0.0, 6.0, 0.0)))
+                .radius(view::Live::Is(5.0))
+                .lines_up(view::Live::Is(Some(view::Along::Middle)))
+                .lies_along(view::Live::Is(view::Lies::Middle))
+                .presses(view::Live::Is(true))
+                .cursor(view::Live::Is(Some(view::Cursor::Hand)))
+                .says(view::Live::Is(Some(view::said(view::Role::Button, label="Switch back to Auto Active Window"))))
+                .ground(view::Live::By(fn() { if clr.pointed() { accent_blue_soft() } else { lg::surface().card_secondary } }))
+                .on_press(fn() {
+                  selected_window_handle.set(0L)
+                  capture_scope.set("active")
+                })
+                let _ = clr.box(fn(cl) {
+                  let _ = cl
+                  .words(view::Live::Is("Auto"), look=view::WordsLook::{ ..view::words_plain, size: 10.0, weight: 600, line: 13.0, wrap: false })
+                  .ink(view::Live::By(fn() { accent_blue() }))
+                })
+              })
+            },
+          )
           let _ = wh.box(fn(ref_btn) {
             let _ = ref_btn
             .width(view::Live::Is(Some(22.0)))
@@ -622,8 +649,7 @@ fn build_sidebar(parent : view::View) -> Unit {
             let all = windows_ref.v
             let out : Array[LiveWindowInfo] = []
             let mut i = 0
-            let max_wins = if pro_mode.get() { 8 } else { 12 }
-            while i < all.length() && out.length() < max_wins {
+            while i < all.length() && out.length() < 8 {
               let w = all[i]
               if q == "" || str_contains_ci(w.title, q) || str_contains_ci(w.exe_name, q) {
                 out.push(w)
@@ -636,16 +662,20 @@ fn build_sidebar(parent : view::View) -> Unit {
           fn(slot, w_sig) {
             let w = w_sig.untracked()
             let whandle = w.handle
+            let icon_ch = app_icon_initial(w.exe_name, w.title)
+            let icon_bg = app_icon_tint(w.exe_name)
             let _ = slot.box(fn(row) {
               let _ = row
-              .padding(view::Live::Is((8.0, 5.0, 8.0, 5.0)))
-              .gap(view::Live::Is(1.0))
+              .row(view::Live::Is(true))
+              .padding(view::Live::Is((7.0, 5.0, 7.0, 5.0)))
+              .gap(view::Live::Is(8.0))
               .radius(view::Live::Is(8.0))
+              .lines_up(view::Live::Is(Some(view::Along::Middle)))
               .presses(view::Live::Is(true))
               .cursor(view::Live::Is(Some(view::Cursor::Hand)))
               .says(view::Live::Is(Some(view::said(view::Role::Button, label=w.title))))
               .ground(view::Live::By(fn() {
-                if selected_window_handle.get() == whandle {
+                if capture_scope.get() == "window" && selected_window_handle.get() == whandle {
                   accent_blue_soft()
                 } else if row.pointed() {
                   lg::surface().row_hover
@@ -654,32 +684,60 @@ fn build_sidebar(parent : view::View) -> Unit {
                 }
               }))
               .on_press(fn() {
-                selected_window_handle.set(whandle)
-                match match_profile_for_window(profiles_ref.v, w.exe_name, w.title) {
-                  Some(matched) => selected_profile_id.set(matched.id)
-                  None => ()
+                if capture_scope.untracked() == "window" && selected_window_handle.untracked() == whandle {
+                  selected_window_handle.set(0L)
+                  capture_scope.set("active")
+                } else {
+                  selected_window_handle.set(whandle)
+                  capture_scope.set("window")
+                  match match_profile_for_window(profiles_ref.v, w.exe_name, w.title) {
+                    Some(matched) => selected_profile_id.set(matched.id)
+                    None => ()
+                  }
                 }
               })
 
-              let _ = row.box(fn(t) {
-                let _ = t
-                .clip()
-                .words(
-                  view::Live::Is(w.title),
-                  look=view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 500, line: 15.0, wrap: false },
-                )
-                .ink(view::Live::By(fn() {
-                  if selected_window_handle.get() == whandle { accent_blue() } else { lg::surface().ink }
-                }))
+              let _ = row.box(fn(ico) {
+                let _ = ico
+                .width(view::Live::Is(Some(24.0)))
+                .height(view::Live::Is(Some(24.0)))
+                .radius(view::Live::Is(6.0))
+                .shrink(view::Live::Is(0.0))
+                .lines_up(view::Live::Is(Some(view::Along::Middle)))
+                .lies_along(view::Live::Is(view::Lies::Middle))
+                .ground(view::Live::Is(icon_bg))
+                let _ = ico.box(fn(il) {
+                  let _ = il
+                  .words(
+                    view::Live::Is(icon_ch),
+                    look=view::WordsLook::{ ..view::words_plain, size: 11.0, weight: 700, line: 14.0, wrap: false },
+                  )
+                  .ink(view::Live::Is(0xFFFFFFFFL))
+                })
               })
-              let _ = row.box(fn(m) {
-                let _ = m
-                .clip()
-                .words(
-                  view::Live::Is("\{w.exe_name} · \{w.width}×\{w.height}"),
-                  look=view::WordsLook::{ ..view::words_plain, size: 10.5, weight: 400, line: 13.0, wrap: false },
-                )
-                .ink(view::Live::By(fn() { lg::surface().ink_tertiary }))
+
+              let _ = row.box(fn(info) {
+                let _ = info.grow(view::Live::Is(1.0)).basis(view::Live::Is(Some(0.0))).gap(view::Live::Is(1.0))
+                let _ = info.box(fn(t) {
+                  let _ = t
+                  .clip()
+                  .words(
+                    view::Live::Is(w.title),
+                    look=view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 500, line: 15.0, wrap: false },
+                  )
+                  .ink(view::Live::By(fn() {
+                    if capture_scope.get() == "window" && selected_window_handle.get() == whandle { accent_blue() } else { lg::surface().ink }
+                  }))
+                })
+                let _ = info.box(fn(m) {
+                  let _ = m
+                  .clip()
+                  .words(
+                    view::Live::Is("\{w.exe_name} · \{w.width}×\{w.height}"),
+                    look=view::WordsLook::{ ..view::words_plain, size: 10.5, weight: 400, line: 13.0, wrap: false },
+                  )
+                  .ink(view::Live::By(fn() { lg::surface().ink_tertiary }))
+                })
               })
             })
           },
@@ -709,18 +767,28 @@ fn build_sidebar(parent : view::View) -> Unit {
         .presses(view::Live::Is(true))
         .cursor(view::Live::Is(Some(view::Cursor::Hand)))
         .says(view::Live::By(fn() {
-          Some(view::said(view::Role::Button, label=if scaling_active.get() { "Stop Scaling" } else { "Scale Now" }))
+          let c = countdown_secs.get()
+          Some(view::said(view::Role::Button, label=if c > 0 { "Cancel Countdown" } else if scaling_active.get() { "Stop Scaling" } else { "Scale Now" }))
         }))
         .ground(view::Live::By(fn() {
-          if scaling_active.get() { accent_red() } else { accent_blue() }
+          if scaling_active.get() || countdown_secs.get() > 0 { accent_red() } else { accent_blue() }
         }))
-        .on_press(fn() { toggle_scaling_now() })
+        .on_press(fn() { toggle_scaling_now(false) })
 
         let _ = btn.box(fn(lbl) {
           let _ = lbl
           .words(
             view::Live::By(fn() {
-              if scaling_active.get() { "Stop Scaling" } else { "Scale · \{hotkey_label.get()}" }
+              let c = countdown_secs.get()
+              if c > 0 {
+                "Cancel (\{c}s)"
+              } else if scaling_active.get() {
+                "Stop Scaling"
+              } else if capture_scope.get() == "display" {
+                "Scale Display"
+              } else {
+                "Scale · \{hotkey_label.get()}"
+              }
             }),
             look=view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 600, line: 16.0, wrap: false },
           )
@@ -2146,9 +2214,33 @@ fn build_simple_home(parent : view::View) -> Unit {
 
       build_form_row(
         group,
+        "Capture Target",
+        "Auto-lock the active foreground window or scale your entire display directly",
+        false,
+        fn(right) {
+          let _ = build_flat_segmented(
+            right,
+            fn() { ["Active Window", "Full Display"] },
+            fn() { if capture_scope.get() == "display" { 1 } else { 0 } },
+            fn(idx) {
+              if idx == 1 {
+                capture_scope.set("display")
+              } else {
+                selected_window_handle.set(0L)
+                capture_scope.set("active")
+              }
+            },
+            width=268.0,
+            height=28.0,
+          )
+        },
+      )
+
+      build_form_row(
+        group,
         "Super Resolution",
         "Upscale low-res games and videos cleanly to your display",
-        false,
+        true,
         fn(right) {
           let _ = build_flat_segmented(
             right,
@@ -2188,8 +2280,8 @@ fn build_simple_home(parent : view::View) -> Unit {
 
       build_form_row(
         group,
-        "Performance HUD",
-        "Show compact floating FPS and frame-time overlay while scaling",
+        "FPS Corner Counter",
+        "Minimal floating actual / output FPS numbers with zero background box",
         true,
         fn(right) {
           let _ = build_flat_toggle(
@@ -2205,7 +2297,7 @@ fn build_simple_home(parent : view::View) -> Unit {
                 if on { show_hud_window() } else { hide_hud_window() }
               }
             },
-            fn() { "Performance HUD" },
+            fn() { "FPS Corner Counter" },
           )
         },
       )
@@ -2232,7 +2324,9 @@ fn build_simple_home(parent : view::View) -> Unit {
             .height(view::Live::Is(Some(7.0)))
             .radius(view::Live::Is(3.5))
             .shrink(view::Live::Is(0.0))
-            .ground(view::Live::By(fn() { if scaling_active.get() { accent_emerald() } else { accent_blue() } }))
+            .ground(view::Live::By(fn() {
+              if countdown_secs.get() > 0 { accent_amber() } else if scaling_active.get() { accent_emerald() } else { accent_blue() }
+            }))
           })
           let _ = top.box(fn(lbl) {
             let _ = lbl
@@ -2241,6 +2335,10 @@ fn build_simple_home(parent : view::View) -> Unit {
             .clip()
             .words(
               view::Live::By(fn() {
+                let c = countdown_secs.get()
+                if c > 0 {
+                  return "Switch to target window · starting in \{c}s"
+                }
                 let _ = profiles_ver.get()
                 let _ = selected_profile_id.get()
                 let p = selected_profile()
@@ -2264,9 +2362,11 @@ fn build_simple_home(parent : view::View) -> Unit {
           .clip()
           .words(
             view::Live::By(fn() {
-              let _ = capabilities_ver.get()
-              let c = capabilities_ref.v
-              "Auto: \{c.capture_label} · HDR · HUD Protection"
+              if capture_scope.get() == "display" {
+                "Full Display Zero-Copy FP16 HDR · Press \{hotkey_label.get()} anytime to toggle"
+              } else {
+                "Press \{hotkey_label.get()} while focused on your app, or click Start for 5s countdown"
+              }
             }),
             look=view::WordsLook::{ ..view::words_plain, size: 11.0, weight: 400, line: 15.0, wrap: false },
           )
@@ -2276,10 +2376,21 @@ fn build_simple_home(parent : view::View) -> Unit {
 
       build_outline_btn(
         ready,
-        fn() { if scaling_active.get() { "Stop Scaling" } else { "Start Scaling · \{hotkey_label.get()}" } },
+        fn() {
+          let c = countdown_secs.get()
+          if c > 0 {
+            "Cancel (\{c}s)"
+          } else if scaling_active.get() {
+            "Stop Scaling"
+          } else if capture_scope.get() == "display" {
+            "Start Full Display"
+          } else {
+            "Start (5s Delay)"
+          }
+        },
         true,
         false,
-        fn() { toggle_scaling_now() },
+        fn() { toggle_scaling_now(false) },
       )
     })
   })
@@ -2302,43 +2413,86 @@ fn build_main_pane(parent : view::View) -> Unit {
         .lines_up(view::Live::Is(Some(view::Along::Middle)))
 
         let _ = title_row.box(fn(tcol) {
-          let _ = tcol.grow(view::Live::Is(1.0)).basis(view::Live::Is(Some(0.0))).gap(view::Live::Is(2.0))
-          let _ = tcol.box(fn(t) {
-            let _ = t
-            .clip()
-            .words(
-              view::Live::By(fn() {
-                let _ = profiles_ver.get()
-                let _ = selected_profile_id.get()
-                if pro_mode.get() { selected_profile().name } else { "Quick Scale" }
-              }),
-              look=view::WordsLook::{ ..view::words_plain, size: 20.0, weight: 600, line: 26.0, wrap: false },
-            )
-            .ink(view::Live::By(fn() { lg::surface().ink }))
-          })
-          let _ = tcol.box(fn(sub) {
-            let _ = sub
-            .clip()
-            .words(
-              view::Live::By(fn() {
-                if pro_mode.get() {
+          let _ = tcol.row(view::Live::Is(true)).grow(view::Live::Is(1.0)).basis(view::Live::Is(Some(0.0))).gap(view::Live::Is(12.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+
+          tcol.show(
+            fn() { !pro_mode.get() },
+            fn(bslot) {
+              let _ = bslot.box(fn(tile) {
+                let _ = tile
+                .width(view::Live::Is(Some(32.0)))
+                .height(view::Live::Is(Some(32.0)))
+                .radius(view::Live::Is(8.0))
+                .shrink(view::Live::Is(0.0))
+                .lines_up(view::Live::Is(Some(view::Along::Middle)))
+                .lies_along(view::Live::Is(view::Lies::Middle))
+                .ground(view::Live::By(fn() { accent_blue() }))
+                let _ = lg::icon_node(tile, lg::IconKind::Layers, size=16.0, ink=fn() { 0xFFFFFFFFL })
+              })
+            },
+          )
+
+          let _ = tcol.box(fn(tx) {
+            let _ = tx.grow(view::Live::Is(1.0)).basis(view::Live::Is(Some(0.0))).gap(view::Live::Is(2.0))
+            let _ = tx.box(fn(t) {
+              let _ = t
+              .clip()
+              .words(
+                view::Live::By(fn() {
                   let _ = profiles_ver.get()
                   let _ = selected_profile_id.get()
-                  let p = selected_profile()
-                  let exe = if p.match_exe != "" { "Match: \{p.match_exe} · " } else { "Global fallback · " }
-                  "\{exe}\{gpu_backend_label.get()}"
-                } else {
-                  "Target: \{selected_window_summary()}"
-                }
-              }),
-              look=view::WordsLook::{ ..view::words_plain, size: 11.5, weight: 400, line: 15.0, wrap: false },
-            )
-            .ink(view::Live::By(fn() { lg::surface().ink_tertiary }))
+                  if pro_mode.get() { selected_profile().name } else { "PrismScale" }
+                }),
+                look=view::WordsLook::{ ..view::words_plain, size: 20.0, weight: 600, line: 26.0, wrap: false },
+              )
+              .ink(view::Live::By(fn() { lg::surface().ink }))
+            })
+            let _ = tx.box(fn(sub) {
+              let _ = sub
+              .clip()
+              .words(
+                view::Live::By(fn() {
+                  if pro_mode.get() {
+                    let _ = profiles_ver.get()
+                    let _ = selected_profile_id.get()
+                    let p = selected_profile()
+                    let exe = if p.match_exe != "" { "Match: \{p.match_exe} · " } else { "Global fallback · " }
+                    "\{exe}\{gpu_backend_label.get()}"
+                  } else {
+                    target_summary_text()
+                  }
+                }),
+                look=view::WordsLook::{ ..view::words_plain, size: 11.5, weight: 400, line: 15.0, wrap: false },
+              )
+              .ink(view::Live::By(fn() { lg::surface().ink_tertiary }))
+            })
           })
         })
 
         let _ = title_row.box(fn(acts) {
           let _ = acts.row(view::Live::Is(true)).gap(view::Live::Is(8.0)).shrink(view::Live::Is(0.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+
+          acts.show(
+            fn() { !pro_mode.get() },
+            fn(tslot) {
+              let _ = tslot.box(fn(theme_btn) {
+                let _ = theme_btn
+                .width(view::Live::Is(Some(28.0)))
+                .height(view::Live::Is(Some(28.0)))
+                .radius(view::Live::Is(7.0))
+                .shrink(view::Live::Is(0.0))
+                .lines_up(view::Live::Is(Some(view::Along::Middle)))
+                .lies_along(view::Live::Is(view::Lies::Middle))
+                .presses(view::Live::Is(true))
+                .cursor(view::Live::Is(Some(view::Cursor::Hand)))
+                .says(view::Live::Is(Some(view::said(view::Role::Button, label="Toggle Dark or Light"))))
+                .ground(view::Live::By(fn() { if theme_btn.pointed() { lg::surface().row_hover } else { lg::surface().card_secondary } }))
+                .edge(view::Live::By(fn() { (lg::hairline_w, lg::surface().separator) }))
+                .on_press(fn() { toggle_theme() })
+                let _ = lg::icon_node(theme_btn, lg::IconKind::Sun, size=13.0, ink=fn() { lg::surface().ink_secondary })
+              })
+            },
+          )
 
           let _ = acts.box(fn(pill) {
             let _ = pill
@@ -2406,10 +2560,13 @@ fn build_main_pane(parent : view::View) -> Unit {
               })
               build_outline_btn(
                 slot,
-                fn() { if scaling_active.get() { "Stop" } else { "Scale" } },
+                fn() {
+                  let c = countdown_secs.get()
+                  if c > 0 { "Cancel (\{c}s)" } else if scaling_active.get() { "Stop" } else { "Scale" }
+                },
                 true,
                 false,
-                fn() { toggle_scaling_now() },
+                fn() { toggle_scaling_now(false) },
               )
             },
           )
@@ -2481,14 +2638,27 @@ fn build_main_pane(parent : view::View) -> Unit {
 }
 
 pub fn build_main_window(root : view::View) -> Unit {
-  let _ = lg::split_shell_node(
-    root,
-    fn(sb) { build_sidebar(sb) },
-    fn(main_pane) {
-      let _ = main_pane.fill()
-      build_main_pane(main_pane)
+  root.show(
+    fn() { !pro_mode.get() },
+    fn(simple_slot) {
+      let _ = simple_slot.fill()
+      build_main_pane(simple_slot)
     },
-    sidebar_width=248.0,
-    breakpoint=700.0,
+  )
+  root.show(
+    fn() { pro_mode.get() },
+    fn(pro_slot) {
+      let _ = pro_slot.fill()
+      let _ = lg::split_shell_node(
+        pro_slot,
+        fn(sb) { build_sidebar(sb) },
+        fn(main_pane) {
+          let _ = main_pane.fill()
+          build_main_pane(main_pane)
+        },
+        sidebar_width=248.0,
+        breakpoint=700.0,
+      )
+    },
   )
 }

@@ -349,8 +349,12 @@ fn stage_to_json(st : PipelineStage) -> String {
 }
 
 fn profile_to_json(p : ScalingProfile) -> String {
+  profile_to_json_with_delay(p, 0)
+}
+
+fn profile_to_json_with_delay(p : ScalingProfile, delay_ms : Int) -> String {
   let sb = StringBuilder::new()
-  sb.write_string("{\"id\":\"\{json_esc(p.id)}\",\"name\":\"\{json_esc(p.name)}\",")
+  sb.write_string("{\"id\":\"\{json_esc(p.id)}\",\"name\":\"\{json_esc(p.name)}\",\"delay_ms\":\{delay_ms},")
   sb.write_string("\"match_exe\":\"\{json_esc(p.match_exe)}\",\"match_title\":\"\{json_esc(p.match_title)}\",")
   sb.write_string("\"auto_scale\":\{p.auto_scale},\"auto_delay_ms\":\{p.auto_delay_ms},")
   sb.write_string("\"scaling_mode\":\"\{json_esc(p.scaling_mode)}\",\"fit_mode\":\"\{json_esc(p.fit_mode)}\",")

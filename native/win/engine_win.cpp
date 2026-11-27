@@ -92,6 +92,7 @@ struct LiveConfig {
   std::string hdr_mode = "auto";
   std::string sync_mode = "vrr";
   int max_latency = 1;
+  int delay_ms = 0;
   bool vrr_support = true;
   bool cursor_decouple = true;
 };
@@ -1424,11 +1425,8 @@ struct FlowGpuPipeline {
 // Zero-copy Windows.Graphics.Capture (WGC) WinRT COM wrapper.
 class WgcCaptureSession {
 public:
-  bool start(ID3D11Device *dev, HWND target, bool hdr_fp16, bool capture_cursor) {
-    stop();
-    if (!dev || !target || !IsWindow(target)) return false;
-    RoInitialize(RO_INIT_MULTITHREADED);
-
+  bool start_item(ID3D11Device *dev, ComPtr<ABI::Windows::Graphics::Capture::IGraphicsCaptureItem> item, bool hdr_fp16, bool capture_cursor) {
+    if (!dev || !item) return false;
     typedef HRESULT (WINAPI *PFN_CreateDirect3D11DeviceFromDXGIDevice)(IDXGIDevice *, IInspectable **);
     HMODULE d3d_mod = GetModuleHandleW(L"d3d11.dll");
     auto create_d3d_rt = d3d_mod ? (PFN_CreateDirect3D11DeviceFromDXGIDevice)GetProcAddress(d3d_mod, "CreateDirect3D11DeviceFromDXGIDevice") : nullptr;
@@ -1440,23 +1438,20 @@ public:
     if (FAILED(create_d3d_rt(dxgi_dev.Get(), &insp))) return false;
     if (FAILED(insp.As(&rt_device_))) return false;
 
-    ComPtr<IGraphicsCaptureItemInterop> item_interop;
-    if (FAILED(RoGetActivationFactory(HStringReference(RuntimeClass_Windows_Graphics_Capture_GraphicsCaptureItem).Get(), IID_PPV_ARGS(&item_interop)))) return false;
-    if (FAILED(item_interop->CreateForWindow(target, IID_PPV_ARGS(&item_)))) return false;
-
+    item_ = item;
     ABI::Windows::Graphics::SizeInt32 sz = {};
-    if (FAILED(item_->get_Size(&sz)) || sz.Width < 32 || sz.Height < 32) return false;
+    if (FAILED(item_->get_Size(&sz)) || sz.Width < 32 || sz.Height < 32) { stop(); return false; }
     width_ = (uint32_t)sz.Width;
     height_ = (uint32_t)sz.Height;
 
     ComPtr<ABI::Windows::Graphics::Capture::IDirect3D11CaptureFramePoolStatics2> pool_statics;
-    if (FAILED(RoGetActivationFactory(HStringReference(RuntimeClass_Windows_Graphics_Capture_Direct3D11CaptureFramePool).Get(), IID_PPV_ARGS(&pool_statics)))) return false;
+    if (FAILED(RoGetActivationFactory(HStringReference(RuntimeClass_Windows_Graphics_Capture_Direct3D11CaptureFramePool).Get(), IID_PPV_ARGS(&pool_statics)))) { stop(); return false; }
 
     auto fmt = hdr_fp16
       ? ABI::Windows::Graphics::DirectX::DirectXPixelFormat_R16G16B16A16Float
       : ABI::Windows::Graphics::DirectX::DirectXPixelFormat_B8G8R8A8UIntNormalized;
-    if (FAILED(pool_statics->CreateFreeThreaded(rt_device_.Get(), fmt, 2, sz, &pool_))) return false;
-    if (FAILED(pool_->CreateCaptureSession(item_.Get(), &session_))) return false;
+    if (FAILED(pool_statics->CreateFreeThreaded(rt_device_.Get(), fmt, 2, sz, &pool_))) { stop(); return false; }
+    if (FAILED(pool_->CreateCaptureSession(item_.Get(), &session_))) { stop(); return false; }
 
     ComPtr<ABI::Windows::Graphics::Capture::IGraphicsCaptureSession2> s2;
     if (SUCCEEDED(session_.As(&s2))) s2->put_IsCursorCaptureEnabled(capture_cursor ? TRUE : FALSE);
@@ -1466,6 +1461,28 @@ public:
     if (FAILED(session_->StartCapture())) { stop(); return false; }
     active_ = true;
     return true;
+  }
+
+  bool start(ID3D11Device *dev, HWND target, bool hdr_fp16, bool capture_cursor) {
+    stop();
+    if (!dev || !target || !IsWindow(target)) return false;
+    RoInitialize(RO_INIT_MULTITHREADED);
+    ComPtr<IGraphicsCaptureItemInterop> item_interop;
+    if (FAILED(RoGetActivationFactory(HStringReference(RuntimeClass_Windows_Graphics_Capture_GraphicsCaptureItem).Get(), IID_PPV_ARGS(&item_interop)))) return false;
+    ComPtr<ABI::Windows::Graphics::Capture::IGraphicsCaptureItem> item;
+    if (FAILED(item_interop->CreateForWindow(target, IID_PPV_ARGS(&item)))) return false;
+    return start_item(dev, item, hdr_fp16, capture_cursor);
+  }
+
+  bool start_monitor(ID3D11Device *dev, HMONITOR mon, bool hdr_fp16, bool capture_cursor) {
+    stop();
+    if (!dev || !mon) return false;
+    RoInitialize(RO_INIT_MULTITHREADED);
+    ComPtr<IGraphicsCaptureItemInterop> item_interop;
+    if (FAILED(RoGetActivationFactory(HStringReference(RuntimeClass_Windows_Graphics_Capture_GraphicsCaptureItem).Get(), IID_PPV_ARGS(&item_interop)))) return false;
+    ComPtr<ABI::Windows::Graphics::Capture::IGraphicsCaptureItem> item;
+    if (FAILED(item_interop->CreateForMonitor(mon, IID_PPV_ARGS(&item)))) return false;
+    return start_item(dev, item, hdr_fp16, capture_cursor);
   }
 
   bool try_acquire(
@@ -1551,6 +1568,7 @@ static LiveConfig parse_live_config(const std::string &cfg_json) {
   cfg.hdr_mode = extract_str("hdr_mode", "auto");
   cfg.sync_mode = extract_str("sync_mode", "vrr");
   cfg.max_latency = extract_int("max_latency", 1);
+  cfg.delay_ms = extract_int("delay_ms", 0);
   cfg.vrr_support = extract_bool("vrr_support", true);
   cfg.cursor_decouple = extract_bool("cursor_decouple", true);
 
@@ -1798,9 +1816,84 @@ static void pump_thread_messages() {
   }
 }
 
-static void run_live_loop(HWND target, std::string cfg_json) {
+struct TopWinPick {
+  DWORD self_pid;
+  HWND found;
+};
+
+static BOOL CALLBACK pick_top_window_cb(HWND h, LPARAM lp) {
+  auto *p = (TopWinPick *)lp;
+  if (!IsWindowVisible(h) || IsIconic(h)) return TRUE;
+  BOOL cloaked = FALSE;
+  DwmGetWindowAttribute(h, DWMWA_CLOAKED, &cloaked, sizeof cloaked);
+  if (cloaked) return TRUE;
+  DWORD pid = 0;
+  GetWindowThreadProcessId(h, &pid);
+  if (pid == p->self_pid) return TRUE;
+  wchar_t wtitle[128];
+  if (GetWindowTextW(h, wtitle, 127) <= 0) return TRUE;
+  RECT r = {};
+  if (!GetClientRect(h, &r)) return TRUE;
+  if ((r.right - r.left) < 160 || (r.bottom - r.top) < 120) return TRUE;
+  p->found = h;
+  return FALSE;
+}
+
+static HWND resolve_active_target(int64_t target_id) {
+  DWORD self_pid = GetCurrentProcessId();
+  HWND h = (target_id > 0) ? (HWND)(uintptr_t)target_id : GetForegroundWindow();
+  if (h && IsWindow(h)) {
+    DWORD pid = 0;
+    GetWindowThreadProcessId(h, &pid);
+    if (pid != self_pid && IsWindowVisible(h) && !IsIconic(h)) return h;
+  }
+  TopWinPick pick = { self_pid, nullptr };
+  EnumWindows(pick_top_window_cb, (LPARAM)&pick);
+  return pick.found;
+}
+
+static void run_live_loop(int64_t target_id, std::string cfg_json) {
   SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
   LiveConfig cfg = parse_live_config(cfg_json);
+
+  if (cfg.delay_ms > 0) {
+    int rem_ms = cfg.delay_ms;
+    int last_sec = -1;
+    while (rem_ms > 0 && g_engine.running.load()) {
+      int sec = (rem_ms + 999) / 1000;
+      if (sec != last_sec) {
+        last_sec = sec;
+        char cbuf[64];
+        snprintf(cbuf, sizeof cbuf, "{\"do\":\"countdown\",\"secs\":%d}", sec);
+        ps_tell_json(cbuf);
+      }
+      Sleep(50);
+      rem_ms -= 50;
+    }
+    if (!g_engine.running.load()) {
+      ps_tell_json("{\"do\":\"engine_stopped\"}");
+      return;
+    }
+    ps_tell_json("{\"do\":\"countdown\",\"secs\":0}");
+  }
+
+  bool monitor_mode = (target_id < 0);
+  HWND target = nullptr;
+  HMONITOR mon = nullptr;
+  if (monitor_mode) {
+    POINT pt = { 0, 0 };
+    GetCursorPos(&pt);
+    mon = MonitorFromPoint(pt, MONITOR_DEFAULTTOPRIMARY);
+  } else {
+    target = resolve_active_target(target_id);
+    if (!target || !IsWindow(target)) {
+      g_engine.running = false;
+      ps_tell_json("{\"do\":\"engine_stopped\"}");
+      return;
+    }
+    mon = MonitorFromWindow(target, MONITOR_DEFAULTTONEAREST);
+  }
+
   bool display_hdr = false;
   double sdr_white_nits = query_sdr_white_nits(display_hdr);
   bool use_hdr = (cfg.hdr_mode == "force_hdr") || (cfg.hdr_mode == "auto" && display_hdr);
@@ -1829,7 +1922,6 @@ static void run_live_loop(HWND target, std::string cfg_json) {
   bool fg_enabled = (cfg.fg_engine != "off");
   if (fg_enabled) fg_enabled = flow_pipe.init_shaders(dev.Get());
 
-  HMONITOR mon = MonitorFromWindow(target, MONITOR_DEFAULTTONEAREST);
   MONITORINFO mi = { sizeof(mi) };
   GetMonitorInfoW(mon, &mi);
   uint32_t dst_w = (uint32_t)(mi.rcMonitor.right - mi.rcMonitor.left);
@@ -1932,8 +2024,16 @@ static void run_live_loop(HWND target, std::string cfg_json) {
   }
 
   WgcCaptureSession wgc;
-  bool wgc_ok = (cfg.capture_api != "gdi") && wgc.start(dev.Get(), target, use_hdr, !cfg.cursor_decouple);
-  std::string active_cap_tag = wgc_ok ? (use_hdr ? "WGC Zero-Copy FP16 HDR" : "WGC Zero-Copy") : "GDI Fallback";
+  bool wgc_ok = false;
+  if (cfg.capture_api != "gdi") {
+    wgc_ok = monitor_mode
+      ? wgc.start_monitor(dev.Get(), mon, use_hdr, !cfg.cursor_decouple)
+      : wgc.start(dev.Get(), target, use_hdr, !cfg.cursor_decouple);
+  }
+  std::string active_cap_tag = wgc_ok
+    ? (monitor_mode ? (use_hdr ? "WGC Display FP16 HDR" : "WGC Display Zero-Copy")
+                    : (use_hdr ? "WGC Zero-Copy FP16 HDR" : "WGC Zero-Copy"))
+    : "GDI Fallback";
 
   double last_report = ps_now_ms();
   double last_cap_ts = last_report;
@@ -1944,9 +2044,9 @@ static void run_live_loop(HWND target, std::string cfg_json) {
   ComPtr<ID3D11ShaderResourceView> gdi_srv;
   uint32_t cur_sw = 0, cur_sh = 0;
 
-  while (g_engine.running.load() && IsWindow(target)) {
+  while (g_engine.running.load() && (monitor_mode || IsWindow(target))) {
     pump_thread_messages();
-    if (IsIconic(target)) {
+    if (!monitor_mode && IsIconic(target)) {
       Sleep(16);
       continue;
     }
@@ -1963,7 +2063,7 @@ static void run_live_loop(HWND target, std::string cfg_json) {
 
     if (wgc_ok && wgc.try_acquire(wgc_holder, wgc_frame, sw, sh) && wgc_frame) {
       dev->CreateShaderResourceView(wgc_frame.Get(), nullptr, &frame_srv);
-    } else if (!wgc_ok) {
+    } else if (!wgc_ok && !monitor_mode) {
       RECT cr = {};
       if (!GetClientRect(target, &cr)) break;
       sw = (uint32_t)(cr.right - cr.left);
@@ -2173,13 +2273,10 @@ static void run_live_loop(HWND target, std::string cfg_json) {
 
 extern "C" int32_t ps_engine_start(int64_t target_hwnd, moonbit_bytes_t cfg_json) {
   if (g_engine.running.load()) return 1;
-  HWND h = (HWND)(uintptr_t)target_hwnd;
-  if (!h || !IsWindow(h)) h = GetForegroundWindow();
-  if (!h || !IsWindow(h)) return 0;
   std::string cfg = str_from_mb(cfg_json);
   g_engine.running = true;
   if (g_engine.worker.joinable()) g_engine.worker.join();
-  g_engine.worker = std::thread(run_live_loop, h, cfg);
+  g_engine.worker = std::thread(run_live_loop, target_hwnd, cfg);
   return 1;
 }
 

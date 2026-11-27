@@ -60,9 +60,6 @@ fn refresh_windows_only() -> Unit {
   let wins = parse_windows_json(w_raw)
   if wins.length() > 0 {
     windows_ref.v = wins
-    if selected_window_handle.untracked() == 0L {
-      selected_window_handle.set(wins[0].handle)
-    }
     windows_ver.set(windows_ver.untracked() + 1)
   }
 }
@@ -137,27 +134,44 @@ fn refresh_preview_image() -> Unit {
   }
 }
 
-fn start_scaling_now() -> Unit {
-  if scaling_active.untracked() { return }
+fn start_scaling_now(instant : Bool) -> Unit {
+  if scaling_active.untracked() || countdown_secs.untracked() > 0 { return }
   let p = selected_profile()
-  let target = selected_window_handle.untracked()
-  let cfg = profile_to_json(p)
+  let cap_mode = capture_scope.untracked()
+  let target = if cap_mode == "display" {
+    -1L
+  } else if cap_mode == "window" && selected_window_handle.untracked() > 0L {
+    selected_window_handle.untracked()
+  } else {
+    0L
+  }
+  let delay_ms = if cap_mode == "active" && !instant { 5000 } else { 0 }
+  let cfg = profile_to_json_with_delay(p, delay_ms)
   let ok = ps_engine_start_profile(target, cfg)
   if ok {
-    scaling_active.set(true)
-    ps_set_tray_active(1)
-    banner_text.set("")
-    if p.draw_hud { show_hud_window() }
+    if delay_ms > 0 {
+      countdown_secs.set(5)
+      banner_text.set("Switch to your game or video window — scaling starts in 5s...")
+    } else {
+      countdown_secs.set(0)
+      scaling_active.set(true)
+      ps_set_tray_active(1)
+      banner_text.set("")
+      if p.draw_hud { show_hud_window() }
+    }
   } else {
-    banner_text.set("Select a visible target window first, or press \{hotkey_label.untracked()} while focused on the game window.")
+    banner_text.set("No visible target window found. Switch to your app and press \{hotkey_label.untracked()}, or use Full Display mode.")
   }
   sync_tray_menu()
 }
 
 fn stop_scaling_now() -> Unit {
   ps_engine_stop()
+  countdown_secs.set(0)
   scaling_active.set(false)
+  banner_text.set("")
   ps_set_tray_active(0)
+  hide_hud_window()
   telemetry_ref.v = empty_telemetry()
   telemetry_ver.set(telemetry_ver.untracked() + 1)
   if !pro_mode.untracked() {
@@ -168,8 +182,12 @@ fn stop_scaling_now() -> Unit {
   sync_tray_menu()
 }
 
-fn toggle_scaling_now() -> Unit {
-  if scaling_active.untracked() { stop_scaling_now() } else { start_scaling_now() }
+fn toggle_scaling_now(instant : Bool) -> Unit {
+  if scaling_active.untracked() || countdown_secs.untracked() > 0 {
+    stop_scaling_now()
+  } else {
+    start_scaling_now(instant)
+  }
 }
 
 fn load_capabilities() -> Unit {
@@ -277,7 +295,7 @@ fn handle_native_message(payload : String) -> Unit {
   match jstr(o, "do", "") {
     "menu" =>
       match jstr(o, "item", "") {
-        "toggle-scale" => toggle_scaling_now()
+        "toggle-scale" => toggle_scaling_now(true)
         "toggle-hud" => toggle_hud_window()
         "refresh-windows" => refresh_hardware_and_windows()
         "show-main" => { let _ = ui::window_front_here(0) }
@@ -285,7 +303,21 @@ fn handle_native_message(payload : String) -> Unit {
         "quit" => ps_quit()
         _ => ()
       }
-    "hotkey" => toggle_scaling_now()
+    "hotkey" => toggle_scaling_now(true)
+    "countdown" => {
+      let secs = jint(o, "secs", 0)
+      countdown_secs.set(secs)
+      if secs > 0 {
+        banner_text.set("Switch to your game or video window — scaling starts in \{secs}s...")
+      } else {
+        banner_text.set("")
+        scaling_active.set(true)
+        ps_set_tray_active(1)
+        if selected_profile().draw_hud { show_hud_window() }
+        sync_tray_menu()
+      }
+      ps_invalidate(0)
+    }
     "close" => {
       let wid = jint(o, "wid", -1)
       if wid == hud_wid.v { hide_hud_window() }
@@ -293,6 +325,7 @@ fn handle_native_message(payload : String) -> Unit {
     "telemetry" => {
       let t = parse_telemetry_obj(o)
       telemetry_ref.v = t
+      countdown_secs.set(0)
       scaling_active.set(t.active)
       telemetry_ver.set(telemetry_ver.untracked() + 1)
       if t.frame_time_ms > 0.0 {
@@ -301,8 +334,11 @@ fn handle_native_message(payload : String) -> Unit {
       if hud_wid.v > 0 { ps_invalidate(hud_wid.v) }
     }
     "engine_stopped" => {
+      countdown_secs.set(0)
       scaling_active.set(false)
+      banner_text.set("")
       ps_set_tray_active(0)
+      hide_hud_window()
       telemetry_ref.v = empty_telemetry()
       telemetry_ver.set(telemetry_ver.untracked() + 1)
       sync_tray_menu()
@@ -316,7 +352,7 @@ fn handle_native_message(payload : String) -> Unit {
           selected_profile_id.set(p.id)
           if hwnd != 0L { selected_window_handle.set(hwnd) }
           if p.auto_scale && !scaling_active.untracked() {
-            start_scaling_now()
+            start_scaling_now(true)
           }
         }
         None => ()
@@ -407,7 +443,21 @@ fn run_gpu_shots(out_dir : String, prefix : String) -> Unit {
         fn(b2) {
           save_png("console-fg", b2)
           pro_mode.set(false)
-          ps_quit()
+          seed_live_demo_telemetry()
+          ui::take_picture(
+            "hud-b",
+            hud_win_w,
+            fn(root) {
+              ui::set_tree_theme(fn() { lg::ui_theme() })
+              let _ = root.height(view::Live::Is(Some(hud_win_h))).ground(view::Live::Is(0x162032FFL))
+              build_hud_content(root)
+            },
+            fn(b3) {
+              save_png("hud-b", b3)
+              ps_quit()
+            },
+            scale=2.0,
+          )
         },
         scale=2.0,
       )
@@ -467,8 +517,11 @@ pub fn main(_world : World) -> Int {
     }
   }
   if args.length() > 0 && args[0] == "--test-live" {
-    let wins = parse_windows_json(ps_list_windows_text())
-    let target = if wins.length() > 0 { wins[0].handle } else { 0L }
+    let target = if args.length() > 1 && args[1] == "display" {
+      -1L
+    } else {
+      0L
+    }
     let cfg = profile_to_json(selected_profile())
     let started = ps_engine_start_profile(target, cfg)
     if !started {

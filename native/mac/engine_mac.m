@@ -1082,7 +1082,7 @@ int32_t ps_engine_start(int64_t target_hwnd, moonbit_bytes_t cfg_json) {
     ? @"ScreenCaptureKit + MetalFX + VTFrameProcessor"
     : @"ScreenCaptureKit + MetalFX + PrismFlow";
 
-  if (dev && target_hwnd > 0) {
+  if (dev) {
     PSSckCapture *cap = [PSSckCapture new];
     CVMetalTextureCacheRef cache = NULL;
     CVMetalTextureCacheCreate(kCFAllocatorDefault, NULL, dev, NULL, &cache);
@@ -1092,18 +1092,36 @@ int32_t ps_engine_start(int64_t target_hwnd, moonbit_bytes_t cfg_json) {
     cap.backendLabel = backend;
     g_sck = cap;
 
-    CGWindowID targetId = (CGWindowID)target_hwnd;
+    BOOL fullDisplay = (target_hwnd < 0);
+    CGWindowID targetId = (target_hwnd > 0) ? (CGWindowID)target_hwnd : 0;
     [SCShareableContent getShareableContentWithCompletionHandler:^(SCShareableContent *content, NSError *error) {
       if (error || !content || !g_mac_running) return;
-      SCWindow *found = nil;
-      for (SCWindow *w in content.windows) {
-        if (w.windowID == targetId) { found = w; break; }
+      SCContentFilter *filter = nil;
+      size_t capW = 1920, capH = 1080;
+      if (fullDisplay) {
+        SCDisplay *disp = content.displays.firstObject;
+        if (!disp) return;
+        filter = [[SCContentFilter alloc] initWithDisplay:disp excludingWindows:@[]];
+        capW = (size_t)fmax(disp.width, 640);
+        capH = (size_t)fmax(disp.height, 360);
+      } else {
+        SCWindow *found = nil;
+        pid_t selfPid = getpid();
+        for (SCWindow *w in content.windows) {
+          if (targetId > 0 && w.windowID == targetId) { found = w; break; }
+          if (targetId == 0 && w.owningApplication.processID != selfPid && w.isOnScreen && w.frame.size.width >= 320 && w.frame.size.height >= 200) {
+            found = w;
+            break;
+          }
+        }
+        if (!found) return;
+        filter = [[SCContentFilter alloc] initWithDesktopIndependentWindow:found];
+        capW = (size_t)fmax(found.frame.size.width, 320.0);
+        capH = (size_t)fmax(found.frame.size.height, 180.0);
       }
-      if (!found) return;
-      SCContentFilter *filter = [[SCContentFilter alloc] initWithDesktopIndependentWindow:found];
       SCStreamConfiguration *scfg = [SCStreamConfiguration new];
-      scfg.width = (size_t)fmax(found.frame.size.width, 320.0);
-      scfg.height = (size_t)fmax(found.frame.size.height, 180.0);
+      scfg.width = capW;
+      scfg.height = capH;
       scfg.pixelFormat = kCVPixelFormatType_32BGRA;
       scfg.minimumFrameInterval = CMTimeMake(1, 120);
       scfg.showsCursor = NO;
