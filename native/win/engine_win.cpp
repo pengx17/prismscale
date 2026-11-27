@@ -136,13 +136,15 @@ cbuffer Params : register(b0) {
 float luma(float3 c) { return dot(c, float3(0.299, 0.587, 0.114)); }
 
 float3 to_perc(float3 c) {
-  if (hdr_scale <= 1.01) return saturate(c);
-  return pow(saturate(max(c, 0.0) / hdr_scale), 1.0 / 2.2);
+  float3 sdr = saturate(c);
+  float3 hdr = sqrt(saturate(max(c, 0.0) / max(hdr_scale, 1.0)));
+  return (hdr_scale > 1.01) ? hdr : sdr;
 }
 
 float3 from_perc(float3 s, float3 orig) {
-  if (hdr_scale <= 1.01) return saturate(s);
-  return pow(saturate(s), 2.2) * hdr_scale + max(orig - hdr_scale, 0.0);
+  float3 sdr = saturate(s);
+  float3 hdr = sdr * sdr * hdr_scale + max(orig - hdr_scale, 0.0);
+  return (hdr_scale > 1.01) ? hdr : sdr;
 }
 
 float3 fetch_src(int2 p) {
@@ -417,26 +419,30 @@ void main(uint3 id : SV_DispatchThreadID) {
   }
 
   float3 col;
-  if (mode == 0u) col = sample_nearest(uv);
-  else if (mode == 1u) col = sample_integer(id.xy);
-  else if (mode == 2u) {
-    float2 texel = 1.0 / float2(src_w, src_h);
-    float3 bc = sample_bicubic(uv);
-    float3 n = srcTex.SampleLevel(linSamp, uv + float2(0, -texel.y), 0).rgb;
-    float3 s = srcTex.SampleLevel(linSamp, uv + float2(0,  texel.y), 0).rgb;
-    float3 e = srcTex.SampleLevel(linSamp, uv + float2( texel.x, 0), 0).rgb;
-    float3 w = srcTex.SampleLevel(linSamp, uv + float2(-texel.x, 0), 0).rgb;
-    col = apply_cas_neighborhood(bc, n, s, e, w, sharpness);
+  [branch]
+  switch (mode) {
+    case 0u: col = sample_nearest(uv); break;
+    case 1u: col = sample_integer(id.xy); break;
+    case 2u: {
+      float2 texel = 1.0 / float2(src_w, src_h);
+      float3 bc = sample_bicubic(uv);
+      float3 n = srcTex.SampleLevel(linSamp, uv + float2(0, -texel.y), 0).rgb;
+      float3 s = srcTex.SampleLevel(linSamp, uv + float2(0,  texel.y), 0).rgb;
+      float3 e = srcTex.SampleLevel(linSamp, uv + float2( texel.x, 0), 0).rgb;
+      float3 w = srcTex.SampleLevel(linSamp, uv + float2(-texel.x, 0), 0).rgb;
+      col = apply_cas_neighborhood(bc, n, s, e, w, sharpness);
+      break;
+    }
+    case 3u: col = sample_fsr1(uv); break;
+    case 4u: col = sample_nis(uv); break;
+    case 5u: col = sample_sgsr(uv); break;
+    case 6u: col = sample_anime4k(uv); break;
+    case 7u: col = sample_xbr(uv); break;
+    case 9u:
+      col = (src_w == dst_w && src_h == dst_h) ? fetch_src(int2(id.xy)) : srcTex.SampleLevel(linSamp, uv, 0).rgb;
+      break;
+    default: col = sample_cas_only(uv); break;
   }
-  else if (mode == 3u) col = sample_fsr1(uv);
-  else if (mode == 4u) col = sample_nis(uv);
-  else if (mode == 5u) col = sample_sgsr(uv);
-  else if (mode == 6u) col = sample_anime4k(uv);
-  else if (mode == 7u) col = sample_xbr(uv);
-  else if (mode == 9u) {
-    col = (src_w == dst_w && src_h == dst_h) ? fetch_src(int2(id.xy)) : srcTex.SampleLevel(linSamp, uv, 0).rgb;
-  }
-  else col = sample_cas_only(uv);
 
   dstTex[id.xy] = float4(col, 1.0);
 }
@@ -1510,16 +1516,24 @@ struct ArtCnnPipeline {
       std::string src = kHlslArtCnn_source();
       const char *entries[9] = { "CSArt0", "CSArt1", "CSArt2", "CSArt3", "CSArt4", "CSArt5", "CSArt6", "CSArtOut", "CSArtDown" };
       blobs.resize(9u);
+      std::atomic<bool> failed{false};
+      std::vector<std::thread> workers;
+      workers.reserve(9u);
       for (int i = 0; i < 9; i++) {
-        if (keep_running && !keep_running->load()) return false;
-        ComPtr<ID3DBlob> blob, err;
-        UINT flags = (i >= 7) ? D3DCOMPILE_OPTIMIZATION_LEVEL3 : D3DCOMPILE_OPTIMIZATION_LEVEL1;
-        if (FAILED(D3DCompile(src.data(), src.size(), "artcnn_c4f16.hlsl", nullptr, nullptr, entries[i], "cs_5_0", flags, 0, &blob, &err))) {
-          return false;
-        }
-        const uint8_t *bp = (const uint8_t *)blob->GetBufferPointer();
-        blobs[i].assign(bp, bp + blob->GetBufferSize());
+        workers.emplace_back([&, i]() {
+          if ((keep_running && !keep_running->load()) || failed.load()) return;
+          ComPtr<ID3DBlob> blob, err;
+          if (FAILED(D3DCompile(src.data(), src.size(), "artcnn_c4f16.hlsl", nullptr, nullptr, entries[i], "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL1, 0, &blob, &err))) {
+            failed.store(true);
+            return;
+          }
+          const uint8_t *bp = (const uint8_t *)blob->GetBufferPointer();
+          blobs[i].assign(bp, bp + blob->GetBufferSize());
+        });
       }
+      for (auto &t : workers) t.join();
+      if (failed.load() || (keep_running && !keep_running->load())) return false;
+      for (int i = 0; i < 9; i++) if (blobs[i].empty()) return false;
       std::lock_guard<std::mutex> lk(cache_mutex());
       cached_blobs() = blobs;
       save_disk_cache(blobs);
@@ -3334,7 +3348,7 @@ static bool load_or_compile_core_shaders(
     if (n == 0 || n >= MAX_PATH) return L"";
     std::wstring dir = std::wstring(base) + L"\\PrismScale";
     CreateDirectoryW(dir.c_str(), nullptr);
-    return dir + L"\\upscale_core_v3.cso";
+    return dir + L"\\upscale_core_v4.cso";
   };
   {
     std::lock_guard<std::mutex> lk(mu);
@@ -3369,10 +3383,16 @@ static bool load_or_compile_core_shaders(
   }
   if (b_up.empty() || b_hdr.empty()) {
     ComPtr<ID3DBlob> blob, err;
-    if (FAILED(D3DCompile(kHlslUpscaleSource, strlen(kHlslUpscaleSource), "prismscale.hlsl", nullptr, nullptr, "main", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &blob, &err))) return false;
+    if (FAILED(D3DCompile(kHlslUpscaleSource, strlen(kHlslUpscaleSource), "prismscale.hlsl", nullptr, nullptr, "main", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL1, 0, &blob, &err))) {
+      if (err && err->GetBufferPointer()) fprintf(stderr, "Upscale D3DCompile failed: %.*s\n", (int)err->GetBufferSize(), (const char *)err->GetBufferPointer());
+      return false;
+    }
     b_up.assign((const uint8_t *)blob->GetBufferPointer(), (const uint8_t *)blob->GetBufferPointer() + blob->GetBufferSize());
     blob.Reset(); err.Reset();
-    if (FAILED(D3DCompile(kHlslHdrNormalizeSource, strlen(kHlslHdrNormalizeSource), "hdrnorm.hlsl", nullptr, nullptr, "CSHdrNorm", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &blob, &err))) return false;
+    if (FAILED(D3DCompile(kHlslHdrNormalizeSource, strlen(kHlslHdrNormalizeSource), "hdrnorm.hlsl", nullptr, nullptr, "CSHdrNorm", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL1, 0, &blob, &err))) {
+      if (err && err->GetBufferPointer()) fprintf(stderr, "HdrNorm D3DCompile failed: %.*s\n", (int)err->GetBufferSize(), (const char *)err->GetBufferPointer());
+      return false;
+    }
     b_hdr.assign((const uint8_t *)blob->GetBufferPointer(), (const uint8_t *)blob->GetBufferPointer() + blob->GetBufferSize());
     std::lock_guard<std::mutex> lk(mu);
     mem_up = b_up;
