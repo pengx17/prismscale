@@ -3274,60 +3274,6 @@ fn build_v2_nav_rail(parent : view::View) -> Unit {
     build_v2_nav_item(nav, 3, lg::IconKind::Settings, fn() { tr("设置", "Settings") }, fn() { "" }, fn() {
       nav_page.set(3)
     })
-
-    let _ = nav.box(fn(foot) {
-      let _ = foot.row(view::Live::Is(true)).gap(view::Live::Is(6.0)).padding(view::Live::Is((0.0, 4.0, 0.0, 0.0)))
-
-      let _ = foot.box(fn(tb) {
-        let _ = tb
-        .grow(view::Live::Is(1.0))
-        .basis(view::Live::Is(Some(0.0)))
-        .height(view::Live::Is(Some(28.0)))
-        .radius(view::Live::Is(6.0))
-        .lines_up(view::Live::Is(Some(view::Along::Middle)))
-        .lies_along(view::Live::Is(view::Lies::Middle))
-        .presses(view::Live::Is(true))
-        .cursor(view::Live::Is(Some(view::Cursor::Hand)))
-        .says(view::Live::By(fn() { Some(view::said(view::Role::Button, label=tr("切换主题", "Toggle theme"))) }))
-        .ground(view::Live::By(fn() { if tb.pointed() { v2_sunken() } else { v2_surface() } }))
-        .edge(view::Live::By(fn() { (1.0, v2_border()) }))
-        .on_press(fn() { toggle_theme() })
-        let _ = tb.box(fn(l) {
-          let _ = l
-          .words(
-            view::Live::By(fn() { if app_dark.get() { tr("浅色", "Light") } else { tr("深色", "Dark") } }),
-            look=view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 500, line: 16.0, wrap: false },
-          )
-          .ink(view::Live::By(fn() { v2_ink2() }))
-        })
-      })
-
-      let _ = foot.box(fn(lb) {
-        let _ = lb
-        .grow(view::Live::Is(1.0))
-        .basis(view::Live::Is(Some(0.0)))
-        .height(view::Live::Is(Some(28.0)))
-        .radius(view::Live::Is(6.0))
-        .lines_up(view::Live::Is(Some(view::Along::Middle)))
-        .lies_along(view::Live::Is(view::Lies::Middle))
-        .presses(view::Live::Is(true))
-        .cursor(view::Live::Is(Some(view::Cursor::Hand)))
-        .says(view::Live::By(fn() { Some(view::said(view::Role::Button, label=tr("切换语言", "Toggle language"))) }))
-        .ground(view::Live::By(fn() { if lb.pointed() { v2_sunken() } else { v2_surface() } }))
-        .edge(view::Live::By(fn() { (1.0, v2_border()) }))
-        .on_press(fn() {
-          if app_lang.untracked() == "zh" { set_app_language("en") } else { set_app_language("zh") }
-        })
-        let _ = lb.box(fn(l) {
-          let _ = l
-          .words(
-            view::Live::By(fn() { if app_lang.get() == "zh" { "EN" } else { "中文" } }),
-            look=view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 500, line: 16.0, wrap: false },
-          )
-          .ink(view::Live::By(fn() { v2_ink2() }))
-        })
-      })
-    })
   })
 }
 
@@ -3689,7 +3635,19 @@ fn build_v2_beauty_page(parent : view::View) -> Unit {
         let _ = left.width(view::Live::Is(Some(520.0))).shrink(view::Live::Is(0.0)).gap(view::Live::Is(12.0))
 
         let _ = left.box(fn(stage) {
+          let is_split = fn() -> Bool {
+            let _ = profiles_ver.get()
+            let _ = selected_profile_id.get()
+            !beauty_hold_raw.get() && simple_beauty_level(selected_profile()) > 0
+          }
+          let left_px = fn() -> Double {
+            if !is_split() { return 0.0 }
+            let px = (520.0 * beauty_preview_split.get()).to_int().to_double()
+            if px < 2.0 { 2.0 } else if px > 516.0 { 516.0 } else { px }
+          }
+
           let _ = stage
+          .row(view::Live::Is(true))
           .width(view::Live::Is(Some(520.0)))
           .height(view::Live::Is(Some(390.0)))
           .shrink(view::Live::Is(0.0))
@@ -3705,13 +3663,8 @@ fn build_v2_beauty_page(parent : view::View) -> Unit {
               Down | Moved => {
                 if d.w > 10.0 {
                   let raw = d.x / d.w
-                  let next = if raw < 0.05 { 0.05 } else if raw > 0.95 { 0.95 } else { raw }
-                  let prev = beauty_preview_split.untracked()
-                  let diff = if next > prev { next - prev } else { prev - next }
-                  if diff >= 0.012 {
-                    beauty_preview_split.set(next)
-                    refresh_beauty_preview()
-                  }
+                  let next = if raw < 0.04 { 0.04 } else if raw > 0.96 { 0.96 } else { raw }
+                  beauty_preview_split.set(next)
                 }
               }
               _ => ()
@@ -3719,19 +3672,77 @@ fn build_v2_beauty_page(parent : view::View) -> Unit {
           }, captures=true)
 
           stage.show(
-            fn() { beauty_preview_key.get() != "" },
+            fn() { beauty_raw_key.get() != "" },
             fn(slot) {
               let _ = slot
+              .row(view::Live::Is(true))
               .width(view::Live::Is(Some(520.0)))
               .height(view::Live::Is(Some(390.0)))
-              .image(view::Live::By(fn() {
-                let k = beauty_preview_key.get()
-                if k == "" { None } else { Some((k, "", 880)) }
-              }))
+              .shrink(view::Live::Is(0.0))
+
+              let _ = slot.box(fn(lclip) {
+                let _ = lclip
+                .width(view::Live::By(fn() { Some(left_px()) }))
+                .height(view::Live::Is(Some(390.0)))
+                .shrink(view::Live::Is(0.0))
+                .clip()
+
+                let _ = lclip.box(fn(raw_img) {
+                  let _ = raw_img
+                  .width(view::Live::Is(Some(520.0)))
+                  .height(view::Live::Is(Some(390.0)))
+                  .shrink(view::Live::Is(0.0))
+                  .image_fades(view::Live::Is(false))
+                  .image(view::Live::By(fn() {
+                    let k = beauty_raw_key.get()
+                    if k == "" { None } else { Some((k, "", 880)) }
+                  }))
+                })
+              })
+
+              let _ = slot.box(fn(div) {
+                let _ = div
+                .width(view::Live::By(fn() { Some(if is_split() { 2.0 } else { 0.0 }) }))
+                .height(view::Live::Is(Some(390.0)))
+                .shrink(view::Live::Is(0.0))
+                .ground(view::Live::Is(0xF5FAFFFFL))
+              })
+
+              let _ = slot.box(fn(rclip) {
+                let _ = rclip
+                .width(view::Live::By(fn() {
+                  Some(if is_split() { 520.0 - left_px() - 2.0 } else { 520.0 })
+                }))
+                .height(view::Live::Is(Some(390.0)))
+                .shrink(view::Live::Is(0.0))
+                .clip()
+
+                let _ = rclip.box(fn(fx_img) {
+                  let _ = fx_img
+                  .width(view::Live::Is(Some(520.0)))
+                  .height(view::Live::Is(Some(390.0)))
+                  .shrink(view::Live::Is(0.0))
+                  .offset(view::Live::By(fn() {
+                    if is_split() { (-(left_px() + 2.0), 0.0) } else { (0.0, 0.0) }
+                  }))
+                  .image_fades(view::Live::Is(false))
+                  .image(view::Live::By(fn() {
+                    let _ = profiles_ver.get()
+                    let _ = selected_profile_id.get()
+                    let k = if beauty_hold_raw.get() || simple_beauty_level(selected_profile()) <= 0 {
+                      beauty_raw_key.get()
+                    } else {
+                      let fk = beauty_preview_key.get()
+                      if fk != "" { fk } else { beauty_raw_key.get() }
+                    }
+                    if k == "" { None } else { Some((k, "", 880)) }
+                  }))
+                })
+              })
             },
           )
           stage.show(
-            fn() { beauty_preview_key.get() == "" },
+            fn() { beauty_raw_key.get() == "" },
             fn(slot) {
               let _ = slot
               .fill()
@@ -3764,12 +3775,10 @@ fn build_v2_beauty_page(parent : view::View) -> Unit {
               match d.kind {
                 Down => {
                   beauty_hold_raw.set(true)
-                  refresh_beauty_preview()
                 }
                 Up | Off => {
                   if beauty_hold_raw.untracked() {
                     beauty_hold_raw.set(false)
-                    refresh_beauty_preview()
                   }
                 }
                 _ => ()

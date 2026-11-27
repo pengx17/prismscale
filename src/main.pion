@@ -158,28 +158,41 @@ fn refresh_preview_image() -> Unit {
   }
 }
 
+fn beauty_key_cached(key : String) -> Bool {
+  let xs = beauty_cached_keys.v
+  let mut i = 0
+  while i < xs.length() {
+    if xs[i] == key { return true }
+    i += 1
+  }
+  false
+}
+
+fn ensure_beauty_image(spec : String, key : String) -> Bool {
+  if beauty_key_cached(key) { return true }
+  let png = ps_engine_preview_png_bytes(spec, 0.0, 0.5)
+  if png.length() > 8 {
+    ui::add_image(key, png)
+    beauty_cached_keys.v.push(key)
+    return true
+  }
+  false
+}
+
 fn refresh_beauty_preview() -> Unit {
+  if ensure_beauty_image("beauty:off,0,0", "bp-raw") {
+    if beauty_raw_key.untracked() != "bp-raw" {
+      beauty_raw_key.set("bp-raw")
+    }
+  }
   let p = selected_profile()
   let lvl = simple_beauty_level(p)
-  let hold = beauty_hold_raw.untracked()
-  let mode = if hold || lvl <= 0 {
-    "off"
-  } else {
-    "lv\{lvl}"
-  }
-  let split_on = if hold || lvl <= 0 { 0 } else { 1 }
   let lm = if beauty_preview_show_lm.untracked() { 1 } else { 0 }
-  let split = beauty_preview_split.untracked()
-  let spec = "beauty:\{mode},\{lm},\{split_on}"
-  let png = ps_engine_preview_png_bytes(spec, 0.0, split)
-  if png.length() > 8 {
-    let old = beauty_preview_key.untracked()
-    beauty_preview_seq.v = beauty_preview_seq.v + 1
-    let next_key = "bp-\{beauty_preview_seq.v}"
-    ui::add_image(next_key, png)
-    beauty_preview_key.set(next_key)
-    if old != "" && old != next_key {
-      ui::forget_image(old)
+  let mode = if lvl <= 0 { "off" } else { "lv\{lvl}" }
+  let key = if lvl <= 0 && lm == 0 { "bp-raw" } else { "bp-\{mode}-\{lm}" }
+  if ensure_beauty_image("beauty:\{mode},\{lm},0", key) {
+    if beauty_preview_key.untracked() != key {
+      beauty_preview_key.set(key)
     }
   }
 }
@@ -703,6 +716,7 @@ pub fn main(_world : World) -> Int {
         let s1 = ps_snap_window_path(0, "\{snap_live_dir}/win-v2-beauty.png")
         ps_println("snap-live-2: beauty=\{s1}")
         set_simple_beauty_level(4)
+        beauty_preview_split.set(0.35)
         refresh_beauty_preview()
         app_dark.set(true)
         lg::set_dark(Some(true))
