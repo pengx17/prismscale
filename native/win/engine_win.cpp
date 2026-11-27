@@ -961,30 +961,113 @@ struct ArtCnnParams {
 struct ArtCnnPipeline {
   ComPtr<ID3D11ComputeShader> cs[7];
   ComPtr<ID3D11ComputeShader> cs_out;
+  ComPtr<ID3D11ComputeShader> cs_down;
   ComPtr<ID3D11Buffer> cb;
   ComPtr<ID3D11SamplerState> samp;
   uint32_t sw = 0, sh = 0;
-  ComPtr<ID3D11Texture2D> feat_skip, feat_a, feat_b, sub_tex;
-  ComPtr<ID3D11ShaderResourceView> skip_srv, a_srv, b_srv, sub_srv;
-  ComPtr<ID3D11UnorderedAccessView> skip_uav, a_uav, b_uav, sub_uav;
+  ComPtr<ID3D11Texture2D> down_tex, feat_skip, feat_a, feat_b, sub_tex;
+  ComPtr<ID3D11ShaderResourceView> down_srv, skip_srv, a_srv, b_srv, sub_srv;
+  ComPtr<ID3D11UnorderedAccessView> down_uav, skip_uav, a_uav, b_uav, sub_uav;
   bool ready = false;
+  double init_ms = 0.0;
 
-  bool init(ID3D11Device *dev) {
-    if (ready) return true;
-    std::string src = kHlslArtCnn_source();
-    const char *entries[7] = { "CSArt0", "CSArt1", "CSArt2", "CSArt3", "CSArt4", "CSArt5", "CSArt6" };
-    for (int i = 0; i < 7; i++) {
-      ComPtr<ID3DBlob> blob, err;
-      if (FAILED(D3DCompile(src.data(), src.size(), "artcnn_c4f16.hlsl", nullptr, nullptr, entries[i], "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &blob, &err))) {
-        return false;
+  static std::vector<std::vector<uint8_t>> &cached_blobs() {
+    static std::vector<std::vector<uint8_t>> blobs;
+    return blobs;
+  }
+
+  static std::mutex &cache_mutex() {
+    static std::mutex mu;
+    return mu;
+  }
+
+  static std::wstring cache_file_path() {
+    wchar_t base[MAX_PATH] = {};
+    DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", base, MAX_PATH);
+    if (n == 0 || n >= MAX_PATH) return L"";
+    std::wstring dir = std::wstring(base) + L"\\PrismScale";
+    CreateDirectoryW(dir.c_str(), nullptr);
+    return dir + L"\\artcnn_c4f16_v1.cso";
+  }
+
+  static bool load_disk_cache(std::vector<std::vector<uint8_t>> &out) {
+    std::wstring p = cache_file_path();
+    if (p.empty()) return false;
+    FILE *f = _wfopen(p.c_str(), L"rb");
+    if (!f) return false;
+    uint32_t magic = 0, count = 0;
+    bool ok = (fread(&magic, 4, 1, f) == 1 && magic == 0x31435241u && fread(&count, 4, 1, f) == 1 && count == 9u);
+    if (ok) {
+      out.resize(count);
+      for (uint32_t i = 0; i < count; i++) {
+        uint32_t sz = 0;
+        if (fread(&sz, 4, 1, f) != 1 || sz == 0 || sz > 8u * 1024u * 1024u) { ok = false; break; }
+        out[i].resize(sz);
+        if (fread(out[i].data(), 1, sz, f) != sz) { ok = false; break; }
       }
-      if (FAILED(dev->CreateComputeShader(blob->GetBufferPointer(), blob->GetBufferSize(), nullptr, &cs[i]))) return false;
     }
-    ComPtr<ID3DBlob> blob, err;
-    if (FAILED(D3DCompile(src.data(), src.size(), "artcnn_c4f16.hlsl", nullptr, nullptr, "CSArtOut", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &blob, &err))) {
-      return false;
+    fclose(f);
+    if (!ok) out.clear();
+    return ok;
+  }
+
+  static void save_disk_cache(const std::vector<std::vector<uint8_t>> &blobs) {
+    if (blobs.size() != 9u) return;
+    std::wstring p = cache_file_path();
+    if (p.empty()) return;
+    std::wstring tmp = p + L".tmp";
+    FILE *f = _wfopen(tmp.c_str(), L"wb");
+    if (!f) return;
+    uint32_t magic = 0x31435241u, count = 9u;
+    fwrite(&magic, 4, 1, f);
+    fwrite(&count, 4, 1, f);
+    for (uint32_t i = 0; i < count; i++) {
+      uint32_t sz = (uint32_t)blobs[i].size();
+      fwrite(&sz, 4, 1, f);
+      fwrite(blobs[i].data(), 1, sz, f);
     }
-    if (FAILED(dev->CreateComputeShader(blob->GetBufferPointer(), blob->GetBufferSize(), nullptr, &cs_out))) return false;
+    fclose(f);
+    MoveFileExW(tmp.c_str(), p.c_str(), MOVEFILE_REPLACE_EXISTING);
+  }
+
+  bool init(ID3D11Device *dev, std::atomic<bool> *keep_running = nullptr) {
+    if (ready) return true;
+    double t0 = ps_now_ms();
+    std::vector<std::vector<uint8_t>> blobs;
+    {
+      std::lock_guard<std::mutex> lk(cache_mutex());
+      if (cached_blobs().size() == 9u) {
+        blobs = cached_blobs();
+      } else if (load_disk_cache(blobs)) {
+        cached_blobs() = blobs;
+      }
+    }
+    if (blobs.size() != 9u) {
+      std::string src = kHlslArtCnn_source();
+      const char *entries[9] = { "CSArt0", "CSArt1", "CSArt2", "CSArt3", "CSArt4", "CSArt5", "CSArt6", "CSArtOut", "CSArtDown" };
+      blobs.resize(9u);
+      for (int i = 0; i < 9; i++) {
+        if (keep_running && !keep_running->load()) return false;
+        ComPtr<ID3DBlob> blob, err;
+        UINT flags = (i >= 7) ? D3DCOMPILE_OPTIMIZATION_LEVEL3 : D3DCOMPILE_OPTIMIZATION_LEVEL1;
+        if (FAILED(D3DCompile(src.data(), src.size(), "artcnn_c4f16.hlsl", nullptr, nullptr, entries[i], "cs_5_0", flags, 0, &blob, &err))) {
+          return false;
+        }
+        const uint8_t *bp = (const uint8_t *)blob->GetBufferPointer();
+        blobs[i].assign(bp, bp + blob->GetBufferSize());
+      }
+      std::lock_guard<std::mutex> lk(cache_mutex());
+      cached_blobs() = blobs;
+      save_disk_cache(blobs);
+    }
+
+    for (int i = 0; i < 7; i++) {
+      if (keep_running && !keep_running->load()) return false;
+      if (FAILED(dev->CreateComputeShader(blobs[i].data(), blobs[i].size(), nullptr, &cs[i]))) return false;
+    }
+    if (keep_running && !keep_running->load()) return false;
+    if (FAILED(dev->CreateComputeShader(blobs[7].data(), blobs[7].size(), nullptr, &cs_out))) return false;
+    if (FAILED(dev->CreateComputeShader(blobs[8].data(), blobs[8].size(), nullptr, &cs_down))) return false;
 
     D3D11_BUFFER_DESC bd = {};
     bd.ByteWidth = sizeof(ArtCnnParams);
@@ -997,6 +1080,7 @@ struct ArtCnnPipeline {
     sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
     sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
     if (FAILED(dev->CreateSamplerState(&sd, &samp))) return false;
+    init_ms = ps_now_ms() - t0;
     ready = true;
     return true;
   }
@@ -1004,6 +1088,11 @@ struct ArtCnnPipeline {
   bool ensure_src(ID3D11Device *dev, uint32_t nsw, uint32_t nsh) {
     if (sw == nsw && sh == nsh && feat_skip) return true;
     sw = nsw; sh = nsh;
+    down_tex.Reset(); down_srv.Reset(); down_uav.Reset();
+    feat_skip.Reset(); skip_srv.Reset(); skip_uav.Reset();
+    feat_a.Reset(); a_srv.Reset(); a_uav.Reset();
+    feat_b.Reset(); b_srv.Reset(); b_uav.Reset();
+    sub_tex.Reset(); sub_srv.Reset(); sub_uav.Reset();
     auto mk = [&](uint32_t tw, uint32_t th, ComPtr<ID3D11Texture2D> &t,
                   ComPtr<ID3D11ShaderResourceView> &s, ComPtr<ID3D11UnorderedAccessView> &u) -> bool {
       D3D11_TEXTURE2D_DESC td = {};
@@ -1016,6 +1105,7 @@ struct ArtCnnPipeline {
       if (FAILED(dev->CreateUnorderedAccessView(t.Get(), nullptr, &u))) return false;
       return true;
     };
+    if (!mk(sw, sh, down_tex, down_srv, down_uav)) return false;
     if (!mk(sw * 2, sh * 2, feat_skip, skip_srv, skip_uav)) return false;
     if (!mk(sw * 2, sh * 2, feat_a, a_srv, a_uav)) return false;
     if (!mk(sw * 2, sh * 2, feat_b, b_srv, b_uav)) return false;
@@ -1032,9 +1122,20 @@ struct ArtCnnPipeline {
 
   void dispatch(ID3D11Device *dev, ID3D11DeviceContext *ctx,
                 ID3D11ShaderResourceView *src_srv, ID3D11UnorderedAccessView *dst_uav,
-                uint32_t nsw, uint32_t nsh, uint32_t dw, uint32_t dh,
-                float sharpness, bool split_on, float split_pos, float hdr_scale) {
+                uint32_t raw_sw, uint32_t raw_sh, uint32_t dw, uint32_t dh,
+                float sharpness, bool split_on, float split_pos, float hdr_scale,
+                uint32_t max_in_w = 1920u, uint32_t max_in_h = 1080u) {
     if (!ready && !init(dev)) return;
+    uint32_t nsw = raw_sw, nsh = raw_sh;
+    bool need_down = false;
+    if (max_in_w > 0 && max_in_h > 0 && (nsw > max_in_w || nsh > max_in_h)) {
+      double sx = (double)max_in_w / (double)nsw;
+      double sy = (double)max_in_h / (double)nsh;
+      double sc = (sx < sy) ? sx : sy;
+      nsw = max(64u, ((uint32_t)(nsw * sc)) & ~1u);
+      nsh = max(64u, ((uint32_t)(nsh * sc)) & ~1u);
+      need_down = true;
+    }
     if (!ensure_src(dev, nsw, nsh)) return;
 
     D3D11_MAPPED_SUBRESOURCE m = {};
@@ -1045,6 +1146,16 @@ struct ArtCnnPipeline {
     }
     ctx->CSSetConstantBuffers(0, 1, cb.GetAddressOf());
     ctx->CSSetSamplers(0, 1, samp.GetAddressOf());
+
+    ID3D11ShaderResourceView *in_srv = src_srv;
+    if (need_down) {
+      ctx->CSSetShader(cs_down.Get(), nullptr, 0);
+      ctx->CSSetShaderResources(0, 1, &src_srv);
+      ctx->CSSetUnorderedAccessViews(0, 1, down_uav.GetAddressOf(), nullptr);
+      ctx->Dispatch((nsw + 15) / 16, (nsh + 15) / 16, 1);
+      unbind(ctx);
+      in_srv = down_srv.Get();
+    }
 
     UINT gx = (nsw + 7) / 8;
     UINT gy = (nsh + 7) / 8;
@@ -1058,7 +1169,7 @@ struct ArtCnnPipeline {
       unbind(ctx);
     };
 
-    run1(0, src_srv, nullptr, skip_uav.Get());
+    run1(0, in_srv, nullptr, skip_uav.Get());
     run1(1, skip_srv.Get(), nullptr, a_uav.Get());
     run1(2, a_srv.Get(), nullptr, b_uav.Get());
     run1(3, b_srv.Get(), nullptr, a_uav.Get());
@@ -1067,7 +1178,7 @@ struct ArtCnnPipeline {
     run1(6, a_srv.Get(), skip_srv.Get(), sub_uav.Get());
 
     ctx->CSSetShader(cs_out.Get(), nullptr, 0);
-    ID3D11ShaderResourceView *osrvs[2] = { src_srv, sub_srv.Get() };
+    ID3D11ShaderResourceView *osrvs[2] = { in_srv, sub_srv.Get() };
     ctx->CSSetShaderResources(0, 2, osrvs);
     ctx->CSSetUnorderedAccessViews(0, 1, &dst_uav, nullptr);
     ctx->Dispatch((dw + 15) / 16, (dh + 15) / 16, 1);
@@ -1164,7 +1275,7 @@ struct NvOfaD3D11Pipeline {
     return SUCCEEDED(dev->CreateSamplerState(&sd, &samp));
   }
 
-  bool init(ID3D11Device *dev, ID3D11DeviceContext *ctx, uint32_t w, uint32_t h, NV_OF_PERF_LEVEL perf_level) {
+  bool init(ID3D11Device *dev, ID3D11DeviceContext *ctx, uint32_t w, uint32_t h, NV_OF_PERF_LEVEL perf_level, bool prefer_grid4 = false) {
     if (ready && of_w == w && of_h == h) return true;
     shutdown();
     last_err.clear();
@@ -1198,15 +1309,21 @@ struct NvOfaD3D11Pipeline {
       return false;
     }
 
-    // Query supported output grid sizes (prefer 2x2 on Ada/Blackwell, else 4x4)
+    // Query supported output grid sizes (4x4 for high-FPS live 4K, 2x2 when max precision requested)
     grid_size = 4;
     uint32_t gcnt = 0;
     if (fn.nvOFGetCaps && fn.nvOFGetCaps(h_of, NV_OF_CAPS_SUPPORTED_OUTPUT_GRID_SIZES, nullptr, &gcnt) == NV_OF_SUCCESS && gcnt > 0) {
       std::vector<uint32_t> grids(gcnt, 0);
       if (fn.nvOFGetCaps(h_of, NV_OF_CAPS_SUPPORTED_OUTPUT_GRID_SIZES, grids.data(), &gcnt) == NV_OF_SUCCESS) {
+        bool has2 = false, has4 = false;
         for (uint32_t g : grids) {
-          if (g == NV_OF_OUTPUT_VECTOR_GRID_SIZE_2) { grid_size = 2; break; }
-          if (g == NV_OF_OUTPUT_VECTOR_GRID_SIZE_4) { grid_size = 4; }
+          if (g == NV_OF_OUTPUT_VECTOR_GRID_SIZE_2) has2 = true;
+          if (g == NV_OF_OUTPUT_VECTOR_GRID_SIZE_4) has4 = true;
+        }
+        if (prefer_grid4) {
+          grid_size = has4 ? 4 : (has2 ? 2 : 4);
+        } else {
+          grid_size = has2 ? 2 : (has4 ? 4 : 4);
         }
       }
     }
@@ -1784,42 +1901,130 @@ struct FlowGpuPipeline {
   ComPtr<ID3D11SamplerState> samp;
 
   uint32_t w = 0, h = 0;
+  bool pyr_allocated = false;
   uint32_t lw[4] = {}, lh[4] = {};
   ComPtr<ID3D11Texture2D> pyr0[4], pyr1[4], flow[4], flow_filt, aux_mask, synth_tex, vis_tex, stage_rgba;
   ComPtr<ID3D11ShaderResourceView> pyr0_srv[4], pyr1_srv[4], flow_srv[4], flow_filt_srv, aux_srv, synth_srv;
   ComPtr<ID3D11UnorderedAccessView> pyr0_uav[4], pyr1_uav[4], flow_uav[4], flow_filt_uav, aux_uav, synth_uav, vis_uav;
 
-  bool init_shaders(ID3D11Device *dev) {
-    auto compile = [&](const char *entry, ComPtr<ID3D11ComputeShader> &out_cs) -> bool {
-      ComPtr<ID3DBlob> blob, err;
-      if (FAILED(D3DCompile(kHlslFlowSource, strlen(kHlslFlowSource), "prismflow.hlsl", nullptr, nullptr, entry, "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &blob, &err))) {
-        return false;
-      }
-      return SUCCEEDED(dev->CreateComputeShader(blob->GetBufferPointer(), blob->GetBufferSize(), nullptr, &out_cs));
-    };
-    if (!compile("CSLumaGrad", cs_luma)) return false;
-    if (!compile("CSDown2", cs_down)) return false;
-    if (!compile("CSFlowCoarse", cs_coarse)) return false;
-    if (!compile("CSFlowRefine", cs_refine)) return false;
-    if (!compile("CSFlowFilterHud", cs_filter)) return false;
-    if (!compile("CSSynthesize", cs_synth)) return false;
-    if (!compile("CSVisualize", cs_vis)) return false;
-
-    D3D11_BUFFER_DESC bd = {};
-    bd.ByteWidth = sizeof(FlowConstants);
-    bd.Usage = D3D11_USAGE_DYNAMIC;
-    bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
-    bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-    if (FAILED(dev->CreateBuffer(&bd, nullptr, &cb))) return false;
-
-    D3D11_SAMPLER_DESC sd = {};
-    sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
-    sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
-    return SUCCEEDED(dev->CreateSamplerState(&sd, &samp));
+  static std::vector<std::vector<uint8_t>> &cached_blobs() {
+    static std::vector<std::vector<uint8_t>> blobs;
+    return blobs;
   }
 
-  bool ensure_size(ID3D11Device *dev, uint32_t nw, uint32_t nh, DXGI_FORMAT synth_fmt = DXGI_FORMAT_R8G8B8A8_UNORM) {
-    if (w == nw && h == nh && synth_tex) return true;
+  static std::mutex &cache_mutex() {
+    static std::mutex mu;
+    return mu;
+  }
+
+  static std::wstring cache_file_path() {
+    wchar_t base[MAX_PATH] = {};
+    DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", base, MAX_PATH);
+    if (n == 0 || n >= MAX_PATH) return L"";
+    std::wstring dir = std::wstring(base) + L"\\PrismScale";
+    CreateDirectoryW(dir.c_str(), nullptr);
+    return dir + L"\\prismflow_v1.cso";
+  }
+
+  static bool load_disk_cache(std::vector<std::vector<uint8_t>> &out) {
+    std::wstring p = cache_file_path();
+    if (p.empty()) return false;
+    FILE *f = _wfopen(p.c_str(), L"rb");
+    if (!f) return false;
+    uint32_t magic = 0, count = 0;
+    bool ok = (fread(&magic, 4, 1, f) == 1 && magic == 0x31465350u && fread(&count, 4, 1, f) == 1 && count == 7u);
+    if (ok) {
+      out.resize(count);
+      for (uint32_t i = 0; i < count; i++) {
+        uint32_t sz = 0;
+        if (fread(&sz, 4, 1, f) != 1 || sz == 0 || sz > 8u * 1024u * 1024u) { ok = false; break; }
+        out[i].resize(sz);
+        if (fread(out[i].data(), 1, sz, f) != sz) { ok = false; break; }
+      }
+    }
+    fclose(f);
+    if (!ok) out.clear();
+    return ok;
+  }
+
+  static void save_disk_cache(const std::vector<std::vector<uint8_t>> &blobs) {
+    if (blobs.size() != 7u) return;
+    std::wstring p = cache_file_path();
+    if (p.empty()) return;
+    std::wstring tmp = p + L".tmp";
+    FILE *f = _wfopen(tmp.c_str(), L"wb");
+    if (!f) return;
+    uint32_t magic = 0x31465350u, count = 7u;
+    fwrite(&magic, 4, 1, f);
+    fwrite(&count, 4, 1, f);
+    for (uint32_t i = 0; i < count; i++) {
+      uint32_t sz = (uint32_t)blobs[i].size();
+      fwrite(&sz, 4, 1, f);
+      fwrite(blobs[i].data(), 1, sz, f);
+    }
+    fclose(f);
+    MoveFileExW(tmp.c_str(), p.c_str(), MOVEFILE_REPLACE_EXISTING);
+  }
+
+  bool init_shaders(ID3D11Device *dev, std::atomic<bool> *keep_running = nullptr, bool only_filter_synth = false) {
+    if (only_filter_synth && cs_filter && cs_synth && cb && samp) return true;
+    if (!only_filter_synth && cs_luma && cs_down && cs_coarse && cs_refine && cs_filter && cs_synth && cs_vis && cb && samp) return true;
+    std::vector<std::vector<uint8_t>> blobs;
+    {
+      std::lock_guard<std::mutex> lk(cache_mutex());
+      if (cached_blobs().size() == 7u) {
+        blobs = cached_blobs();
+      } else if (load_disk_cache(blobs)) {
+        cached_blobs() = blobs;
+      }
+    }
+    if (blobs.size() != 7u) {
+      const char *entries[7] = { "CSLumaGrad", "CSDown2", "CSFlowCoarse", "CSFlowRefine", "CSFlowFilterHud", "CSSynthesize", "CSVisualize" };
+      blobs.resize(7u);
+      size_t src_len = strlen(kHlslFlowSource);
+      for (int i = 0; i < 7; i++) {
+        if (keep_running && !keep_running->load()) return false;
+        ComPtr<ID3DBlob> blob, err;
+        UINT flags = (i >= 2 && i <= 4) ? D3DCOMPILE_OPTIMIZATION_LEVEL1 : D3DCOMPILE_OPTIMIZATION_LEVEL3;
+        if (FAILED(D3DCompile(kHlslFlowSource, src_len, "prismflow.hlsl", nullptr, nullptr, entries[i], "cs_5_0", flags, 0, &blob, &err))) {
+          return false;
+        }
+        const uint8_t *bp = (const uint8_t *)blob->GetBufferPointer();
+        blobs[i].assign(bp, bp + blob->GetBufferSize());
+      }
+      std::lock_guard<std::mutex> lk(cache_mutex());
+      cached_blobs() = blobs;
+      save_disk_cache(blobs);
+    }
+
+    ComPtr<ID3D11ComputeShader> *outs[7] = { &cs_luma, &cs_down, &cs_coarse, &cs_refine, &cs_filter, &cs_synth, &cs_vis };
+    for (int i = 0; i < 7; i++) {
+      if (only_filter_synth && i != 4 && i != 5) continue;
+      if (*outs[i]) continue;
+      if (keep_running && !keep_running->load()) return false;
+      if (FAILED(dev->CreateComputeShader(blobs[i].data(), blobs[i].size(), nullptr, &(*outs[i])))) return false;
+    }
+
+    if (!cb) {
+      D3D11_BUFFER_DESC bd = {};
+      bd.ByteWidth = sizeof(FlowConstants);
+      bd.Usage = D3D11_USAGE_DYNAMIC;
+      bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+      bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+      if (FAILED(dev->CreateBuffer(&bd, nullptr, &cb))) return false;
+    }
+
+    if (!samp) {
+      D3D11_SAMPLER_DESC sd = {};
+      sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+      sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+      if (FAILED(dev->CreateSamplerState(&sd, &samp))) return false;
+    }
+    return true;
+  }
+
+  bool ensure_size(ID3D11Device *dev, uint32_t nw, uint32_t nh, DXGI_FORMAT synth_fmt = DXGI_FORMAT_R8G8B8A8_UNORM, bool for_live = false, bool alloc_pyr = true) {
+    if (w == nw && h == nh && synth_tex && (!alloc_pyr || pyr_allocated)) return true;
     w = nw; h = nh;
     auto mk_rw = [&](uint32_t tw, uint32_t th, DXGI_FORMAT fmt, ComPtr<ID3D11Texture2D> &tex,
                      ComPtr<ID3D11ShaderResourceView> *srv, ComPtr<ID3D11UnorderedAccessView> *uav) -> bool {
@@ -1837,20 +2042,32 @@ struct FlowGpuPipeline {
       lh[i] = (i == 0) ? h : (lh[i - 1] + 1) / 2;
       if (lw[i] < 16) lw[i] = 16;
       if (lh[i] < 16) lh[i] = 16;
-      if (!mk_rw(lw[i], lh[i], DXGI_FORMAT_R16G16B16A16_FLOAT, pyr0[i], &pyr0_srv[i], &pyr0_uav[i])) return false;
-      if (!mk_rw(lw[i], lh[i], DXGI_FORMAT_R16G16B16A16_FLOAT, pyr1[i], &pyr1_srv[i], &pyr1_uav[i])) return false;
-      if (!mk_rw(lw[i], lh[i], DXGI_FORMAT_R16G16B16A16_FLOAT, flow[i], &flow_srv[i], &flow_uav[i])) return false;
     }
-    if (!mk_rw(w, h, DXGI_FORMAT_R16G16B16A16_FLOAT, flow_filt, &flow_filt_srv, &flow_filt_uav)) return false;
-    if (!mk_rw(w, h, DXGI_FORMAT_R16G16B16A16_FLOAT, aux_mask, &aux_srv, &aux_uav)) return false;
-    if (!mk_rw(w, h, synth_fmt, synth_tex, &synth_srv, &synth_uav)) return false;
-    if (!mk_rw(w, h, DXGI_FORMAT_R8G8B8A8_UNORM, vis_tex, nullptr, &vis_uav)) return false;
-
-    D3D11_TEXTURE2D_DESC stg = {};
-    stg.Width = w; stg.Height = h; stg.MipLevels = 1; stg.ArraySize = 1;
-    stg.Format = DXGI_FORMAT_R8G8B8A8_UNORM; stg.SampleDesc.Count = 1;
-    stg.Usage = D3D11_USAGE_STAGING; stg.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-    return SUCCEEDED(dev->CreateTexture2D(&stg, nullptr, &stage_rgba));
+    if (!flow[0]) {
+      if (!mk_rw(lw[0], lh[0], DXGI_FORMAT_R16G16B16A16_FLOAT, flow[0], &flow_srv[0], &flow_uav[0])) return false;
+    }
+    if (alloc_pyr && !pyr_allocated) {
+      for (int i = 0; i < 4; i++) {
+        if (!mk_rw(lw[i], lh[i], DXGI_FORMAT_R16G16B16A16_FLOAT, pyr0[i], &pyr0_srv[i], &pyr0_uav[i])) return false;
+        if (!mk_rw(lw[i], lh[i], DXGI_FORMAT_R16G16B16A16_FLOAT, pyr1[i], &pyr1_srv[i], &pyr1_uav[i])) return false;
+        if (i > 0 && !mk_rw(lw[i], lh[i], DXGI_FORMAT_R16G16B16A16_FLOAT, flow[i], &flow_srv[i], &flow_uav[i])) return false;
+      }
+      pyr_allocated = true;
+    }
+    if (!flow_filt && !mk_rw(w, h, DXGI_FORMAT_R16G16B16A16_FLOAT, flow_filt, &flow_filt_srv, &flow_filt_uav)) return false;
+    if (!aux_mask && !mk_rw(w, h, DXGI_FORMAT_R16G16B16A16_FLOAT, aux_mask, &aux_srv, &aux_uav)) return false;
+    if (!synth_tex && !mk_rw(w, h, synth_fmt, synth_tex, &synth_srv, &synth_uav)) return false;
+    if (!for_live) {
+      if (!vis_tex && !mk_rw(w, h, DXGI_FORMAT_R8G8B8A8_UNORM, vis_tex, nullptr, &vis_uav)) return false;
+      if (!stage_rgba) {
+        D3D11_TEXTURE2D_DESC stg = {};
+        stg.Width = w; stg.Height = h; stg.MipLevels = 1; stg.ArraySize = 1;
+        stg.Format = DXGI_FORMAT_R8G8B8A8_UNORM; stg.SampleDesc.Count = 1;
+        stg.Usage = D3D11_USAGE_STAGING; stg.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        if (FAILED(dev->CreateTexture2D(&stg, nullptr, &stage_rgba))) return false;
+      }
+    }
+    return true;
   }
 
   void set_cb(ID3D11DeviceContext *ctx, uint32_t cw, uint32_t ch, uint32_t pw, uint32_t ph,
@@ -2357,7 +2574,7 @@ static bool dispatch_and_readback(
 }
 
 static void qpc_pace_until(double target_ms) {
-  while (true) {
+  while (g_engine.running.load()) {
     double rem = target_ms - ps_now_ms();
     if (rem <= 0.0) break;
     if (rem > 2.0) Sleep(1);
@@ -2476,19 +2693,20 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
 
   ArtCnnPipeline artcnn_pipe;
   for (const auto &st : cfg.stages) {
+    if (!g_engine.running.load()) { ps_tell_json("{\"do\":\"engine_stopped\"}"); return; }
     if (st.kind == "custom") {
       double cms = 0.0; std::string cerr;
       compile_custom_shader_d3d11(dev.Get(), st.custom_path, cs_custom, cms, cerr);
     } else if (st.kind == "artcnn") {
-      artcnn_pipe.init(dev.Get());
+      artcnn_pipe.init(dev.Get(), &g_engine.running);
     }
   }
+  if (!g_engine.running.load()) { ps_tell_json("{\"do\":\"engine_stopped\"}"); return; }
 
   FlowGpuPipeline flow_pipe;
   NvOfaD3D11Pipeline nvofa_pipe;
   bool fg_enabled = (cfg.fg_engine != "off");
   bool use_nvofa = false;
-  if (fg_enabled) fg_enabled = flow_pipe.init_shaders(dev.Get());
 
   MONITORINFO mi = { sizeof(mi) };
   GetMonitorInfoW(mon, &mi);
@@ -2504,12 +2722,13 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
   RegisterClassW(&wc);
 
   HWND ov = CreateWindowExW(
-    WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE,
+    WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE,
     wc.lpszClassName, L"PrismScale Overlay", WS_POPUP,
     mi.rcMonitor.left, mi.rcMonitor.top, (int)dst_w, (int)dst_h,
     nullptr, nullptr, wc.hInstance, nullptr
   );
   if (ov) {
+    SetLayeredWindowAttributes(ov, 0, 255, LWA_ALPHA);
     SetWindowDisplayAffinity(ov, WDA_EXCLUDEFROMCAPTURE);
     const char *cloak_env = getenv("PRISMSCALE_TEST_CLOAKED");
     if (cloak_env && cloak_env[0] && cloak_env[0] != '0') {
@@ -2562,7 +2781,8 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
     }
     if (!tear_enabled) allow_tearing = FALSE;
     if (sc_ok && SUCCEEDED(sc1.As(&sc2))) {
-      sc2->SetMaximumFrameLatency((UINT)max(1, min(3, cfg.max_latency)));
+      UINT max_lat = fg_enabled ? 3u : (UINT)max(1, min(3, cfg.max_latency));
+      sc2->SetMaximumFrameLatency(max_lat);
       wait_obj = sc2->GetFrameLatencyWaitableObject();
     }
   }
@@ -2588,16 +2808,24 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
   if (fg_enabled) {
     mk_rw_tex(dst_w, dst_h, work_fmt, prev_tex, prev_srv, prev_uav);
     mk_rw_tex(dst_w, dst_h, work_fmt, curr_tex, curr_srv, curr_uav);
-    flow_pipe.ensure_size(dev.Get(), dst_w, dst_h, work_fmt);
     if (cfg.fg_engine == "auto_of" || cfg.fg_engine == "nofa") {
       int fscale = max(35, min(100, cfg.fg_flow_scale));
       uint32_t ofw = min(dst_w, max(640u, (dst_w * (uint32_t)fscale) / 100u));
       uint32_t ofh = min(dst_h, max(360u, (dst_h * (uint32_t)fscale) / 100u));
-      if (ofw > 1920u) { ofh = (uint32_t)((uint64_t)ofh * 1920u / ofw); ofw = 1920u; }
-      NV_OF_PERF_LEVEL pl = (cfg.fg_quality == "quality") ? NV_OF_PERF_LEVEL_SLOW
-                          : ((cfg.fg_quality == "performance") ? NV_OF_PERF_LEVEL_FAST : NV_OF_PERF_LEVEL_MEDIUM);
-      use_nvofa = nvofa_pipe.init(dev.Get(), ctx.Get(), ofw, ofh, pl);
+      uint32_t max_ofw = (cfg.fg_quality == "quality") ? 1600u : 1280u;
+      if (ofw > max_ofw) { ofh = (uint32_t)((uint64_t)ofh * max_ofw / ofw); ofw = max_ofw; }
+      NV_OF_PERF_LEVEL pl = (cfg.fg_quality == "quality") ? NV_OF_PERF_LEVEL_MEDIUM : NV_OF_PERF_LEVEL_FAST;
+      use_nvofa = nvofa_pipe.init(dev.Get(), ctx.Get(), ofw, ofh, pl, true);
     }
+    fg_enabled = flow_pipe.init_shaders(dev.Get(), &g_engine.running, use_nvofa);
+    if (fg_enabled) flow_pipe.ensure_size(dev.Get(), dst_w, dst_h, work_fmt, true, !use_nvofa);
+  }
+  if (!g_engine.running.load()) {
+    if (wait_obj) CloseHandle(wait_obj);
+    sc3.Reset(); sc2.Reset(); sc1.Reset();
+    if (ov) DestroyWindow(ov);
+    ps_tell_json("{\"do\":\"engine_stopped\"}");
+    return;
   }
 
   WgcCaptureSession wgc;
@@ -2625,8 +2853,27 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
   ComPtr<ID3D11ShaderResourceView> gdi_srv;
   uint32_t cur_sw = 0, cur_sh = 0;
 
+  bool hk_esc_armed = false;
+  double loop_start_ms = last_report;
+  auto check_emergency_stop = [&]() -> bool {
+    bool ctrl = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+    bool alt = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
+    bool esc = (GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0;
+    bool skey = (GetAsyncKeyState('S') & 0x8000) != 0;
+    if (ctrl && alt && esc) return true;
+    if (ps_now_ms() - loop_start_ms > 450.0) {
+      if (!(ctrl && alt && skey)) hk_esc_armed = true;
+      else if (hk_esc_armed) return true;
+    }
+    return false;
+  };
+
   while (g_engine.running.load() && (monitor_mode || IsWindow(target))) {
     pump_thread_messages();
+    if (check_emergency_stop()) {
+      g_engine.running = false;
+      break;
+    }
     if (!monitor_mode && IsIconic(target)) {
       Sleep(16);
       continue;
@@ -2716,10 +2963,13 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
       if (st.kind == "artcnn" && artcnn_pipe.ready) {
         bool is_last = (si + 1 == cfg.stages.size());
         float hscale = use_hdr ? max(2.0f, (float)(sdr_white_nits / 80.0) * 1.5f) : 1.0f;
+        uint32_t cap_w = fg_enabled ? 1280u : 1920u;
+        uint32_t cap_h = fg_enabled ? 720u : 1080u;
         artcnn_pipe.dispatch(
           dev.Get(), ctx.Get(), cur_in, out_u,
           cur_in_w, cur_in_h, dst_w, dst_h, st.param_a,
-          is_last && g_engine.split_on.load(), g_engine.split_pos.load(), hscale
+          is_last && g_engine.split_on.load(), g_engine.split_pos.load(), hscale,
+          cap_w, cap_h
         );
       } else if (st.kind == "custom" && cs_custom) {
         D3D11_MAPPED_SUBRESOURCE cm = {};
@@ -2798,8 +3048,16 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
         }
         UINT sync_i = (cfg.sync_mode == "vsync") ? 1u : (cfg.sync_mode == "half" ? 2u : 0u);
         UINT pflags = (sync_i == 0 && cfg.vrr_support && allow_tearing) ? DXGI_PRESENT_ALLOW_TEARING : 0u;
-        sc1->Present(sync_i, pflags);
-        out_frames++;
+        HRESULT phr = sc1->Present(sync_i, pflags);
+        if (FAILED(phr) && pflags != 0) {
+          allow_tearing = FALSE;
+          phr = sc1->Present(sync_i, 0u);
+        }
+        if (phr == DXGI_ERROR_DEVICE_REMOVED || phr == DXGI_ERROR_DEVICE_RESET) {
+          g_engine.running = false;
+        } else if (SUCCEEDED(phr)) {
+          out_frames++;
+        }
       }
     };
 
@@ -2812,7 +3070,10 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
           flow_ready = nvofa_pipe.execute_into_flow0(ctx.Get(), prev_srv.Get(), curr_srv.Get(), flow_pipe.flow_uav[0].Get(), dst_w, dst_h, use_hdr, false);
         }
         if (!flow_ready) {
-          flow_pipe.run_compute_flow_only(ctx.Get(), prev_srv.Get(), curr_srv.Get(), cfg.fg_hud_protect);
+          if (flow_pipe.init_shaders(dev.Get(), &g_engine.running, false)) {
+            flow_pipe.ensure_size(dev.Get(), dst_w, dst_h, work_fmt, true, true);
+            flow_pipe.run_compute_flow_only(ctx.Get(), prev_srv.Get(), curr_srv.Get(), cfg.fg_hud_protect);
+          }
         } else {
           flow_pipe.run_filter_and_synth(ctx.Get(), prev_srv.Get(), curr_srv.Get(), 0.5f, cfg.fg_hud_protect, flow_pipe.synth_uav.Get(), true);
         }
@@ -2825,13 +3086,14 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
           }
           int emitted = 0;
           bool filtered = flow_ready;
-          while (emitted < 4 && afg_next_present < now_cap + span - target_dt * 0.25) {
+          while (g_engine.running.load() && emitted < 4 && afg_next_present < now_cap + span - target_dt * 0.25) {
             float ph = (float)max(0.06, min(0.94, (afg_next_present - now_cap) / span));
             if (!(flow_ready && emitted == 0 && fabsf(ph - 0.5f) < 0.02f)) {
               flow_pipe.run_filter_and_synth(ctx.Get(), prev_srv.Get(), curr_srv.Get(), ph, cfg.fg_hud_protect, flow_pipe.synth_uav.Get(), !filtered);
               filtered = true;
             }
             qpc_pace_until(afg_next_present);
+            if (!g_engine.running.load()) break;
             present_srv_to_swapchain(flow_pipe.synth_srv.Get());
             afg_next_present += target_dt;
             emitted++;
@@ -2839,18 +3101,19 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
         } else {
           int mult = max(2, min(4, cfg.fg_multiplier));
           double pace_step = ema_cap_dt / (double)mult;
-          for (int k = 1; k < mult; k++) {
+          for (int k = 1; k < mult && g_engine.running.load(); k++) {
             float ph = (float)k / (float)mult;
             if (!(flow_ready && mult == 2 && k == 1)) {
               flow_pipe.run_filter_and_synth(ctx.Get(), prev_srv.Get(), curr_srv.Get(), ph, cfg.fg_hud_protect, flow_pipe.synth_uav.Get(), false);
             }
             qpc_pace_until(now_cap + pace_step * (double)k);
+            if (!g_engine.running.load()) break;
             present_srv_to_swapchain(flow_pipe.synth_srv.Get());
           }
         }
         t_flow = ps_now_ms() - tf0;
       }
-      present_srv_to_swapchain(curr_srv.Get());
+      if (g_engine.running.load()) present_srv_to_swapchain(curr_srv.Get());
       ctx->CopyResource(prev_tex.Get(), curr_tex.Get());
       has_prev = true;
     } else {
@@ -2952,6 +3215,24 @@ extern "C" moonbit_bytes_t ps_engine_compile_custom_shader(moonbit_bytes_t path_
   std::string gname;
   if (!create_d3d11_compute(dev, ctx, cs, cs_hdr, cb, cb_c, cb_h, samp, gname)) {
     return make_mb_bytes("{\"ok\":false,\"error\":\"D3D11 init failed\"}", 38);
+  }
+  if (inp == "__warm_cache__") {
+    double t0 = ps_now_ms();
+    ArtCnnPipeline ac;
+    bool ac_ok = ac.init(dev.Get());
+    double t1 = ps_now_ms();
+    FlowGpuPipeline fp_fast;
+    bool fp_fast_ok = fp_fast.init_shaders(dev.Get(), nullptr, true);
+    double t2 = ps_now_ms();
+    FlowGpuPipeline fp;
+    bool fp_ok = fp.init_shaders(dev.Get(), nullptr, false);
+    double t3 = ps_now_ms();
+    ComPtr<IDXGIDevice3> dxgi3;
+    if (SUCCEEDED(dev.As(&dxgi3))) dxgi3->Trim();
+    char buf[512];
+    snprintf(buf, sizeof buf, "{\"ok\":%s,\"entry\":\"warm_cache\",\"artcnn_ms\":%.1f,\"flow_nvofa_ms\":%.1f,\"flow_full_ms\":%.1f,\"compile_ms\":%.1f,\"gpu\":\"%s\"}",
+             (ac_ok && fp_fast_ok && fp_ok) ? "true" : "false", t1 - t0, t2 - t1, t3 - t2, t3 - t0, json_escape(gname).c_str());
+    return make_mb_bytes(buf, strlen(buf));
   }
   double ms = 0.0;
   std::string err;

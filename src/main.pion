@@ -550,6 +550,14 @@ pub fn main(_world : World) -> Int {
     } else {
       0L
     }
+    if args.length() > 2 {
+      let pid = args[2]
+      if pid == "persisted" {
+        load_persisted_profiles()
+      } else {
+        selected_profile_id.set(pid)
+      }
+    }
     let cfg = profile_to_json(selected_profile())
     let started = ps_engine_start_profile(target, cfg)
     if !started {
@@ -651,5 +659,6 @@ pub fn main(_world : World) -> Int {
   })
 
   ui::run("PrismScale", build_main_window, theme=fn() { lg::ui_theme() })
+  ps_engine_stop()
   0
 }

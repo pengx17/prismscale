@@ -1320,6 +1320,13 @@ float art_sample_d2s_luma(float2 uv) {
 }
 
 [numthreads(16, 16, 1)]
+void CSArtDown(uint3 id : SV_DispatchThreadID) {
+  if (id.x >= src_w || id.y >= src_h) return;
+  float2 uv = (float2(id.xy) + 0.5) / float2(src_w, src_h);
+  outTex[id.xy] = texA.SampleLevel(linSamp, uv, 0);
+}
+
+[numthreads(16, 16, 1)]
 void CSArtOut(uint3 id : SV_DispatchThreadID) {
   if (id.x >= dst_w || id.y >= dst_h) return;
   float2 uv = (float2(id.xy) + 0.5) / float2(dst_w, dst_h);
