@@ -1350,14 +1350,30 @@ void CSArtOut(uint3 id : SV_DispatchThreadID) {
     }
   }
   float3 bc = art_bicubic(uv);
-  float y_nn = art_sample_d2s_luma(uv);
-  float y_bc = art_luma(bc);
-  float blend = clamp(sharpness, 0.0, 1.5);
+  float2 step2 = 0.5 / float2(src_w, src_h);
+  float yc = art_sample_d2s_luma(uv);
+  float yn = art_sample_d2s_luma(saturate(uv + float2(0.0, -step2.y)));
+  float ys = art_sample_d2s_luma(saturate(uv + float2(0.0,  step2.y)));
+  float ye = art_sample_d2s_luma(saturate(uv + float2( step2.x, 0.0)));
+  float yw = art_sample_d2s_luma(saturate(uv + float2(-step2.x, 0.0)));
+  float y_min = min(yc, min(min(yn, ys), min(ye, yw)));
+  float y_max = max(yc, max(max(yn, ys), max(ye, yw)));
+  float sh = saturate(sharpness);
+  float amp = sqrt(saturate(min(y_min, 1.0 - y_max) / max(y_max, 1e-4)));
+  float w_rcas = amp * (-lerp(0.06, 0.235, sh));
+  float y_rcas = clamp((yc + (yn + ys + ye + yw) * w_rcas) / (1.0 + 4.0 * w_rcas), y_min, y_max);
+  float y_avg = 0.25 * (yn + ys + ye + yw);
+  float y_nn = clamp(y_rcas + (y_rcas - y_avg) * (0.42 * sh), max(0.0, y_min - 0.04 * sh), min(1.0, y_max + 0.04 * sh));
+  float blend = clamp(sharpness * 1.15, 0.0, 1.0);
   float3 col;
   if (hdr_scale > 1.01) {
-    float y_lin = pow(max(y_nn, 0.0), 2.2) * hdr_scale;
-    col = max(bc + (y_lin - y_bc) * blend, 0.0);
+    float3 hi = max(bc - hdr_scale, 0.0);
+    float3 bc_s = pow(max(min(bc, hdr_scale) / hdr_scale, 0.0), 1.0 / 2.2);
+    float y_bc = art_luma(bc_s);
+    float3 col_s = saturate(bc_s + (y_nn - y_bc) * blend);
+    col = pow(col_s, 2.2) * hdr_scale + hi;
   } else {
+    float y_bc = art_luma(bc);
     col = saturate(bc + (y_nn - y_bc) * blend);
   }
   outTex[id.xy] = float4(col, 1.0);

@@ -8,6 +8,7 @@
 #include <wincodec.h>
 #include <roapi.h>
 #include <wrl.h>
+#include <wrl/event.h>
 #include <wrl/wrappers/corewrappers.h>
 #include <windows.foundation.h>
 #include <windows.graphics.capture.h>
@@ -48,6 +49,10 @@ struct ScaleConstants {
   float split_pos;
   uint32_t split_on;
   uint32_t algo_mode;
+  float hdr_scale;
+  uint32_t pad0;
+  uint32_t pad1;
+  uint32_t pad2;
 };
 
 struct CustomConstants {
@@ -122,9 +127,23 @@ cbuffer Params : register(b0) {
   float split_pos;
   uint split_on;
   uint algo_mode;
+  float hdr_scale;
+  uint pad0;
+  uint pad1;
+  uint pad2;
 };
 
 float luma(float3 c) { return dot(c, float3(0.299, 0.587, 0.114)); }
+
+float3 to_perc(float3 c) {
+  if (hdr_scale <= 1.01) return saturate(c);
+  return pow(saturate(max(c, 0.0) / hdr_scale), 1.0 / 2.2);
+}
+
+float3 from_perc(float3 s, float3 orig) {
+  if (hdr_scale <= 1.01) return saturate(s);
+  return pow(saturate(s), 2.2) * hdr_scale + max(orig - hdr_scale, 0.0);
+}
 
 float3 fetch_src(int2 p) {
   p = clamp(p, int2(0, 0), int2((int)src_w - 1, (int)src_h - 1));
@@ -184,14 +203,18 @@ float3 sample_bicubic(float2 uv) {
 }
 
 float3 apply_cas_neighborhood(float3 center, float3 n, float3 s, float3 e, float3 w, float amount) {
-  float3 mn = min(center, min(min(n, s), min(e, w)));
-  float3 mx = max(center, max(max(n, s), max(e, w)));
-  float3 peak_hi = max(mx, 1.0);
-  float3 amp = saturate(min(mn, peak_hi - mx) / max(mx, 1e-4));
-  amp = sqrt(amp);
-  float peak = -lerp(0.125, 0.2, saturate(amount));
+  float3 cp = to_perc(center);
+  float3 np = to_perc(n), sp = to_perc(s), ep = to_perc(e), wp = to_perc(w);
+  float3 mn = min(cp, min(min(np, sp), min(ep, wp)));
+  float3 mx = max(cp, max(max(np, sp), max(ep, wp)));
+  float3 amp = sqrt(saturate(min(mn, 1.0 - mx) / max(mx, 1e-4)));
+  float sh = saturate(amount);
+  float peak = -lerp(0.10, 0.24, sh);
   float3 weight = amp * peak;
-  return clamp((center + (n + s + e + w) * weight) / (1.0 + 4.0 * weight), mn, mx);
+  float3 rcas = clamp((cp + (np + sp + ep + wp) * weight) / (1.0 + 4.0 * weight), mn, mx);
+  float3 avg = 0.25 * (np + sp + ep + wp);
+  float3 out_p = clamp(rcas + (rcas - avg) * (0.34 * sh), max(0.0, mn - 0.035 * sh), min(1.0, mx + 0.035 * sh));
+  return from_perc(out_p, center);
 }
 
 float3 sample_fsr1(float2 uv) {
@@ -257,18 +280,25 @@ float3 sample_nis(float2 uv) {
   float3 nw = srcTex.SampleLevel(linSamp, uv + float2(-texel.x, -texel.y), 0).rgb;
   float3 se = srcTex.SampleLevel(linSamp, uv + float2( texel.x,  texel.y), 0).rgb;
 
-  float edge_h = abs(luma(e) - luma(w));
-  float edge_v = abs(luma(n) - luma(s));
-  float edge_d1 = abs(luma(ne) - luma(sw));
-  float edge_d2 = abs(luma(nw) - luma(se));
+  float3 bp = to_perc(base);
+  float3 np = to_perc(n), sp = to_perc(s), ep = to_perc(e), wp = to_perc(w);
+  float3 nep = to_perc(ne), swp = to_perc(sw), nwp = to_perc(nw), sep = to_perc(se);
+  float edge_h = abs(luma(ep) - luma(wp));
+  float edge_v = abs(luma(np) - luma(sp));
+  float edge_d1 = abs(luma(nep) - luma(swp));
+  float edge_d2 = abs(luma(nwp) - luma(sep));
 
-  float3 dir_blur = (edge_h < edge_v) ? (e + w) * 0.5 : (n + s) * 0.5;
+  float3 dir_blur = (edge_h < edge_v) ? (ep + wp) * 0.5 : (np + sp) * 0.5;
   if (min(edge_d1, edge_d2) < min(edge_h, edge_v)) {
-    dir_blur = (edge_d1 < edge_d2) ? (ne + sw) * 0.5 : (nw + se) * 0.5;
+    dir_blur = (edge_d1 < edge_d2) ? (nep + swp) * 0.5 : (nwp + sep) * 0.5;
   }
-  float3 detail = base - dir_blur;
-  float gain = lerp(0.15, 0.85, saturate(sharpness));
-  return max(base + detail * gain, 0.0);
+  float3 mn = min(bp, min(min(np, sp), min(ep, wp)));
+  float3 mx = max(bp, max(max(np, sp), max(ep, wp)));
+  float sh = saturate(sharpness);
+  float3 detail = bp - dir_blur;
+  float gain = lerp(0.25, 1.15, sh);
+  float3 out_p = clamp(bp + detail * gain, max(0.0, mn - 0.045 * sh), min(1.0, mx + 0.045 * sh));
+  return from_perc(out_p, base);
 }
 
 float3 sample_sgsr(float2 uv) {
@@ -538,10 +568,13 @@ float3 load_clamped(Texture2D<float4> t, int2 p, uint w, uint h) {
 [numthreads(16, 16, 1)]
 void CSLumaGrad(uint3 id : SV_DispatchThreadID) {
   if (id.x >= width || id.y >= height) return;
-  int2 p = int2(id.xy);
-  float3 c = load_clamped(tex0, p, width, height);
-  float lx = luma3(load_clamped(tex0, p + int2(1, 0), width, height)) - luma3(load_clamped(tex0, p - int2(1, 0), width, height));
-  float ly = luma3(load_clamped(tex0, p + int2(0, 1), width, height)) - luma3(load_clamped(tex0, p - int2(0, 1), width, height));
+  float2 inv = 1.0 / float2(width, height);
+  float2 uv = (float2(id.xy) + 0.5) * inv;
+  float3 c = tex0.SampleLevel(linSamp, uv, 0).rgb;
+  float lx = luma3(tex0.SampleLevel(linSamp, saturate(uv + float2(inv.x, 0.0)), 0).rgb) -
+             luma3(tex0.SampleLevel(linSamp, saturate(uv - float2(inv.x, 0.0)), 0).rgb);
+  float ly = luma3(tex0.SampleLevel(linSamp, saturate(uv + float2(0.0, inv.y)), 0).rgb) -
+             luma3(tex0.SampleLevel(linSamp, saturate(uv - float2(0.0, inv.y)), 0).rgb);
   outTex[id.xy] = float4(luma3(c), sqrt(lx * lx + ly * ly), c.r - c.b, c.g - c.r);
 }
 
@@ -715,12 +748,32 @@ float3 flow_tm(float3 c) {
   return p / (1.0 + p * 0.35);
 }
 
-void accum_flow_tap(int2 p, int2 off, int w, int h, float3 c0, float sw, float color_sigma, inout float4 acc, inout float wsum) {
+[numthreads(16, 16, 1)]
+void CSFlowDownRgb(uint3 id : SV_DispatchThreadID) {
+  if (id.x >= width || id.y >= height) return;
+  float2 inv = 1.0 / float2(width, height);
+  float2 uv = (float2(id.xy) + 0.5) * inv;
+  float2 q = inv * 0.25;
+  float3 c = 0.25 * (
+    max(tex0.SampleLevel(linSamp, saturate(uv + float2(-q.x, -q.y)), 0).rgb, 0.0) +
+    max(tex0.SampleLevel(linSamp, saturate(uv + float2( q.x, -q.y)), 0).rgb, 0.0) +
+    max(tex0.SampleLevel(linSamp, saturate(uv + float2(-q.x,  q.y)), 0).rgb, 0.0) +
+    max(tex0.SampleLevel(linSamp, saturate(uv + float2( q.x,  q.y)), 0).rgb, 0.0));
+  if (split_pos > 1.01) {
+    c = pow(saturate(c / split_pos), 1.0 / 2.2);
+  } else {
+    c = saturate(c);
+  }
+  outTex[id.xy] = float4(c, 1.0);
+}
+
+void accum_flow_tap(int2 p, int2 off, int w, int h, float3 c0, float4 f_ref, float sw, float color_sigma, inout float4 acc, inout float wsum) {
   int2 q = clamp(p + off, int2(0, 0), int2(w - 1, h - 1));
-  float3 qc0 = flow_tm(tex0.Load(int3(q, 0)).rgb);
+  float3 qc0 = tex0.Load(int3(q, 0)).rgb;
   float4 qf = tex2.Load(int3(q, 0));
   float cdist = length(qc0 - c0);
-  float wt = sw * exp(-cdist * color_sigma);
+  float fdiff = length(qf.xy - f_ref.xy) + length(qf.zw - f_ref.zw);
+  float wt = sw * exp(-cdist * color_sigma) * exp(-fdiff * 0.06);
   acc += qf * wt;
   wsum += wt;
 }
@@ -731,55 +784,61 @@ void CSFlowFilterHud(uint3 id : SV_DispatchThreadID) {
   int2 p = int2(id.xy);
   int w = (int)width, h = (int)height;
 
-  float3 c0 = flow_tm(load_clamped(tex0, p, width, height));
-  float3 c1 = flow_tm(load_clamped(tex1, p, width, height));
+  float3 c0 = tex0.Load(int3(p, 0)).rgb;
+  float3 c1 = tex1.Load(int3(p, 0)).rgb;
   float tdiff = length(c1 - c0);
   float4 f_here = tex2.Load(int3(p, 0));
+  float h_prev = (vis_mode != 0) ? tex3.Load(int3(p, 0)).a : 0.0;
 
-  if (tdiff < 0.008 && dot(f_here.xy, f_here.xy) < 0.25 && dot(f_here.zw, f_here.zw) < 0.25) {
+  if (tdiff < 0.008 && dot(f_here.xy, f_here.xy) < 0.16 && dot(f_here.zw, f_here.zw) < 0.16) {
+    float h_new = (vis_mode != 0) ? min(1.0, h_prev + 0.40) : 0.0;
     outTex[id.xy] = float4(0.0, 0.0, 0.0, 0.0);
-    outAux[id.xy] = float4(1.0, 0.0, 0.0, 0.0);
+    outAux[id.xy] = float4(1.0, 0.0, 0.0, h_new);
     return;
   }
 
-  float4 acc = f_here;
-  float wsum = 1.0;
-  float color_sigma = (hud_protect != 0) ? 14.0 : 1.0;
-  accum_flow_tap(p, int2(-2,  0), w, h, c0, 0.72, color_sigma, acc, wsum);
-  accum_flow_tap(p, int2( 2,  0), w, h, c0, 0.72, color_sigma, acc, wsum);
-  accum_flow_tap(p, int2( 0, -2), w, h, c0, 0.72, color_sigma, acc, wsum);
-  accum_flow_tap(p, int2( 0,  2), w, h, c0, 0.72, color_sigma, acc, wsum);
-  accum_flow_tap(p, int2(-2, -2), w, h, c0, 0.48, color_sigma, acc, wsum);
-  accum_flow_tap(p, int2( 2, -2), w, h, c0, 0.48, color_sigma, acc, wsum);
-  accum_flow_tap(p, int2(-2,  2), w, h, c0, 0.48, color_sigma, acc, wsum);
-  accum_flow_tap(p, int2( 2,  2), w, h, c0, 0.48, color_sigma, acc, wsum);
+  float4 acc = f_here * 1.25;
+  float wsum = 1.25;
+  float color_sigma = (hud_protect != 0) ? 14.0 : 4.0;
+  accum_flow_tap(p, int2(-1,  0), w, h, c0, f_here, 0.88, color_sigma, acc, wsum);
+  accum_flow_tap(p, int2( 1,  0), w, h, c0, f_here, 0.88, color_sigma, acc, wsum);
+  accum_flow_tap(p, int2( 0, -1), w, h, c0, f_here, 0.88, color_sigma, acc, wsum);
+  accum_flow_tap(p, int2( 0,  1), w, h, c0, f_here, 0.88, color_sigma, acc, wsum);
+  accum_flow_tap(p, int2(-1, -1), w, h, c0, f_here, 0.65, color_sigma, acc, wsum);
+  accum_flow_tap(p, int2( 1, -1), w, h, c0, f_here, 0.65, color_sigma, acc, wsum);
+  accum_flow_tap(p, int2(-1,  1), w, h, c0, f_here, 0.65, color_sigma, acc, wsum);
+  accum_flow_tap(p, int2( 1,  1), w, h, c0, f_here, 0.65, color_sigma, acc, wsum);
+  accum_flow_tap(p, int2(-2,  0), w, h, c0, f_here, 0.45, color_sigma, acc, wsum);
+  accum_flow_tap(p, int2( 2,  0), w, h, c0, f_here, 0.45, color_sigma, acc, wsum);
+  accum_flow_tap(p, int2( 0, -2), w, h, c0, f_here, 0.45, color_sigma, acc, wsum);
+  accum_flow_tap(p, int2( 0,  2), w, h, c0, f_here, 0.45, color_sigma, acc, wsum);
   float4 fl = acc / max(wsum, 1e-4);
 
   float static_edge_score = 0.0;
-  if (tdiff < 0.025) {
+  if (tdiff < 0.032) {
     float max_se = 0.0;
-    const int2 eo[5] = { int2(0, 0), int2(-3, 0), int2(3, 0), int2(0, -3), int2(0, 3) };
+    const int2 eo[5] = { int2(0, 0), int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1) };
     [unroll]
     for (int k = 0; k < 5; k++) {
-      int2 q = p + eo[k];
-      float3 qc0 = flow_tm(load_clamped(tex0, q, width, height));
-      float3 qc1 = flow_tm(load_clamped(tex1, q, width, height));
-      if (length(qc1 - qc0) < 0.025) {
-        float3 gx0 = flow_tm(load_clamped(tex0, q + int2(1, 0), width, height)) - qc0;
-        float3 gy0 = flow_tm(load_clamped(tex0, q + int2(0, 1), width, height)) - qc0;
-        float3 gx1 = flow_tm(load_clamped(tex1, q + int2(1, 0), width, height)) - qc1;
-        float3 gy1 = flow_tm(load_clamped(tex1, q + int2(0, 1), width, height)) - qc1;
+      int2 q = clamp(p + eo[k], int2(0, 0), int2(w - 1, h - 1));
+      float3 qc0 = tex0.Load(int3(q, 0)).rgb;
+      float3 qc1 = tex1.Load(int3(q, 0)).rgb;
+      if (length(qc1 - qc0) < 0.032) {
+        float3 gx0 = tex0.Load(int3(clamp(q + int2(1, 0), int2(0, 0), int2(w - 1, h - 1)), 0)).rgb - qc0;
+        float3 gy0 = tex0.Load(int3(clamp(q + int2(0, 1), int2(0, 0), int2(w - 1, h - 1)), 0)).rgb - qc0;
+        float3 gx1 = tex1.Load(int3(clamp(q + int2(1, 0), int2(0, 0), int2(w - 1, h - 1)), 0)).rgb - qc1;
+        float3 gy1 = tex1.Load(int3(clamp(q + int2(0, 1), int2(0, 0), int2(w - 1, h - 1)), 0)).rgb - qc1;
         float gmag = length(gx0) + length(gy0);
         float gdiff = length(gx0 - gx1) + length(gy0 - gy1);
-        float se = smoothstep(0.08, 0.22, gmag) * (1.0 - smoothstep(0.015, 0.055, gdiff));
+        float se = smoothstep(0.06, 0.20, gmag) * (1.0 - smoothstep(0.015, 0.055, gdiff));
         max_se = max(max_se, se);
       }
     }
     static_edge_score = max_se;
   }
 
-  float occ_thr = max(2.5, (float)width * 0.0025);
-  float occ_span = max(6.0, (float)width * 0.006);
+  float occ_thr = max(1.1, (float)width * 0.0028);
+  float occ_span = max(3.0, (float)width * 0.0075);
   int2 pf = clamp(p + int2(round(fl.xy)), int2(0, 0), int2(w - 1, h - 1));
   float2 bwd_at_f = tex2.Load(int3(pf, 0)).zw;
   float occ_fwd = saturate((length(fl.xy + bwd_at_f) - occ_thr) / occ_span);
@@ -788,35 +847,20 @@ void CSFlowFilterHud(uint3 id : SV_DispatchThreadID) {
   float2 fwd_at_b = tex2.Load(int3(pb, 0)).xy;
   float occ_bwd = saturate((length(fl.zw + fwd_at_b) - occ_thr) / occ_span);
 
-  float static_pix = 1.0 - smoothstep(0.006, 0.025, tdiff);
   float flow_mag = max(length(fl.xy), length(fl.zw));
-  float flow_near_zero = 1.0 - smoothstep(0.75, 2.5, flow_mag);
-  float hud_mask = static_pix * max(static_edge_score, (1.0 - smoothstep(0.002, 0.010, tdiff)) * flow_near_zero);
+  float static_pix = 1.0 - smoothstep(0.008, 0.032, tdiff);
+  float flow_near_zero = 1.0 - smoothstep(0.45, 1.5, flow_mag);
+  bool is_static_now = (tdiff < 0.032) && (static_edge_score > 0.22 || flow_mag < 1.25);
+  float h_new = (vis_mode != 0) ? (is_static_now ? min(1.0, h_prev + 0.36) : (h_prev * 0.14)) : 0.0;
+  float inst_hud = static_pix * max(static_edge_score, (1.0 - smoothstep(0.003, 0.014, tdiff)) * flow_near_zero);
+  float persist_hud = (vis_mode != 0) ? (smoothstep(0.55, 0.88, h_new) * (1.0 - smoothstep(0.018, 0.060, tdiff))) : 0.0;
+  float hud_mask = max(inst_hud, persist_hud);
 
   if (hud_protect != 0) {
     fl *= (1.0 - hud_mask);
   }
   outTex[id.xy] = fl;
-  outAux[id.xy] = float4(hud_mask, occ_fwd, occ_bwd, length(fl.xy));
-}
-
-float midpoint_patch_err(float2 uv, float2 v, float t, float2 inv) {
-  float2 p0 = uv - v * t * inv;
-  float2 p1 = uv + v * (1.0 - t) * inv;
-  float err = length(flow_tm(tex0.SampleLevel(linSamp, p0, 0).rgb) - flow_tm(tex1.SampleLevel(linSamp, p1, 0).rgb)) * 1.5;
-  err += length(flow_tm(tex0.SampleLevel(linSamp, p0 + float2(inv.x * 2.0, 0.0), 0).rgb) - flow_tm(tex1.SampleLevel(linSamp, p1 + float2(inv.x * 2.0, 0.0), 0).rgb));
-  err += length(flow_tm(tex0.SampleLevel(linSamp, p0 - float2(inv.x * 2.0, 0.0), 0).rgb) - flow_tm(tex1.SampleLevel(linSamp, p1 - float2(inv.x * 2.0, 0.0), 0).rgb));
-  err += length(flow_tm(tex0.SampleLevel(linSamp, p0 + float2(0.0, inv.y * 2.0), 0).rgb) - flow_tm(tex1.SampleLevel(linSamp, p1 + float2(0.0, inv.y * 2.0), 0).rgb));
-  err += length(flow_tm(tex0.SampleLevel(linSamp, p0 - float2(0.0, inv.y * 2.0), 0).rgb) - flow_tm(tex1.SampleLevel(linSamp, p1 - float2(0.0, inv.y * 2.0), 0).rgb));
-  return err;
-}
-
-void try_flow_cand(float2 uv, float2 v, float bias, float t, float2 inv, inout float best_err, inout float2 best_v) {
-  float err = midpoint_patch_err(uv, v, t, inv) + bias;
-  if (err < best_err) {
-    best_err = err;
-    best_v = v;
-  }
+  outAux[id.xy] = float4(hud_mask, occ_fwd, occ_bwd, h_new);
 }
 
 groupshared float gs_diff[256];
@@ -827,12 +871,12 @@ groupshared float gs_occ[256];
 void CSSceneCheck(uint3 id : SV_DispatchThreadID) {
   uint tid = id.y * 16u + id.x;
   float2 uv = (float2(id.xy) + 0.5) / 16.0;
-  float3 c0 = flow_tm(tex0.SampleLevel(linSamp, uv, 0).rgb);
-  float3 c1 = flow_tm(tex1.SampleLevel(linSamp, uv, 0).rgb);
+  float3 c0 = tex0.SampleLevel(linSamp, uv, 0).rgb;
+  float3 c1 = tex1.SampleLevel(linSamp, uv, 0).rgb;
   float d = length(c1 - c0);
   float4 aux = tex3.SampleLevel(linSamp, uv, 0);
   gs_diff[tid] = d;
-  gs_hi[tid] = (d > 0.14) ? 1.0 : 0.0;
+  gs_hi[tid] = (d > 0.16) ? 1.0 : 0.0;
   gs_occ[tid] = max(aux.g, aux.b);
   GroupMemoryBarrierWithGroupSync();
   for (uint s = 128u; s > 0u; s >>= 1u) {
@@ -847,7 +891,7 @@ void CSSceneCheck(uint3 id : SV_DispatchThreadID) {
     float md = gs_diff[0] * (1.0 / 256.0);
     float hf = gs_hi[0] * (1.0 / 256.0);
     float mo = gs_occ[0] * (1.0 / 256.0);
-    float is_cut = ((md > 0.30 && hf > 0.68) || (md > 0.22 && mo > 0.48 && hf > 0.58) || (hf > 0.85 && md > 0.24)) ? 1.0 : 0.0;
+    float is_cut = ((md > 0.34 && hf > 0.72) || (md > 0.26 && mo > 0.52 && hf > 0.62) || (hf > 0.88 && md > 0.28)) ? 1.0 : 0.0;
     outTex[uint2(0, 0)] = float4(md, hf, mo, is_cut);
   }
 }
@@ -855,29 +899,45 @@ void CSSceneCheck(uint3 id : SV_DispatchThreadID) {
 [numthreads(16, 16, 1)]
 void CSFlowSplat(uint3 id : SV_DispatchThreadID) {
   if (id.x >= width || id.y >= height) return;
-  int2 p_full = min(int2(id.xy) * 2, int2((int)prev_w - 1, (int)prev_h - 1));
-  float2 inv_full = 1.0 / float2(prev_w, prev_h);
-  float4 fl = tex2.Load(int3(p_full, 0));
-  float4 aux = tex3.Load(int3(p_full, 0));
-  float hud_f = (hud_protect != 0) ? aux.r : 0.0;
+  int2 p = int2(id.xy);
+  int2 lim = int2((int)width - 1, (int)height - 1);
+  float2 inv = 1.0 / float2(width, height);
+  float4 fl = tex2.Load(int3(p, 0));
+  float4 aux = tex3.Load(int3(p, 0));
+
+  float hud_dil = aux.r;
+  if (hud_protect != 0) {
+    [unroll]
+    for (int dy = -1; dy <= 1; dy++) {
+      [unroll]
+      for (int dx = -1; dx <= 1; dx++) {
+        if (dx == 0 && dy == 0) continue;
+        hud_dil = max(hud_dil, tex3.Load(int3(clamp(p + int2(dx, dy), int2(0, 0), lim), 0)).r);
+      }
+    }
+    if (hud_dil > 0.45) {
+      uint pack_hud = (255u << 24) | ((id.y & 0xFFFu) << 12) | (id.x & 0xFFFu);
+      InterlockedMax(outU0[id.xy], pack_hud);
+      InterlockedMax(outU1[id.xy], pack_hud);
+      return;
+    }
+  }
 
   float2 vf = fl.xy;
   float mf = length(vf);
-  if (mf < 320.0) {
-    float3 c0 = flow_tm(tex0.Load(int3(p_full, 0)).rgb);
-    float2 p1_uv = (float2(p_full) + 0.5 + vf) * inv_full;
+  if (mf < 160.0) {
+    float3 c0 = tex0.Load(int3(p, 0)).rgb;
+    float2 p1_uv = (float2(p) + 0.5 + vf) * inv;
     float in_b = (p1_uv.x >= 0.0 && p1_uv.x <= 1.0 && p1_uv.y >= 0.0 && p1_uv.y <= 1.0) ? 1.0 : 0.0;
-    float3 c1 = flow_tm(tex1.SampleLevel(linSamp, saturate(p1_uv), 0).rgb);
-    float match_f = in_b * saturate(1.0 - length(c0 - c1) * 2.2);
+    float3 c1 = tex1.SampleLevel(linSamp, saturate(p1_uv), 0).rgb;
+    float match_f = in_b * saturate(1.0 - length(c0 - c1) * 2.4);
     float cons_f = 1.0 - aux.g;
-    float pf = (hud_f > 0.5)
-      ? 120.0
-      : ((cons_f > 0.40 && match_f > 0.38 && mf < 180.0)
-          ? (115.0 + clamp(mf * 1.15, 0.0, 88.0) + match_f * 34.0 + ((mf > 2.5) ? 14.0 : 0.0))
-          : (4.0 + match_f * 50.0 + clamp(mf * 0.15, 0.0, 18.0)));
-    uint prio_f = (uint)clamp(round(pf), 1.0, 255.0);
+    float pf = (cons_f > 0.35 && match_f > 0.35 && mf < 110.0)
+      ? (88.0 + cons_f * 72.0 + match_f * 58.0 + clamp(mf * 1.4, 0.0, 26.0))
+      : (4.0 + match_f * 46.0);
+    uint prio_f = (uint)clamp(round(pf), 1.0, 244.0);
     uint pack_f = (prio_f << 24) | ((id.y & 0xFFFu) << 12) | (id.x & 0xFFFu);
-    float2 qf = float2(id.xy) + vf * (0.5 * phase);
+    float2 qf = float2(id.xy) + vf * phase;
     int2 bf = int2(floor(qf));
     [unroll]
     for (int dy = 0; dy <= 1; dy++) {
@@ -893,21 +953,19 @@ void CSFlowSplat(uint3 id : SV_DispatchThreadID) {
 
   float2 vb = fl.zw;
   float mb = length(vb);
-  if (mb < 320.0) {
-    float3 c1 = flow_tm(tex1.Load(int3(p_full, 0)).rgb);
-    float2 p0_uv = (float2(p_full) + 0.5 + vb) * inv_full;
+  if (mb < 160.0) {
+    float3 c1 = tex1.Load(int3(p, 0)).rgb;
+    float2 p0_uv = (float2(p) + 0.5 + vb) * inv;
     float in_b = (p0_uv.x >= 0.0 && p0_uv.x <= 1.0 && p0_uv.y >= 0.0 && p0_uv.y <= 1.0) ? 1.0 : 0.0;
-    float3 c0 = flow_tm(tex0.SampleLevel(linSamp, saturate(p0_uv), 0).rgb);
-    float match_b = in_b * saturate(1.0 - length(c1 - c0) * 2.2);
+    float3 c0 = tex0.SampleLevel(linSamp, saturate(p0_uv), 0).rgb;
+    float match_b = in_b * saturate(1.0 - length(c1 - c0) * 2.4);
     float cons_b = 1.0 - aux.b;
-    float pb = (hud_f > 0.5)
-      ? 120.0
-      : ((cons_b > 0.40 && match_b > 0.38 && mb < 180.0)
-          ? (115.0 + clamp(mb * 1.15, 0.0, 88.0) + match_b * 34.0 + ((mb > 2.5) ? 14.0 : 0.0))
-          : (4.0 + match_b * 50.0 + clamp(mb * 0.15, 0.0, 18.0)));
-    uint prio_b = (uint)clamp(round(pb), 1.0, 255.0);
+    float pb = (cons_b > 0.35 && match_b > 0.35 && mb < 110.0)
+      ? (88.0 + cons_b * 72.0 + match_b * 58.0 + clamp(mb * 1.4, 0.0, 26.0))
+      : (4.0 + match_b * 46.0);
+    uint prio_b = (uint)clamp(round(pb), 1.0, 244.0);
     uint pack_b = (prio_b << 24) | ((id.y & 0xFFFu) << 12) | (id.x & 0xFFFu);
-    float2 qb = float2(id.xy) + vb * (0.5 * (1.0 - phase));
+    float2 qb = float2(id.xy) + vb * (1.0 - phase);
     int2 bb = int2(floor(qb));
     [unroll]
     for (int dy = 0; dy <= 1; dy++) {
@@ -922,14 +980,8 @@ void CSFlowSplat(uint3 id : SV_DispatchThreadID) {
   }
 }
 
-float2 decode_splat_fwd(uint pk, int2 lim_full) {
-  int2 s = int2((int)(pk & 0xFFFu), (int)((pk >> 12) & 0xFFFu));
-  return tex2.Load(int3(min(s * 2, lim_full), 0)).xy;
-}
-
-float2 decode_splat_bwd(uint pk, int2 lim_full) {
-  int2 s = int2((int)(pk & 0xFFFu), (int)((pk >> 12) & 0xFFFu));
-  return -tex2.Load(int3(min(s * 2, lim_full), 0)).zw;
+int2 decode_splat_xy(uint pk, int2 lim) {
+  return clamp(int2((int)(pk & 0xFFFu), (int)((pk >> 12) & 0xFFFu)), int2(0, 0), lim);
 }
 
 [numthreads(16, 16, 1)]
@@ -937,197 +989,246 @@ void CSFlowSplatResolve(uint3 id : SV_DispatchThreadID) {
   if (id.x >= width || id.y >= height) return;
   int2 p = int2(id.xy);
   int2 lim = int2((int)width - 1, (int)height - 1);
-  int2 lim_full = int2((int)prev_w - 1, (int)prev_h - 1);
 
   static const int2 dirs[8] = {
     int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1),
     int2(1, 1), int2(-1, 1), int2(1, -1), int2(-1, -1)
   };
-  static const int radii[5] = { 1, 2, 4, 8, 14 };
+  static const int radii[4] = { 1, 2, 4, 8 };
 
   uint pk_f = utex0.Load(int3(p, 0));
+  uint pk_b = utex1.Load(int3(p, 0));
+  float hud_here = tex3.Load(int3(p, 0)).r;
+
+  if (hud_protect != 0 && ((pk_f >> 24) == 255u || (pk_b >> 24) == 255u || hud_here > 0.65)) {
+    outTex[id.xy] = float4(0.0, 0.0, 0.0, 0.0);
+    outAux[id.xy] = float4(1.0, 0.0, 0.0, 1.0);
+    return;
+  }
+
   float2 vf = float2(0.0, 0.0);
+  float occ0 = 0.0;
   if (pk_f != 0u) {
-    vf = decode_splat_fwd(pk_f, lim_full);
-    float2 nf_avg = float2(0.0, 0.0);
-    int nf_cnt = 0;
+    int2 sf = decode_splat_xy(pk_f, lim);
+    vf = tex2.Load(int3(sf, 0)).xy;
+    occ0 = tex3.Load(int3(sf, 0)).g;
+    float2 navg = float2(0.0, 0.0);
+    int ncnt = 0;
     float min_nd = 1e9;
     [unroll]
     for (int di = 0; di < 4; di++) {
       uint npk = utex0.Load(int3(clamp(p + dirs[di], int2(0, 0), lim), 0));
-      if (npk != 0u) {
-        float2 nv = decode_splat_fwd(npk, lim_full);
+      if (npk != 0u && (npk >> 24) != 255u) {
+        float2 nv = tex2.Load(int3(decode_splat_xy(npk, lim), 0)).xy;
         min_nd = min(min_nd, length(vf - nv));
-        nf_avg += nv;
-        nf_cnt++;
+        navg += nv;
+        ncnt++;
       }
     }
-    if (nf_cnt >= 3 && min_nd > 28.0) {
-      vf = nf_avg / (float)nf_cnt;
+    if (ncnt >= 3 && min_nd > 10.0) {
+      vf = navg / (float)ncnt;
+      occ0 = max(occ0, 0.5);
     }
   } else {
     float best_m = 1e9;
     bool found = false;
     [unroll]
-    for (int ri = 0; ri < 5; ri++) {
+    for (int ri = 0; ri < 4; ri++) {
       if (found) break;
       int rad = radii[ri];
       [unroll]
       for (int di = 0; di < 8; di++) {
-        int2 q = clamp(p + dirs[di] * rad, int2(0, 0), lim);
-        uint pk = utex0.Load(int3(q, 0));
-        if (pk != 0u) {
-          float2 cand = decode_splat_fwd(pk, lim_full);
+        uint pk = utex0.Load(int3(clamp(p + dirs[di] * rad, int2(0, 0), lim), 0));
+        if (pk != 0u && (pk >> 24) != 255u) {
+          float2 cand = tex2.Load(int3(decode_splat_xy(pk, lim), 0)).xy;
           float m = dot(cand, cand);
           if (m < best_m) { best_m = m; vf = cand; found = true; }
         }
       }
     }
-    if (!found) vf = tex2.Load(int3(min(p * 2, lim_full), 0)).xy;
+    if (!found) vf = tex2.Load(int3(p, 0)).xy;
+    occ0 = 0.96;
   }
 
-  uint pk_b = utex1.Load(int3(p, 0));
   float2 vb = float2(0.0, 0.0);
+  float occ1 = 0.0;
   if (pk_b != 0u) {
-    vb = decode_splat_bwd(pk_b, lim_full);
-    float2 nb_avg = float2(0.0, 0.0);
-    int nb_cnt = 0;
+    int2 sb = decode_splat_xy(pk_b, lim);
+    vb = -tex2.Load(int3(sb, 0)).zw;
+    occ1 = tex3.Load(int3(sb, 0)).b;
+    float2 navg = float2(0.0, 0.0);
+    int ncnt = 0;
     float min_nd = 1e9;
     [unroll]
     for (int di = 0; di < 4; di++) {
       uint npk = utex1.Load(int3(clamp(p + dirs[di], int2(0, 0), lim), 0));
-      if (npk != 0u) {
-        float2 nv = decode_splat_bwd(npk, lim_full);
+      if (npk != 0u && (npk >> 24) != 255u) {
+        float2 nv = -tex2.Load(int3(decode_splat_xy(npk, lim), 0)).zw;
         min_nd = min(min_nd, length(vb - nv));
-        nb_avg += nv;
-        nb_cnt++;
+        navg += nv;
+        ncnt++;
       }
     }
-    if (nb_cnt >= 3 && min_nd > 28.0) {
-      vb = nb_avg / (float)nb_cnt;
+    if (ncnt >= 3 && min_nd > 10.0) {
+      vb = navg / (float)ncnt;
+      occ1 = max(occ1, 0.5);
     }
   } else {
     float best_m = 1e9;
     bool found = false;
     [unroll]
-    for (int ri = 0; ri < 5; ri++) {
+    for (int ri = 0; ri < 4; ri++) {
       if (found) break;
       int rad = radii[ri];
       [unroll]
       for (int di = 0; di < 8; di++) {
-        int2 q = clamp(p + dirs[di] * rad, int2(0, 0), lim);
-        uint pk = utex1.Load(int3(q, 0));
-        if (pk != 0u) {
-          float2 cand = decode_splat_bwd(pk, lim_full);
+        uint pk = utex1.Load(int3(clamp(p + dirs[di] * rad, int2(0, 0), lim), 0));
+        if (pk != 0u && (pk >> 24) != 255u) {
+          float2 cand = -tex2.Load(int3(decode_splat_xy(pk, lim), 0)).zw;
           float m = dot(cand, cand);
           if (m < best_m) { best_m = m; vb = cand; found = true; }
         }
       }
     }
-    if (!found) vb = -tex2.Load(int3(min(p * 2, lim_full), 0)).zw;
+    if (!found) vb = -tex2.Load(int3(p, 0)).zw;
+    occ1 = 0.96;
   }
 
   outTex[id.xy] = float4(vf, vb);
+  outAux[id.xy] = float4(hud_here, occ0, occ1, 1.0);
+}
+
+[numthreads(16, 16, 1)]
+void CSFlowSplatSmooth(uint3 id : SV_DispatchThreadID) {
+  if (id.x >= width || id.y >= height) return;
+  int2 p = int2(id.xy);
+  int2 lim = int2((int)width - 1, (int)height - 1);
+  float4 fc = tex2.Load(int3(p, 0));
+  float4 ac = tex3.Load(int3(p, 0));
+  if (hud_protect != 0 && ac.r > 0.75) {
+    outTex[id.xy] = float4(0.0, 0.0, 0.0, 0.0);
+    outAux[id.xy] = float4(1.0, 0.0, 0.0, 1.0);
+    return;
+  }
+  float3 cc = tex0.Load(int3(p, 0)).rgb;
+  float4 facc = fc * 2.2;
+  float4 aacc = ac * 2.2;
+  float wsum = 2.2;
+  const int2 offs[8] = {
+    int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1),
+    int2(-1, -1), int2(1, -1), int2(-1, 1), int2(1, 1)
+  };
+  [unroll]
+  for (int k = 0; k < 8; k++) {
+    int2 q = clamp(p + offs[k], int2(0, 0), lim);
+    float4 fq = tex2.Load(int3(q, 0));
+    float4 aq = tex3.Load(int3(q, 0));
+    if (hud_protect != 0 && aq.r > 0.75) continue;
+    float3 cq = tex0.Load(int3(q, 0)).rgb;
+    float dc = length(cq - cc);
+    float df = length(fq.xy - fc.xy) + length(fq.zw - fc.zw);
+    float sw = (k < 4) ? 1.0 : 0.60;
+    float wt = sw * exp(-dc * 10.0 - df * 0.28);
+    facc += fq * wt;
+    aacc += aq * wt;
+    wsum += wt;
+  }
+  float4 fout = facc / wsum;
+  float4 aout = aacc / wsum;
+  aout.r = ac.r;
+  outTex[id.xy] = fout;
+  outAux[id.xy] = aout;
 }
 
 [numthreads(16, 16, 1)]
 void CSSynthesize(uint3 id : SV_DispatchThreadID) {
   if (id.x >= width || id.y >= height) return;
-  float2 dims = float2(width, height);
-  float2 inv = 1.0 / dims;
+  float2 inv = 1.0 / float2(width, height);
+  float2 inv_f = 1.0 / float2(prev_w, prev_h);
   float2 uv = (float2(id.xy) + 0.5) * inv;
   float t = phase;
 
   float3 c0_here = tex0.Load(int3(id.xy, 0)).rgb;
   float3 c1_here = tex1.Load(int3(id.xy, 0)).rgb;
 
-  float is_cut = tex5.Load(int3(0, 0, 0)).w;
-  if (is_cut > 0.5) {
+  if (tex5.Load(int3(0, 0, 0)).w > 0.5) {
     outTex[id.xy] = float4((t < 0.5) ? c0_here : c1_here, 1.0);
     return;
   }
 
-  float4 fl = tex2.Load(int3(id.xy, 0));
-  float4 aux = tex3.Load(int3(id.xy, 0));
-  float hud_mask = aux.r;
-  float tdiff_here = length(flow_tm(c1_here) - flow_tm(c0_here));
-
-  int2 sp_lim = int2((int)prev_w - 1, (int)prev_h - 1);
-  int2 sp = clamp(int2(id.xy >> 1), int2(0, 0), sp_lim);
-  float4 sf_pt = tex4.Load(int3(sp, 0));
-
-  float max_mag = max(max(length(sf_pt.xy), length(sf_pt.zw)), max(length(fl.xy), length(fl.zw)));
-  if ((hud_protect != 0 && hud_mask > 0.45) || (tdiff_here < 0.008 && max_mag < 0.5)) {
+  float4 sf = tex2.SampleLevel(linSamp, uv, 0);
+  float4 sa = tex3.SampleLevel(linSamp, uv, 0);
+  float hud_m = (hud_protect != 0) ? sa.r : 0.0;
+  if (hud_m > 0.85) {
     outTex[id.xy] = float4(lerp(c0_here, c1_here, t), 1.0);
     return;
   }
 
-  float4 sf_lin = tex4.SampleLevel(linSamp, uv, 0);
-  float2 best_v = sf_pt.xy;
-  float best_err = 1e9;
-  try_flow_cand(uv, sf_pt.xy, 0.0, t, inv, best_err, best_v);
-  try_flow_cand(uv, sf_pt.zw, 0.0, t, inv, best_err, best_v);
-  try_flow_cand(uv, 0.5 * (sf_pt.xy + sf_pt.zw), 0.006, t, inv, best_err, best_v);
-  try_flow_cand(uv, sf_lin.xy, 0.015, t, inv, best_err, best_v);
-  try_flow_cand(uv, sf_lin.zw, 0.015, t, inv, best_err, best_v);
-  try_flow_cand(uv, fl.xy, 0.025, t, inv, best_err, best_v);
-  try_flow_cand(uv, -fl.zw, 0.025, t, inv, best_err, best_v);
-  float zero_bias = (max_mag > 2.0) ? 0.14 : -0.015;
-  if (hud_protect != 0 && hud_mask > 0.20) zero_bias = -0.02;
-  try_flow_cand(uv, float2(0.0, 0.0), zero_bias, t, inv, best_err, best_v);
+  float2 vf = sf.xy;
+  float2 vb = sf.zw;
+  float occ0 = sa.g;
+  float occ1 = sa.b;
 
-  if (best_err > 0.28) {
-    const int2 n4[4] = { int2(-2, 0), int2(2, 0), int2(0, -2), int2(0, 2) };
+  int2 lim_f = int2((int)prev_w - 1, (int)prev_h - 1);
+  float2 fpos = uv * float2(prev_w, prev_h) - 0.5;
+  int2 fc = clamp(int2(round(fpos)), int2(0, 0), lim_f);
+  float4 sf_c = tex2.Load(int3(fc, 0));
+  float edge_jump = max(length(sf.xy - sf_c.xy), length(sf.zw - sf_c.zw));
+  if (edge_jump >= 0.65) {
+    int2 fb = clamp(int2(floor(fpos)), int2(0, 0), lim_f);
+    float best_e = 1e9;
     [unroll]
-    for (int k = 0; k < 4; k++) {
-      float4 ns = tex4.Load(int3(clamp(sp + n4[k], int2(0, 0), sp_lim), 0));
-      try_flow_cand(uv, ns.xy, 0.012, t, inv, best_err, best_v);
-      try_flow_cand(uv, ns.zw, 0.012, t, inv, best_err, best_v);
+    for (int dy = 0; dy <= 1; dy++) {
+      [unroll]
+      for (int dx = 0; dx <= 1; dx++) {
+        int2 q = clamp(fb + int2(dx, dy), int2(0, 0), lim_f);
+        float4 qf = tex2.Load(int3(q, 0));
+        float4 qa = tex3.Load(int3(q, 0));
+        float2 qp0 = uv - qf.xy * t * inv_f;
+        float2 qp1 = uv + qf.zw * (1.0 - t) * inv_f;
+        float3 qw0 = tex0.SampleLevel(linSamp, saturate(qp0), 0).rgb;
+        float3 qw1 = tex1.SampleLevel(linSamp, saturate(qp1), 0).rgb;
+        float e = length(flow_tm(qw0) - flow_tm(qw1)) + 0.12 * min(qa.g, qa.b);
+        if (e < best_e) {
+          best_e = e;
+          vf = qf.xy;
+          vb = qf.zw;
+          occ0 = qa.g;
+          occ1 = qa.b;
+          if (hud_protect != 0) hud_m = max(hud_m, qa.r);
+        }
+      }
+    }
+    if (hud_m > 0.85) {
+      outTex[id.xy] = float4(lerp(c0_here, c1_here, t), 1.0);
+      return;
     }
   }
 
-  float2 p0 = uv - best_v * t * inv;
-  float2 p1 = uv + best_v * (1.0 - t) * inv;
+  float2 p0 = uv - vf * t * inv_f;
+  float2 p1 = uv + vb * (1.0 - t) * inv_f;
   bool oob0 = (p0.x < 0.0 || p0.x > 1.0 || p0.y < 0.0 || p0.y > 1.0);
   bool oob1 = (p1.x < 0.0 || p1.x > 1.0 || p1.y < 0.0 || p1.y > 1.0);
-  float2 p0c = saturate(p0);
-  float2 p1c = saturate(p1);
-  float3 w0 = tex0.SampleLevel(linSamp, p0c, 0).rgb;
-  float3 w1 = tex1.SampleLevel(linSamp, p1c, 0).rgb;
-  float occ_0 = tex3.SampleLevel(linSamp, p0c, 0).g;
-  float occ_1 = tex3.SampleLevel(linSamp, p1c, 0).b;
-  float wt0 = oob0 ? 0.0 : (1.0 - t) * (1.0 - 0.96 * occ_0);
-  float wt1 = oob1 ? 0.0 : t * (1.0 - 0.96 * occ_1);
+  float3 w0 = tex0.SampleLevel(linSamp, saturate(p0), 0).rgb;
+  float3 w1 = tex1.SampleLevel(linSamp, saturate(p1), 0).rgb;
+
+  float wt0 = oob0 ? 0.0 : (1.0 - t) * (1.0 - 0.95 * occ0);
+  float wt1 = oob1 ? 0.0 : t * (1.0 - 0.95 * occ1);
 
   float col_err = length(flow_tm(w0) - flow_tm(w1));
-  if (!oob0 && !oob1 && col_err > 0.10) {
-    float2 f0 = tex2.SampleLevel(linSamp, p0c, 0).xy;
-    float2 f1 = -tex2.SampleLevel(linSamp, p1c, 0).zw;
-    float s0 = length(f0 - best_v) + occ_0 * 6.0;
-    float s1 = length(f1 - best_v) + occ_1 * 6.0;
-    float m_str = smoothstep(0.10, 0.28, col_err);
-    if (s0 > s1 + 1.2) {
-      wt0 *= lerp(1.0, 0.03, m_str);
-    } else if (s1 > s0 + 1.2) {
-      wt1 *= lerp(1.0, 0.03, m_str);
-    } else if (col_err > 0.28) {
-      float snap = smoothstep(0.28, 0.48, col_err);
-      if (t < 0.5) wt1 *= (1.0 - 0.94 * snap);
-      else wt0 *= (1.0 - 0.94 * snap);
+  if (!oob0 && !oob1 && col_err > 0.12) {
+    float m_str = smoothstep(0.12, 0.34, col_err);
+    if (occ0 > occ1 + 0.08) {
+      wt0 *= lerp(1.0, 0.04, m_str);
+    } else if (occ1 > occ0 + 0.08) {
+      wt1 *= lerp(1.0, 0.04, m_str);
     }
   }
 
   float wsum = wt0 + wt1;
-  float3 syn = (wsum > 1e-4) ? ((w0 * wt0 + w1 * wt1) / wsum) : ((t < 0.5) ? w0 : w1);
-
-  if (best_err > 0.62) {
-    float bad_vfx = smoothstep(0.62, 1.25, best_err);
-    float3 raw_snap = (t < 0.5) ? c0_here : c1_here;
-    syn = lerp(syn, raw_snap, bad_vfx);
-  }
-
-  if (hud_protect != 0 && hud_mask > 0.05) {
-    syn = lerp(syn, lerp(c0_here, c1_here, t), hud_mask);
+  float3 syn = (wsum > 1e-4) ? ((w0 * wt0 + w1 * wt1) / wsum) : lerp(w0, w1, t);
+  if (hud_m > 0.02) {
+    syn = lerp(syn, lerp(c0_here, c1_here, t), hud_m);
   }
   outTex[id.xy] = float4(syn, 1.0);
 }
@@ -1350,7 +1451,7 @@ struct ArtCnnPipeline {
     if (n == 0 || n >= MAX_PATH) return L"";
     std::wstring dir = std::wstring(base) + L"\\PrismScale";
     CreateDirectoryW(dir.c_str(), nullptr);
-    return dir + L"\\artcnn_c4f16_v2.cso";
+    return dir + L"\\artcnn_c4f16_v3.cso";
   }
 
   static bool load_disk_cache(std::vector<std::vector<uint8_t>> &out) {
@@ -2427,16 +2528,19 @@ static void compute_fg_region_psnr(
 }
 
 struct FlowGpuPipeline {
-  ComPtr<ID3D11ComputeShader> cs_luma, cs_down, cs_coarse, cs_refine, cs_filter, cs_scene, cs_splat, cs_splat_res, cs_synth, cs_vis;
+  ComPtr<ID3D11ComputeShader> cs_luma, cs_down, cs_coarse, cs_refine, cs_down_rgb, cs_filter, cs_scene, cs_splat, cs_splat_res, cs_splat_smooth, cs_synth, cs_vis;
   ComPtr<ID3D11Buffer> cb;
   ComPtr<ID3D11SamplerState> samp;
 
-  uint32_t w = 0, h = 0, sw = 0, sh = 0;
+  uint32_t w = 0, h = 0, fw = 0, fh = 0;
   bool pyr_allocated = false;
+  uint32_t aux_slot = 0;
   uint32_t lw[4] = {}, lh[4] = {};
-  ComPtr<ID3D11Texture2D> pyr0[4], pyr1[4], flow[4], flow_filt, aux_mask, splat_fwd_id, splat_bwd_id, splat_flow, scene_tex, synth_tex, vis_tex, stage_rgba;
-  ComPtr<ID3D11ShaderResourceView> pyr0_srv[4], pyr1_srv[4], flow_srv[4], flow_filt_srv, aux_srv, splat_fwd_srv, splat_bwd_srv, splat_flow_srv, scene_srv, synth_srv;
-  ComPtr<ID3D11UnorderedAccessView> pyr0_uav[4], pyr1_uav[4], flow_uav[4], flow_filt_uav, aux_uav, splat_fwd_uav, splat_bwd_uav, splat_flow_uav, scene_uav, synth_uav, vis_uav;
+  ComPtr<ID3D11Texture2D> pyr0[4], pyr1[4], flow[4], flow_i0, flow_i1, flow_filt, aux_mask[2], splat_fwd_id, splat_bwd_id, splat_flow, splat_aux, splat_flow2, splat_aux2, scene_tex, synth_tex, vis_tex, stage_rgba;
+  ComPtr<ID3D11ShaderResourceView> pyr0_srv[4], pyr1_srv[4], flow_srv[4], flow_i0_srv, flow_i1_srv, flow_filt_srv, aux_srv[2], splat_fwd_srv, splat_bwd_srv, splat_flow_srv, splat_aux_srv, splat_flow2_srv, splat_aux2_srv, scene_srv, synth_srv;
+  ComPtr<ID3D11UnorderedAccessView> pyr0_uav[4], pyr1_uav[4], flow_uav[4], flow_i0_uav, flow_i1_uav, flow_filt_uav, aux_uav[2], splat_fwd_uav, splat_bwd_uav, splat_flow_uav, splat_aux_uav, splat_flow2_uav, splat_aux2_uav, scene_uav, synth_uav, vis_uav;
+
+  ID3D11ShaderResourceView *cur_aux_srv() const { return aux_srv[aux_slot].Get(); }
 
   static std::vector<std::vector<uint8_t>> &cached_synth_blobs() {
     static std::vector<std::vector<uint8_t>> blobs;
@@ -2459,7 +2563,7 @@ struct FlowGpuPipeline {
     if (n == 0 || n >= MAX_PATH) return L"";
     std::wstring dir = std::wstring(base) + L"\\PrismScale";
     CreateDirectoryW(dir.c_str(), nullptr);
-    return dir + (synth_only ? L"\\prismflow_synth_v8.cso" : L"\\prismflow_pyr_v8.cso");
+    return dir + (synth_only ? L"\\prismflow_synth_v10.cso" : L"\\prismflow_pyr_v10.cso");
   }
 
   static bool load_disk_cache(bool synth_only, uint32_t expected_count, std::vector<std::vector<uint8_t>> &out) {
@@ -2542,20 +2646,20 @@ struct FlowGpuPipeline {
   }
 
   bool init_shaders(ID3D11Device *dev, std::atomic<bool> *keep_running = nullptr, bool only_filter_synth = false) {
-    if (only_filter_synth && cs_filter && cs_scene && cs_splat && cs_splat_res && cs_synth && cb && samp) return true;
-    if (!only_filter_synth && cs_luma && cs_down && cs_coarse && cs_refine && cs_filter && cs_scene && cs_splat && cs_splat_res && cs_synth && cs_vis && cb && samp) return true;
+    if (only_filter_synth && cs_down_rgb && cs_filter && cs_scene && cs_splat && cs_splat_res && cs_splat_smooth && cs_synth && cb && samp) return true;
+    if (!only_filter_synth && cs_luma && cs_down && cs_coarse && cs_refine && cs_down_rgb && cs_filter && cs_scene && cs_splat && cs_splat_res && cs_splat_smooth && cs_synth && cs_vis && cb && samp) return true;
 
-    if (!cs_filter || !cs_scene || !cs_splat || !cs_splat_res || !cs_synth) {
-      const char *synth_entries[5] = { "CSFlowFilterHud", "CSSceneCheck", "CSFlowSplat", "CSFlowSplatResolve", "CSSynthesize" };
-      const UINT synth_flags[5] = {
-        D3DCOMPILE_OPTIMIZATION_LEVEL1, D3DCOMPILE_OPTIMIZATION_LEVEL3,
-        D3DCOMPILE_OPTIMIZATION_LEVEL1, D3DCOMPILE_OPTIMIZATION_LEVEL1,
-        D3DCOMPILE_OPTIMIZATION_LEVEL1
+    if (!cs_down_rgb || !cs_filter || !cs_scene || !cs_splat || !cs_splat_res || !cs_splat_smooth || !cs_synth) {
+      const char *synth_entries[7] = { "CSFlowDownRgb", "CSFlowFilterHud", "CSSceneCheck", "CSFlowSplat", "CSFlowSplatResolve", "CSFlowSplatSmooth", "CSSynthesize" };
+      const UINT synth_flags[7] = {
+        D3DCOMPILE_OPTIMIZATION_LEVEL3, D3DCOMPILE_OPTIMIZATION_LEVEL1, D3DCOMPILE_OPTIMIZATION_LEVEL3,
+        D3DCOMPILE_OPTIMIZATION_LEVEL1, D3DCOMPILE_OPTIMIZATION_LEVEL1, D3DCOMPILE_OPTIMIZATION_LEVEL3,
+        D3DCOMPILE_OPTIMIZATION_LEVEL3
       };
       std::vector<std::vector<uint8_t>> sblobs;
-      if (!load_or_compile_group(true, synth_entries, synth_flags, 5u, cached_synth_blobs(), keep_running, sblobs)) return false;
-      ComPtr<ID3D11ComputeShader> *souts[5] = { &cs_filter, &cs_scene, &cs_splat, &cs_splat_res, &cs_synth };
-      for (int i = 0; i < 5; i++) {
+      if (!load_or_compile_group(true, synth_entries, synth_flags, 7u, cached_synth_blobs(), keep_running, sblobs)) return false;
+      ComPtr<ID3D11ComputeShader> *souts[7] = { &cs_down_rgb, &cs_filter, &cs_scene, &cs_splat, &cs_splat_res, &cs_splat_smooth, &cs_synth };
+      for (int i = 0; i < 7; i++) {
         if (*souts[i]) continue;
         if (keep_running && !keep_running->load()) return false;
         if (FAILED(dev->CreateComputeShader(sblobs[i].data(), sblobs[i].size(), nullptr, &(*souts[i])))) return false;
@@ -2597,9 +2701,35 @@ struct FlowGpuPipeline {
     return true;
   }
 
-  bool ensure_size(ID3D11Device *dev, uint32_t nw, uint32_t nh, DXGI_FORMAT synth_fmt = DXGI_FORMAT_R8G8B8A8_UNORM, bool for_live = false, bool alloc_pyr = true) {
-    if (w == nw && h == nh && synth_tex && (!alloc_pyr || pyr_allocated)) return true;
-    w = nw; h = nh;
+  bool ensure_size(ID3D11Device *dev, uint32_t nw, uint32_t nh, DXGI_FORMAT synth_fmt = DXGI_FORMAT_R8G8B8A8_UNORM,
+                   bool for_live = false, bool alloc_pyr = true, uint32_t nfw = 0u, uint32_t nfh = 0u) {
+    uint32_t want_fw = (nfw >= 64u) ? nfw : ((nw > 1280u) ? min(960u, nw / 2u) : nw);
+    uint32_t want_fh = (nfh >= 64u) ? nfh : ((nh > 720u) ? min(540u, nh / 2u) : nh);
+    if (w == nw && h == nh && fw == want_fw && fh == want_fh && synth_tex && (!alloc_pyr || pyr_allocated)) return true;
+    if (fw != want_fw || fh != want_fh) {
+      for (int i = 0; i < 4; i++) {
+        pyr0[i].Reset(); pyr0_srv[i].Reset(); pyr0_uav[i].Reset();
+        pyr1[i].Reset(); pyr1_srv[i].Reset(); pyr1_uav[i].Reset();
+        flow[i].Reset(); flow_srv[i].Reset(); flow_uav[i].Reset();
+      }
+      pyr_allocated = false;
+      flow_i0.Reset(); flow_i0_srv.Reset(); flow_i0_uav.Reset();
+      flow_i1.Reset(); flow_i1_srv.Reset(); flow_i1_uav.Reset();
+      flow_filt.Reset(); flow_filt_srv.Reset(); flow_filt_uav.Reset();
+      for (int i = 0; i < 2; i++) { aux_mask[i].Reset(); aux_srv[i].Reset(); aux_uav[i].Reset(); }
+      splat_fwd_id.Reset(); splat_fwd_srv.Reset(); splat_fwd_uav.Reset();
+      splat_bwd_id.Reset(); splat_bwd_srv.Reset(); splat_bwd_uav.Reset();
+      splat_flow.Reset(); splat_flow_srv.Reset(); splat_flow_uav.Reset();
+      splat_aux.Reset(); splat_aux_srv.Reset(); splat_aux_uav.Reset();
+      splat_flow2.Reset(); splat_flow2_srv.Reset(); splat_flow2_uav.Reset();
+      splat_aux2.Reset(); splat_aux2_srv.Reset(); splat_aux2_uav.Reset();
+      aux_slot = 0;
+    }
+    if (w != nw || h != nh) {
+      synth_tex.Reset(); synth_srv.Reset(); synth_uav.Reset();
+      vis_tex.Reset(); vis_uav.Reset(); stage_rgba.Reset();
+    }
+    w = nw; h = nh; fw = want_fw; fh = want_fh;
     auto mk_rw = [&](uint32_t tw, uint32_t th, DXGI_FORMAT fmt, ComPtr<ID3D11Texture2D> &tex,
                      ComPtr<ID3D11ShaderResourceView> *srv, ComPtr<ID3D11UnorderedAccessView> *uav) -> bool {
       D3D11_TEXTURE2D_DESC td = {};
@@ -2612,14 +2742,12 @@ struct FlowGpuPipeline {
       return true;
     };
     for (int i = 0; i < 4; i++) {
-      lw[i] = (i == 0) ? w : (lw[i - 1] + 1) / 2;
-      lh[i] = (i == 0) ? h : (lh[i - 1] + 1) / 2;
+      lw[i] = (i == 0) ? fw : (lw[i - 1] + 1) / 2;
+      lh[i] = (i == 0) ? fh : (lh[i - 1] + 1) / 2;
       if (lw[i] < 16) lw[i] = 16;
       if (lh[i] < 16) lh[i] = 16;
     }
-    if (!flow[0]) {
-      if (!mk_rw(lw[0], lh[0], DXGI_FORMAT_R16G16B16A16_FLOAT, flow[0], &flow_srv[0], &flow_uav[0])) return false;
-    }
+    if (!flow[0] && !mk_rw(fw, fh, DXGI_FORMAT_R16G16B16A16_FLOAT, flow[0], &flow_srv[0], &flow_uav[0])) return false;
     if (alloc_pyr && !pyr_allocated) {
       for (int i = 0; i < 4; i++) {
         if (!mk_rw(lw[i], lh[i], DXGI_FORMAT_R16G16B16A16_FLOAT, pyr0[i], &pyr0_srv[i], &pyr0_uav[i])) return false;
@@ -2628,13 +2756,18 @@ struct FlowGpuPipeline {
       }
       pyr_allocated = true;
     }
-    if (!flow_filt && !mk_rw(w, h, DXGI_FORMAT_R16G16B16A16_FLOAT, flow_filt, &flow_filt_srv, &flow_filt_uav)) return false;
-    if (!aux_mask && !mk_rw(w, h, DXGI_FORMAT_R16G16B16A16_FLOAT, aux_mask, &aux_srv, &aux_uav)) return false;
-    sw = max(16u, (w + 1u) / 2u);
-    sh = max(16u, (h + 1u) / 2u);
-    if (!splat_fwd_id && !mk_rw(sw, sh, DXGI_FORMAT_R32_UINT, splat_fwd_id, &splat_fwd_srv, &splat_fwd_uav)) return false;
-    if (!splat_bwd_id && !mk_rw(sw, sh, DXGI_FORMAT_R32_UINT, splat_bwd_id, &splat_bwd_srv, &splat_bwd_uav)) return false;
-    if (!splat_flow && !mk_rw(sw, sh, DXGI_FORMAT_R16G16B16A16_FLOAT, splat_flow, &splat_flow_srv, &splat_flow_uav)) return false;
+    if (!flow_i0 && !mk_rw(fw, fh, DXGI_FORMAT_R8G8B8A8_UNORM, flow_i0, &flow_i0_srv, &flow_i0_uav)) return false;
+    if (!flow_i1 && !mk_rw(fw, fh, DXGI_FORMAT_R8G8B8A8_UNORM, flow_i1, &flow_i1_srv, &flow_i1_uav)) return false;
+    if (!flow_filt && !mk_rw(fw, fh, DXGI_FORMAT_R16G16B16A16_FLOAT, flow_filt, &flow_filt_srv, &flow_filt_uav)) return false;
+    for (int i = 0; i < 2; i++) {
+      if (!aux_mask[i] && !mk_rw(fw, fh, DXGI_FORMAT_R16G16B16A16_FLOAT, aux_mask[i], &aux_srv[i], &aux_uav[i])) return false;
+    }
+    if (!splat_fwd_id && !mk_rw(fw, fh, DXGI_FORMAT_R32_UINT, splat_fwd_id, &splat_fwd_srv, &splat_fwd_uav)) return false;
+    if (!splat_bwd_id && !mk_rw(fw, fh, DXGI_FORMAT_R32_UINT, splat_bwd_id, &splat_bwd_srv, &splat_bwd_uav)) return false;
+    if (!splat_flow && !mk_rw(fw, fh, DXGI_FORMAT_R16G16B16A16_FLOAT, splat_flow, &splat_flow_srv, &splat_flow_uav)) return false;
+    if (!splat_aux && !mk_rw(fw, fh, DXGI_FORMAT_R16G16B16A16_FLOAT, splat_aux, &splat_aux_srv, &splat_aux_uav)) return false;
+    if (!splat_flow2 && !mk_rw(fw, fh, DXGI_FORMAT_R16G16B16A16_FLOAT, splat_flow2, &splat_flow2_srv, &splat_flow2_uav)) return false;
+    if (!splat_aux2 && !mk_rw(fw, fh, DXGI_FORMAT_R16G16B16A16_FLOAT, splat_aux2, &splat_aux2_srv, &splat_aux2_uav)) return false;
     if (!scene_tex && !mk_rw(1u, 1u, DXGI_FORMAT_R16G16B16A16_FLOAT, scene_tex, &scene_srv, &scene_uav)) return false;
     if (!synth_tex && !mk_rw(w, h, synth_fmt, synth_tex, &synth_srv, &synth_uav)) return false;
     if (!for_live) {
@@ -2668,55 +2801,80 @@ struct FlowGpuPipeline {
   }
 
   void run_filter_and_synth(ID3D11DeviceContext *ctx, ID3D11ShaderResourceView *i0_srv, ID3D11ShaderResourceView *i1_srv,
-                            float phase, bool hud_protect, ID3D11UnorderedAccessView *target_uav, bool run_filter) {
+                            float phase, bool hud_protect, ID3D11UnorderedAccessView *target_uav, bool run_filter,
+                            float hdr_scale = 1.0f, bool use_hud_hist = false) {
     ctx->CSSetConstantBuffers(0, 1, cb.GetAddressOf());
     ctx->CSSetSamplers(0, 1, samp.GetAddressOf());
     if (run_filter) {
-      set_cb(ctx, w, h, w, h, phase, 0.5f, hud_protect, 0);
+      set_cb(ctx, fw, fh, w, h, phase, hdr_scale, hud_protect, 0);
+      ctx->CSSetShader(cs_down_rgb.Get(), nullptr, 0);
+      ctx->CSSetShaderResources(0, 1, &i0_srv);
+      ctx->CSSetUnorderedAccessViews(0, 1, flow_i0_uav.GetAddressOf(), nullptr);
+      ctx->Dispatch((fw + 15) / 16, (fh + 15) / 16, 1);
+      unbind(ctx);
+
+      ctx->CSSetShaderResources(0, 1, &i1_srv);
+      ctx->CSSetUnorderedAccessViews(0, 1, flow_i1_uav.GetAddressOf(), nullptr);
+      ctx->Dispatch((fw + 15) / 16, (fh + 15) / 16, 1);
+      unbind(ctx);
+
+      uint32_t prev_slot = aux_slot;
+      uint32_t next_slot = aux_slot ^ 1u;
+      set_cb(ctx, fw, fh, fw, fh, phase, hdr_scale, hud_protect, use_hud_hist ? 1u : 0u);
       ctx->CSSetShader(cs_filter.Get(), nullptr, 0);
-      ID3D11ShaderResourceView *fsrvs[3] = { i0_srv, i1_srv, flow_srv[0].Get() };
-      ID3D11UnorderedAccessView *fuavs[2] = { flow_filt_uav.Get(), aux_uav.Get() };
-      ctx->CSSetShaderResources(0, 3, fsrvs);
+      ID3D11ShaderResourceView *fsrvs[4] = { flow_i0_srv.Get(), flow_i1_srv.Get(), flow_srv[0].Get(), aux_srv[prev_slot].Get() };
+      ID3D11UnorderedAccessView *fuavs[2] = { flow_filt_uav.Get(), aux_uav[next_slot].Get() };
+      ctx->CSSetShaderResources(0, 4, fsrvs);
       ctx->CSSetUnorderedAccessViews(0, 2, fuavs, nullptr);
-      ctx->Dispatch((w + 15) / 16, (h + 15) / 16, 1);
+      ctx->Dispatch((fw + 15) / 16, (fh + 15) / 16, 1);
+      unbind(ctx);
+      aux_slot = next_slot;
+
+      set_cb(ctx, fw, fh, fw, fh, phase, hdr_scale, hud_protect, 0);
+      ctx->CSSetShader(cs_scene.Get(), nullptr, 0);
+      ID3D11ShaderResourceView *scsrvs[4] = { flow_i0_srv.Get(), flow_i1_srv.Get(), nullptr, aux_srv[aux_slot].Get() };
+      ctx->CSSetShaderResources(0, 4, scsrvs);
+      ctx->CSSetUnorderedAccessViews(0, 1, scene_uav.GetAddressOf(), nullptr);
+      ctx->Dispatch(1, 1, 1);
       unbind(ctx);
     }
-
-    set_cb(ctx, w, h, w, h, phase, 0.5f, hud_protect, 0);
-    ctx->CSSetShader(cs_scene.Get(), nullptr, 0);
-    ID3D11ShaderResourceView *scsrvs[4] = { i0_srv, i1_srv, nullptr, aux_srv.Get() };
-    ctx->CSSetShaderResources(0, 4, scsrvs);
-    ctx->CSSetUnorderedAccessViews(0, 1, scene_uav.GetAddressOf(), nullptr);
-    ctx->Dispatch(1, 1, 1);
-    unbind(ctx);
 
     const UINT zeros[4] = { 0u, 0u, 0u, 0u };
     ctx->ClearUnorderedAccessViewUint(splat_fwd_uav.Get(), zeros);
     ctx->ClearUnorderedAccessViewUint(splat_bwd_uav.Get(), zeros);
 
-    set_cb(ctx, sw, sh, w, h, phase, 0.5f, hud_protect, 0);
+    set_cb(ctx, fw, fh, fw, fh, phase, hdr_scale, hud_protect, 0);
     ctx->CSSetShader(cs_splat.Get(), nullptr, 0);
-    ID3D11ShaderResourceView *spssrvs[4] = { i0_srv, i1_srv, flow_filt_srv.Get(), aux_srv.Get() };
+    ID3D11ShaderResourceView *spssrvs[4] = { flow_i0_srv.Get(), flow_i1_srv.Get(), flow_filt_srv.Get(), aux_srv[aux_slot].Get() };
     ID3D11UnorderedAccessView *spuavs[4] = { nullptr, nullptr, splat_fwd_uav.Get(), splat_bwd_uav.Get() };
     ctx->CSSetShaderResources(0, 4, spssrvs);
     ctx->CSSetUnorderedAccessViews(0, 4, spuavs, nullptr);
-    ctx->Dispatch((sw + 15) / 16, (sh + 15) / 16, 1);
+    ctx->Dispatch((fw + 15) / 16, (fh + 15) / 16, 1);
     unbind(ctx);
 
     ctx->CSSetShader(cs_splat_res.Get(), nullptr, 0);
     ID3D11ShaderResourceView *rsrvs[8] = {
-      nullptr, nullptr, flow_filt_srv.Get(), nullptr,
+      nullptr, nullptr, flow_filt_srv.Get(), aux_srv[aux_slot].Get(),
       nullptr, nullptr, splat_fwd_srv.Get(), splat_bwd_srv.Get()
     };
+    ID3D11UnorderedAccessView *ruavs[2] = { splat_flow_uav.Get(), splat_aux_uav.Get() };
     ctx->CSSetShaderResources(0, 8, rsrvs);
-    ctx->CSSetUnorderedAccessViews(0, 1, splat_flow_uav.GetAddressOf(), nullptr);
-    ctx->Dispatch((sw + 15) / 16, (sh + 15) / 16, 1);
+    ctx->CSSetUnorderedAccessViews(0, 2, ruavs, nullptr);
+    ctx->Dispatch((fw + 15) / 16, (fh + 15) / 16, 1);
     unbind(ctx);
 
-    set_cb(ctx, w, h, sw, sh, phase, 0.5f, hud_protect, 0);
+    ctx->CSSetShader(cs_splat_smooth.Get(), nullptr, 0);
+    ID3D11ShaderResourceView *smsrvs[4] = { flow_i0_srv.Get(), nullptr, splat_flow_srv.Get(), splat_aux_srv.Get() };
+    ID3D11UnorderedAccessView *smuavs[2] = { splat_flow2_uav.Get(), splat_aux2_uav.Get() };
+    ctx->CSSetShaderResources(0, 4, smsrvs);
+    ctx->CSSetUnorderedAccessViews(0, 2, smuavs, nullptr);
+    ctx->Dispatch((fw + 15) / 16, (fh + 15) / 16, 1);
+    unbind(ctx);
+
+    set_cb(ctx, w, h, fw, fh, phase, hdr_scale, hud_protect, 0);
     ctx->CSSetShader(cs_synth.Get(), nullptr, 0);
     ID3D11ShaderResourceView *ssrvs[6] = {
-      i0_srv, i1_srv, flow_filt_srv.Get(), aux_srv.Get(), splat_flow_srv.Get(), scene_srv.Get()
+      i0_srv, i1_srv, splat_flow2_srv.Get(), splat_aux2_srv.Get(), nullptr, scene_srv.Get()
     };
     ctx->CSSetShaderResources(0, 6, ssrvs);
     ctx->CSSetUnorderedAccessViews(0, 1, &target_uav, nullptr);
@@ -2724,25 +2882,39 @@ struct FlowGpuPipeline {
     unbind(ctx);
   }
 
-  void run_compute_flow_only(ID3D11DeviceContext *ctx, ID3D11ShaderResourceView *i0_srv, ID3D11ShaderResourceView *i1_srv, bool hud_protect) {
+  void run_compute_flow_only(ID3D11DeviceContext *ctx, ID3D11ShaderResourceView *i0_srv, ID3D11ShaderResourceView *i1_srv,
+                             bool hud_protect, float hdr_scale = 1.0f, bool use_hud_hist = false) {
     ctx->CSSetConstantBuffers(0, 1, cb.GetAddressOf());
     ctx->CSSetSamplers(0, 1, samp.GetAddressOf());
 
-    set_cb(ctx, lw[0], lh[0], lw[0], lh[0], 0.5f, 0.5f, hud_protect, 0);
-    ctx->CSSetShader(cs_luma.Get(), nullptr, 0);
+    set_cb(ctx, fw, fh, w, h, 0.5f, hdr_scale, hud_protect, 0);
+    ctx->CSSetShader(cs_down_rgb.Get(), nullptr, 0);
     ctx->CSSetShaderResources(0, 1, &i0_srv);
+    ctx->CSSetUnorderedAccessViews(0, 1, flow_i0_uav.GetAddressOf(), nullptr);
+    ctx->Dispatch((fw + 15) / 16, (fh + 15) / 16, 1);
+    unbind(ctx);
+
+    ctx->CSSetShaderResources(0, 1, &i1_srv);
+    ctx->CSSetUnorderedAccessViews(0, 1, flow_i1_uav.GetAddressOf(), nullptr);
+    ctx->Dispatch((fw + 15) / 16, (fh + 15) / 16, 1);
+    unbind(ctx);
+
+    set_cb(ctx, lw[0], lh[0], lw[0], lh[0], 0.5f, hdr_scale, hud_protect, 0);
+    ctx->CSSetShader(cs_luma.Get(), nullptr, 0);
+    ID3D11ShaderResourceView *fi0 = flow_i0_srv.Get(), *fi1 = flow_i1_srv.Get();
+    ctx->CSSetShaderResources(0, 1, &fi0);
     ctx->CSSetUnorderedAccessViews(0, 1, pyr0_uav[0].GetAddressOf(), nullptr);
     ctx->Dispatch((lw[0] + 15) / 16, (lh[0] + 15) / 16, 1);
     unbind(ctx);
 
-    ctx->CSSetShaderResources(0, 1, &i1_srv);
+    ctx->CSSetShaderResources(0, 1, &fi1);
     ctx->CSSetUnorderedAccessViews(0, 1, pyr1_uav[0].GetAddressOf(), nullptr);
     ctx->Dispatch((lw[0] + 15) / 16, (lh[0] + 15) / 16, 1);
     unbind(ctx);
 
     ctx->CSSetShader(cs_down.Get(), nullptr, 0);
     for (int lv = 1; lv < 4; lv++) {
-      set_cb(ctx, lw[lv], lh[lv], lw[lv - 1], lh[lv - 1], 0.5f, 0.5f, hud_protect, 0);
+      set_cb(ctx, lw[lv], lh[lv], lw[lv - 1], lh[lv - 1], 0.5f, hdr_scale, hud_protect, 0);
       ctx->CSSetShaderResources(0, 1, pyr0_srv[lv - 1].GetAddressOf());
       ctx->CSSetUnorderedAccessViews(0, 1, pyr0_uav[lv].GetAddressOf(), nullptr);
       ctx->Dispatch((lw[lv] + 15) / 16, (lh[lv] + 15) / 16, 1);
@@ -2754,7 +2926,7 @@ struct FlowGpuPipeline {
       unbind(ctx);
     }
 
-    set_cb(ctx, lw[3], lh[3], lw[3], lh[3], 0.5f, 0.5f, hud_protect, 0);
+    set_cb(ctx, lw[3], lh[3], lw[3], lh[3], 0.5f, hdr_scale, hud_protect, 0);
     ctx->CSSetShader(cs_coarse.Get(), nullptr, 0);
     ID3D11ShaderResourceView *srvs2[2] = { pyr0_srv[3].Get(), pyr1_srv[3].Get() };
     ctx->CSSetShaderResources(0, 2, srvs2);
@@ -2764,7 +2936,7 @@ struct FlowGpuPipeline {
 
     ctx->CSSetShader(cs_refine.Get(), nullptr, 0);
     for (int lv = 2; lv >= 0; lv--) {
-      set_cb(ctx, lw[lv], lh[lv], lw[lv + 1], lh[lv + 1], 0.5f, 0.5f, hud_protect, 0);
+      set_cb(ctx, lw[lv], lh[lv], lw[lv + 1], lh[lv + 1], 0.5f, hdr_scale, hud_protect, 0);
       ID3D11ShaderResourceView *srvs3[3] = { pyr0_srv[lv].Get(), pyr1_srv[lv].Get(), flow_srv[lv + 1].Get() };
       ctx->CSSetShaderResources(0, 3, srvs3);
       ctx->CSSetUnorderedAccessViews(0, 1, flow_uav[lv].GetAddressOf(), nullptr);
@@ -2772,20 +2944,31 @@ struct FlowGpuPipeline {
       unbind(ctx);
     }
 
-    set_cb(ctx, w, h, w, h, 0.5f, 0.5f, hud_protect, 0);
+    uint32_t prev_slot = aux_slot;
+    uint32_t next_slot = aux_slot ^ 1u;
+    set_cb(ctx, fw, fh, fw, fh, 0.5f, hdr_scale, hud_protect, use_hud_hist ? 1u : 0u);
     ctx->CSSetShader(cs_filter.Get(), nullptr, 0);
-    ID3D11ShaderResourceView *fsrvs[3] = { i0_srv, i1_srv, flow_srv[0].Get() };
-    ID3D11UnorderedAccessView *fuavs[2] = { flow_filt_uav.Get(), aux_uav.Get() };
-    ctx->CSSetShaderResources(0, 3, fsrvs);
+    ID3D11ShaderResourceView *fsrvs[4] = { flow_i0_srv.Get(), flow_i1_srv.Get(), flow_srv[0].Get(), aux_srv[prev_slot].Get() };
+    ID3D11UnorderedAccessView *fuavs[2] = { flow_filt_uav.Get(), aux_uav[next_slot].Get() };
+    ctx->CSSetShaderResources(0, 4, fsrvs);
     ctx->CSSetUnorderedAccessViews(0, 2, fuavs, nullptr);
-    ctx->Dispatch((w + 15) / 16, (h + 15) / 16, 1);
+    ctx->Dispatch((fw + 15) / 16, (fh + 15) / 16, 1);
+    unbind(ctx);
+    aux_slot = next_slot;
+
+    set_cb(ctx, fw, fh, fw, fh, 0.5f, hdr_scale, hud_protect, 0);
+    ctx->CSSetShader(cs_scene.Get(), nullptr, 0);
+    ID3D11ShaderResourceView *scsrvs[4] = { flow_i0_srv.Get(), flow_i1_srv.Get(), nullptr, aux_srv[aux_slot].Get() };
+    ctx->CSSetShaderResources(0, 4, scsrvs);
+    ctx->CSSetUnorderedAccessViews(0, 1, scene_uav.GetAddressOf(), nullptr);
+    ctx->Dispatch(1, 1, 1);
     unbind(ctx);
   }
 
   void run_flow_and_synth(ID3D11DeviceContext *ctx, ID3D11ShaderResourceView *i0_srv, ID3D11ShaderResourceView *i1_srv,
                           float phase, bool hud_protect, ID3D11UnorderedAccessView *target_uav) {
-    run_compute_flow_only(ctx, i0_srv, i1_srv, hud_protect);
-    run_filter_and_synth(ctx, i0_srv, i1_srv, phase, hud_protect, target_uav, false);
+    run_compute_flow_only(ctx, i0_srv, i1_srv, hud_protect, 1.0f, false);
+    run_filter_and_synth(ctx, i0_srv, i1_srv, phase, hud_protect, target_uav, false, 1.0f, false);
   }
 
   void run_visualize(ID3D11DeviceContext *ctx, ID3D11ShaderResourceView *s0, ID3D11ShaderResourceView *s1,
@@ -2819,6 +3002,7 @@ struct FlowGpuPipeline {
 // Zero-copy Windows.Graphics.Capture (WGC) WinRT COM wrapper.
 class WgcCaptureSession {
 public:
+  ~WgcCaptureSession() { stop(); }
   bool start_item(ID3D11Device *dev, ComPtr<ABI::Windows::Graphics::Capture::IGraphicsCaptureItem> item, bool hdr_fp16, bool capture_cursor) {
     if (!dev || !item) return false;
     typedef HRESULT (WINAPI *PFN_CreateDirect3D11DeviceFromDXGIDevice)(IDXGIDevice *, IInspectable **);
@@ -2844,7 +3028,20 @@ public:
     fmt_ = hdr_fp16
       ? ABI::Windows::Graphics::DirectX::DirectXPixelFormat_R16G16B16A16Float
       : ABI::Windows::Graphics::DirectX::DirectXPixelFormat_B8G8R8A8UIntNormalized;
-    if (FAILED(pool_statics->CreateFreeThreaded(rt_device_.Get(), fmt_, 2, sz, &pool_))) { stop(); return false; }
+    if (FAILED(pool_statics->CreateFreeThreaded(rt_device_.Get(), fmt_, 3, sz, &pool_))) { stop(); return false; }
+    if (!frame_ev_) frame_ev_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    if (frame_ev_) {
+      ResetEvent(frame_ev_);
+      auto cb = Microsoft::WRL::Callback<ABI::Windows::Foundation::ITypedEventHandler<
+        ABI::Windows::Graphics::Capture::Direct3D11CaptureFramePool *, IInspectable *>>(
+        [ev = frame_ev_](ABI::Windows::Graphics::Capture::IDirect3D11CaptureFramePool *, IInspectable *) -> HRESULT {
+          SetEvent(ev);
+          return S_OK;
+        });
+      if (SUCCEEDED(pool_->add_FrameArrived(cb.Get(), &frame_token_))) {
+        has_token_ = true;
+      }
+    }
     if (FAILED(pool_->CreateCaptureSession(item_.Get(), &session_))) { stop(); return false; }
 
     ComPtr<ABI::Windows::Graphics::Capture::IGraphicsCaptureSession2> s2;
@@ -2901,7 +3098,7 @@ public:
       if ((uint32_t)csz.Width != width_ || (uint32_t)csz.Height != height_) {
         width_ = (uint32_t)csz.Width;
         height_ = (uint32_t)csz.Height;
-        pool_->Recreate(rt_device_.Get(), fmt_, 2, csz);
+        pool_->Recreate(rt_device_.Get(), fmt_, 3, csz);
       }
     }
     ComPtr<ABI::Windows::Graphics::DirectX::Direct3D11::IDirect3DSurface> surf;
@@ -2916,8 +3113,20 @@ public:
     return true;
   }
 
+  void wait_for_frame(DWORD timeout_ms) {
+    if (frame_ev_) {
+      MsgWaitForMultipleObjectsEx(1, &frame_ev_, timeout_ms, QS_ALLINPUT, MWMO_ALERTABLE);
+    } else {
+      Sleep(1);
+    }
+  }
+
   void stop() {
     active_ = false;
+    if (pool_ && has_token_) {
+      pool_->remove_FrameArrived(frame_token_);
+      has_token_ = false;
+    }
     if (session_) {
       ComPtr<ABI::Windows::Foundation::IClosable> c;
       if (SUCCEEDED(session_.As(&c))) c->Close();
@@ -2928,6 +3137,10 @@ public:
       if (SUCCEEDED(pool_.As(&c))) c->Close();
       pool_.Reset();
     }
+    if (frame_ev_) {
+      CloseHandle(frame_ev_);
+      frame_ev_ = nullptr;
+    }
     item_.Reset();
     rt_device_.Reset();
   }
@@ -2936,6 +3149,9 @@ public:
 
 private:
   bool active_ = false;
+  bool has_token_ = false;
+  EventRegistrationToken frame_token_ = {};
+  HANDLE frame_ev_ = nullptr;
   uint32_t width_ = 0, height_ = 0;
   ABI::Windows::Graphics::DirectX::DirectXPixelFormat fmt_ =
     ABI::Windows::Graphics::DirectX::DirectXPixelFormat_B8G8R8A8UIntNormalized;
@@ -3118,7 +3334,7 @@ static bool load_or_compile_core_shaders(
     if (n == 0 || n >= MAX_PATH) return L"";
     std::wstring dir = std::wstring(base) + L"\\PrismScale";
     CreateDirectoryW(dir.c_str(), nullptr);
-    return dir + L"\\upscale_core_v2.cso";
+    return dir + L"\\upscale_core_v3.cso";
   };
   {
     std::lock_guard<std::mutex> lk(mu);
@@ -3250,7 +3466,7 @@ static bool dispatch_and_readback(
 ) {
   D3D11_MAPPED_SUBRESOURCE mapped = {};
   if (FAILED(ctx->Map(cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return false;
-  ScaleConstants sc = { sw, sh, dw, dh, sharpness, split_pos, split_on ? 1u : 0u, algo_mode };
+  ScaleConstants sc = { sw, sh, dw, dh, sharpness, split_pos, split_on ? 1u : 0u, algo_mode, 1.0f, 0u, 0u, 0u };
   memcpy(mapped.pData, &sc, sizeof sc);
   ctx->Unmap(cb, 0);
 
@@ -3689,6 +3905,17 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
   }
   bool ov_shown = false;
 
+  struct ScopedThreadPrio {
+    int prev = THREAD_PRIORITY_NORMAL;
+    ScopedThreadPrio() {
+      prev = GetThreadPriority(GetCurrentThread());
+      SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+    }
+    ~ScopedThreadPrio() {
+      SetThreadPriority(GetCurrentThread(), prev);
+    }
+  } thread_prio_guard;
+
   ComPtr<IDXGIDevice> dxgiDev;
   ComPtr<IDXGIAdapter> adapter;
   ComPtr<IDXGIFactory2> fac2;
@@ -3701,6 +3928,9 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
   DXGI_FORMAT sc_fmt = use_hdr ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_R8G8B8A8_UNORM;
   if (SUCCEEDED(dev.As(&dxgiDev)) && SUCCEEDED(dxgiDev->GetAdapter(&adapter)) &&
       SUCCEEDED(adapter->GetParent(IID_PPV_ARGS(&fac2)))) {
+    if (FAILED(dxgiDev->SetGPUThreadPriority(5))) {
+      dxgiDev->SetGPUThreadPriority(2);
+    }
     if (SUCCEEDED(fac2.As(&fac5))) {
       fac5->CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING, &allow_tearing, sizeof allow_tearing);
     }
@@ -3713,7 +3943,7 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
         sd.Format = fmt;
         sd.SampleDesc.Count = 1;
         sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-        sd.BufferCount = 3;
+        sd.BufferCount = fg_enabled ? 4u : 3u;
         sd.Scaling = DXGI_SCALING_STRETCH;
         sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
         sd.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
@@ -3767,7 +3997,7 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
         sd.Format = fmt;
         sd.SampleDesc.Count = 1;
         sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-        sd.BufferCount = 3;
+        sd.BufferCount = fg_enabled ? 4u : 3u;
         sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
         sd.Flags = (with_wait ? DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT : 0u) |
                    ((with_tear && allow_tearing) ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0u);
@@ -3789,7 +4019,7 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
       if (!tear_enabled) allow_tearing = FALSE;
     }
     if (sc1 && SUCCEEDED(sc1.As(&sc2))) {
-      UINT max_lat = fg_enabled ? 3u : (UINT)max(1, min(3, cfg.max_latency));
+      UINT max_lat = fg_enabled ? 4u : (UINT)max(1, min(3, cfg.max_latency));
       sc2->SetMaximumFrameLatency(max_lat);
       wait_obj = sc2->GetFrameLatencyWaitableObject();
     }
@@ -3820,14 +4050,16 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
       int fscale = max(35, min(100, cfg.fg_flow_scale));
       uint32_t ofw = min(dst_w, max(640u, (dst_w * (uint32_t)fscale) / 100u));
       uint32_t ofh = min(dst_h, max(360u, (dst_h * (uint32_t)fscale) / 100u));
-      uint32_t max_ofw = (cfg.fg_quality == "quality") ? 1600u : 1280u;
+      uint32_t max_ofw = (cfg.fg_quality == "quality") ? 1600u : ((cfg.fg_quality == "performance") ? 960u : 1280u);
       if (ofw > max_ofw) { ofh = (uint32_t)((uint64_t)ofh * max_ofw / ofw); ofw = max_ofw; }
-      NV_OF_PERF_LEVEL pl = (cfg.fg_quality == "quality") ? NV_OF_PERF_LEVEL_MEDIUM : NV_OF_PERF_LEVEL_FAST;
-      bool pref_grid4 = (cfg.fg_quality == "performance");
+      NV_OF_PERF_LEVEL pl = (cfg.fg_quality == "performance") ? NV_OF_PERF_LEVEL_FAST : NV_OF_PERF_LEVEL_MEDIUM;
+      bool pref_grid4 = false;
       use_nvofa = nvofa_pipe.init(dev.Get(), ctx.Get(), ofw, ofh, pl, pref_grid4);
     }
+    uint32_t fg_fw = use_nvofa ? nvofa_pipe.grid_w : min(640u, dst_w / 2u);
+    uint32_t fg_fh = use_nvofa ? nvofa_pipe.grid_h : min(360u, dst_h / 2u);
     bool fg_sh_ok = fg_tex_ok && flow_pipe.init_shaders(dev.Get(), &g_engine.running, use_nvofa);
-    bool fg_sz_ok = fg_sh_ok && flow_pipe.ensure_size(dev.Get(), dst_w, dst_h, work_fmt, true, !use_nvofa);
+    bool fg_sz_ok = fg_sh_ok && flow_pipe.ensure_size(dev.Get(), dst_w, dst_h, work_fmt, true, !use_nvofa, fg_fw, fg_fh);
     if (!fg_sz_ok && g_engine.running.load()) {
       uint64_t free_now = query_free_vram_mb(dev.Get());
       char zh[384], en[384];
@@ -4043,7 +4275,7 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
       fence_armed[fence_slot] = false;
       if (!g_engine.running.load()) break;
     }
-    if (wait_obj) {
+    if (wait_obj && !fg_enabled) {
       MsgWaitForMultipleObjectsEx(1, &wait_obj, 8, QS_ALLINPUT, MWMO_ALERTABLE);
       pump_thread_messages();
     }
@@ -4056,15 +4288,17 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
 
     double wgc_ts_ms = -1.0;
     if (wgc_ok && wgc.try_acquire(wgc_holder, wgc_frame, sw, sh, &wgc_ts_ms) && wgc_frame) {
-      for (int drain = 0; drain < 2; drain++) {
-        ComPtr<ABI::Windows::Graphics::Capture::IDirect3D11CaptureFrame> nh;
-        ComPtr<ID3D11Texture2D> nf;
-        uint32_t nw = 0, nhh = 0;
-        double nts = -1.0;
-        if (wgc.try_acquire(nh, nf, nw, nhh, &nts) && nf) {
-          wgc_holder = nh; wgc_frame = nf; sw = nw; sh = nhh; wgc_ts_ms = nts;
-        } else {
-          break;
+      if (!fg_enabled) {
+        for (int drain = 0; drain < 2; drain++) {
+          ComPtr<ABI::Windows::Graphics::Capture::IDirect3D11CaptureFrame> nh;
+          ComPtr<ID3D11Texture2D> nf;
+          uint32_t nw = 0, nhh = 0;
+          double nts = -1.0;
+          if (wgc.try_acquire(nh, nf, nw, nhh, &nts) && nf) {
+            wgc_holder = nh; wgc_frame = nf; sw = nw; sh = nhh; wgc_ts_ms = nts;
+          } else {
+            break;
+          }
         }
       }
       dev->CreateShaderResourceView(wgc_frame.Get(), nullptr, &frame_srv);
@@ -4154,7 +4388,12 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
           continue;
         }
       }
-      Sleep(1);
+      if (wgc_ok) {
+        wgc.wait_for_frame(4);
+        pump_thread_messages();
+      } else {
+        Sleep(1);
+      }
       continue;
     }
 
@@ -4163,7 +4402,12 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
     double t_cap = now_cap - t0;
     double dt_cap = (wgc_ts_ms > 0.0 && last_wgc_ts > 0.0) ? (wgc_ts_ms - last_wgc_ts) : (now_cap - last_cap_ts);
     if (dt_cap > 2.0 && dt_cap < 150.0) {
-      ema_cap_dt = (total_cap_frames == 0) ? dt_cap : (ema_cap_dt * 0.75 + dt_cap * 0.25);
+      if (total_cap_frames <= 3) {
+        ema_cap_dt = (total_cap_frames == 0) ? dt_cap : (ema_cap_dt * 0.5 + dt_cap * 0.5);
+      } else {
+        double clamped_dt = max(ema_cap_dt * 0.65, min(ema_cap_dt * 1.45, dt_cap));
+        ema_cap_dt = ema_cap_dt * 0.80 + clamped_dt * 0.20;
+      }
     }
     if (wgc_ts_ms > 0.0) last_wgc_ts = wgc_ts_ms;
     last_cap_ts = now_cap;
@@ -4254,7 +4498,7 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
           artcnn_checked_h = cur_in_h;
         }
         bool is_last = (si + 1 == cfg.stages.size());
-        float hscale = (use_hdr && wgc_is_fp16) ? max(2.0f, (float)(sdr_white_nits / 80.0) * 1.5f) : 1.0f;
+        float hscale = (use_hdr && wgc_is_fp16) ? max(1.0f, (float)(sdr_white_nits / 80.0)) : 1.0f;
         bool ok = artcnn_pipe.dispatch(
           dev.Get(), ctx.Get(), cur_in, out_u,
           cur_in_w, cur_in_h, dst_w, dst_h, st.param_a,
@@ -4293,9 +4537,11 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
           bool is_last = (si + 1 == cfg.stages.size());
           uint32_t mode = algo_code_of(st.kind) | ((cfg.fit_mode == "fullscreen") ? 0x100u : 0u);
           float sh = st.param_a;
+          float s_hscale = (use_hdr && wgc_is_fp16) ? max(1.0f, (float)(sdr_white_nits / 80.0)) : 1.0f;
           ScaleConstants sc = {
             cur_in_w, cur_in_h, dst_w, dst_h, sh,
-            g_engine.split_pos.load(), (is_last && !beauty_enabled && g_engine.split_on.load()) ? 1u : 0u, mode
+            g_engine.split_pos.load(), (is_last && !beauty_enabled && g_engine.split_on.load()) ? 1u : 0u, mode,
+            s_hscale, 0u, 0u, 0u
           };
           memcpy(cm.pData, &sc, sizeof sc);
           ctx->Unmap(cb.Get(), 0);
@@ -4501,75 +4747,57 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
       ctx->CopyResource(curr_tex.Get(), final_tex);
       if (has_prev) {
         double tf0 = ps_now_ms();
+        float of_hscale = (use_hdr && wgc_is_fp16) ? max(1.0f, (float)(sdr_white_nits / 80.0)) : 1.0f;
         bool flow_ready = false;
         if (use_nvofa) {
-          float of_hscale = (use_hdr && wgc_is_fp16) ? max(1.0f, (float)(sdr_white_nits / 80.0)) : 1.0f;
-          flow_ready = nvofa_pipe.execute_into_flow0(ctx.Get(), prev_srv.Get(), curr_srv.Get(), flow_pipe.flow_uav[0].Get(), dst_w, dst_h, use_hdr && wgc_is_fp16, false, of_hscale);
+          flow_ready = nvofa_pipe.execute_into_flow0(ctx.Get(), prev_srv.Get(), curr_srv.Get(), flow_pipe.flow_uav[0].Get(), flow_pipe.fw, flow_pipe.fh, use_hdr && wgc_is_fp16, false, of_hscale);
         }
         if (!flow_ready) {
           if (flow_pipe.init_shaders(dev.Get(), &g_engine.running, false)) {
-            flow_pipe.ensure_size(dev.Get(), dst_w, dst_h, work_fmt, true, true);
-            flow_pipe.run_compute_flow_only(ctx.Get(), prev_srv.Get(), curr_srv.Get(), cfg.fg_hud_protect);
+            flow_pipe.ensure_size(dev.Get(), dst_w, dst_h, work_fmt, true, true, flow_pipe.fw, flow_pipe.fh);
+            flow_pipe.run_compute_flow_only(ctx.Get(), prev_srv.Get(), curr_srv.Get(), cfg.fg_hud_protect, of_hscale, true);
           }
         }
 
         double span = max(4.0, min(85.0, ema_cap_dt));
-        double min_step = max(2.5, (1000.0 / (double)max(60, mon_hz)) * 0.85);
+        double min_step = max(2.0, (1000.0 / (double)max(60, mon_hz)) * 0.78);
         int total_out = 2;
         if (cfg.fg_mode == "adaptive") {
           int eff_hz = (cfg.fg_target_fps > 30) ? min(cfg.fg_target_fps, max(60, mon_hz)) : max(60, mon_hz);
           double target_dt = 1000.0 / (double)max(60, min(360, eff_hz));
           int want_out = (int)llround(span / target_dt);
-          total_out = max(2, min(8, want_out));
+          total_out = max(2, min(10, want_out));
         } else {
           total_out = max(2, min(4, cfg.fg_multiplier));
         }
 
-        float ph1 = 1.0f / (float)total_out;
-        flow_pipe.run_filter_and_synth(ctx.Get(), prev_srv.Get(), curr_srv.Get(), ph1, cfg.fg_hud_protect, flow_pipe.synth_uav.Get(), true);
-        if (fg_sync_query) {
-          ctx->End(fg_sync_query.Get());
+        double ideal_step = span / (double)total_out;
+        double anchor = (last_present_ms > 0.0) ? last_present_ms : (now_cap - ideal_step);
+        if (anchor < now_cap - ideal_step * 1.25) anchor = now_cap - ideal_step * 0.5;
+        double deadline = now_cap + span * 0.96;
+        double step = (deadline - anchor) / (double)total_out;
+        step = max(min_step, min(ideal_step * 1.04, max(ideal_step * 0.80, step)));
+        double slot_t = anchor;
+
+        for (int k = 1; k < total_out && g_engine.running.load(); k++) {
+          float ph = (float)k / (float)total_out;
+          flow_pipe.run_filter_and_synth(ctx.Get(), prev_srv.Get(), curr_srv.Get(), ph, cfg.fg_hud_protect, flow_pipe.synth_uav.Get(), (k == 1) && flow_ready, of_hscale, true);
           ctx->Flush();
-          BOOL qdone = FALSE;
-          double qw0 = ps_now_ms();
-          while (g_engine.running.load() &&
-                 ctx->GetData(fg_sync_query.Get(), &qdone, sizeof qdone, 0) == S_FALSE) {
+          slot_t += step;
+          if (slot_t > ps_now_ms()) {
+            qpc_pace_until(slot_t, &hrt);
             pump_thread_messages();
-            if (check_emergency_stop()) { g_engine.running = false; break; }
-            if (ps_now_ms() - qw0 < 3.0) SwitchToThread();
-            else hrt.sleep_us(400);
           }
+          if (!g_engine.running.load() || check_emergency_stop()) { g_engine.running = false; break; }
+          present_srv_to_swapchain(flow_pipe.synth_srv.Get(), true, ph);
         }
         if (g_engine.running.load()) {
-          present_srv_to_swapchain(flow_pipe.synth_srv.Get(), true, ph1);
-          double t_p1 = last_present_ms;
-          double ideal_step = span / (double)total_out;
-          double rem_budget = max(min_step, (now_cap + span * 0.94) - t_p1);
-          int rem_slots = total_out - 1;
-          int fit_rem = max(1, (int)floor(rem_budget / min_step));
-          if (rem_slots > fit_rem) rem_slots = fit_rem;
-          int eff_total = rem_slots + 1;
-          double step = max(min_step, min(ideal_step, rem_budget / (double)rem_slots));
-
-          for (int k = 2; k < eff_total && g_engine.running.load(); k++) {
-            float ph = (float)k / (float)eff_total;
-            flow_pipe.run_filter_and_synth(ctx.Get(), prev_srv.Get(), curr_srv.Get(), ph, cfg.fg_hud_protect, flow_pipe.synth_uav.Get(), false);
-            double target_t = last_present_ms + step;
-            if (target_t > ps_now_ms()) {
-              qpc_pace_until(target_t, &hrt);
-              pump_thread_messages();
-            }
-            if (!g_engine.running.load() || check_emergency_stop()) { g_engine.running = false; break; }
-            present_srv_to_swapchain(flow_pipe.synth_srv.Get(), true, ph);
+          slot_t += step;
+          if (slot_t > ps_now_ms()) {
+            qpc_pace_until(slot_t, &hrt);
+            pump_thread_messages();
           }
-          if (g_engine.running.load()) {
-            double curr_target = last_present_ms + step;
-            if (curr_target > ps_now_ms()) {
-              qpc_pace_until(curr_target, &hrt);
-              pump_thread_messages();
-            }
-            if (g_engine.running.load()) present_srv_to_swapchain(curr_srv.Get(), false, 1.0f);
-          }
+          if (g_engine.running.load()) present_srv_to_swapchain(curr_srv.Get(), false, 1.0f);
         }
         t_flow = ps_now_ms() - tf0;
       } else {
@@ -5511,10 +5739,10 @@ extern "C" moonbit_bytes_t ps_engine_fg_preview_png(moonbit_bytes_t mode_mb, int
     fp.run_visualize(ctx.Get(), off_srv.Get(), fp.synth_srv.Get(), nullptr, nullptr, nullptr, 4, (float)split_pos);
   } else {
     fp.run_flow_and_synth(ctx.Get(), s0.Get(), s1.Get(), 0.5f, hud_protect != 0, fp.synth_uav.Get());
-    if (mode == "quad") fp.run_visualize(ctx.Get(), s0.Get(), s1.Get(), fp.synth_srv.Get(), fp.flow_filt_srv.Get(), fp.aux_srv.Get(), 3, (float)split_pos);
-    else if (mode == "flow") fp.run_visualize(ctx.Get(), s0.Get(), s1.Get(), fp.flow_filt_srv.Get(), fp.aux_srv.Get(), nullptr, 1, (float)split_pos);
-    else if (mode == "hud_mask") fp.run_visualize(ctx.Get(), s0.Get(), s1.Get(), fp.flow_filt_srv.Get(), fp.aux_srv.Get(), nullptr, 2, (float)split_pos);
-    else fp.run_visualize(ctx.Get(), s0.Get(), s1.Get(), fp.synth_srv.Get(), fp.aux_srv.Get(), nullptr, 0, (float)split_pos);
+    if (mode == "quad") fp.run_visualize(ctx.Get(), s0.Get(), s1.Get(), fp.synth_srv.Get(), fp.flow_filt_srv.Get(), fp.cur_aux_srv(), 3, (float)split_pos);
+    else if (mode == "flow") fp.run_visualize(ctx.Get(), s0.Get(), s1.Get(), fp.flow_filt_srv.Get(), fp.cur_aux_srv(), nullptr, 1, (float)split_pos);
+    else if (mode == "hud_mask") fp.run_visualize(ctx.Get(), s0.Get(), s1.Get(), fp.flow_filt_srv.Get(), fp.cur_aux_srv(), nullptr, 2, (float)split_pos);
+    else fp.run_visualize(ctx.Get(), s0.Get(), s1.Get(), fp.synth_srv.Get(), fp.cur_aux_srv(), nullptr, 0, (float)split_pos);
   }
 
   std::vector<uint8_t> out_rgba, png;
@@ -5626,28 +5854,31 @@ extern "C" moonbit_bytes_t ps_engine_bench_fg(moonbit_bytes_t out_dir_mb, int32_
   if (nvofa.init(dev.Get(), ctx.Get(), w, h, NV_OF_PERF_LEVEL_MEDIUM)) {
     nvofa_grid = nvofa.grid_size;
     nvofa_max_ver = nvofa.max_api_ver;
-    if (nvofa.execute_into_flow0(ctx.Get(), s0.Get(), s1.Get(), fp.flow_uav[0].Get(), w, h, false, true)) {
-      fp.run_filter_and_synth(ctx.Get(), s0.Get(), s1.Get(), 0.5f, true, fp.synth_uav.Get(), true);
+    FlowGpuPipeline fp_nv;
+    if (fp_nv.init_shaders(dev.Get(), nullptr, false) &&
+        fp_nv.ensure_size(dev.Get(), w, h, DXGI_FORMAT_R8G8B8A8_UNORM, false, false, nvofa.grid_w, nvofa.grid_h) &&
+        nvofa.execute_into_flow0(ctx.Get(), s0.Get(), s1.Get(), fp_nv.flow_uav[0].Get(), fp_nv.fw, fp_nv.fh, false, true)) {
+      fp_nv.run_filter_and_synth(ctx.Get(), s0.Get(), s1.Get(), 0.5f, true, fp_nv.synth_uav.Get(), true);
       ctx->Flush();
       double t0_nv = ps_now_ms();
       const int nv_iters = 12;
       bool all_ok = true;
       for (int i = 0; i < nv_iters; i++) {
-        if (!nvofa.execute_into_flow0(ctx.Get(), s0.Get(), s1.Get(), fp.flow_uav[0].Get(), w, h, false, true)) {
+        if (!nvofa.execute_into_flow0(ctx.Get(), s0.Get(), s1.Get(), fp_nv.flow_uav[0].Get(), fp_nv.fw, fp_nv.fh, false, true)) {
           all_ok = false; break;
         }
-        fp.run_filter_and_synth(ctx.Get(), s0.Get(), s1.Get(), 0.5f, true, fp.synth_uav.Get(), true);
+        fp_nv.run_filter_and_synth(ctx.Get(), s0.Get(), s1.Get(), 0.5f, true, fp_nv.synth_uav.Get(), true);
       }
       ctx->Flush();
-      fp.readback_rgba(ctx.Get(), fp.synth_tex.Get(), px_nvofa);
+      fp_nv.readback_rgba(ctx.Get(), fp_nv.synth_tex.Get(), px_nvofa);
       ms_nvofa = (ps_now_ms() - t0_nv) / (double)nv_iters;
       if (all_ok && !px_nvofa.empty()) {
         nvofa_executed = true;
         compute_fg_region_psnr(px_nvofa, fgt, f0, f1, w, h, nv_all, nv_mot, nv_hud);
         if (!out_dir.empty()) {
           std::vector<uint8_t> vis_px;
-          fp.run_visualize(ctx.Get(), s0.Get(), s1.Get(), fp.synth_srv.Get(), fp.flow_filt_srv.Get(), fp.aux_srv.Get(), 3, 0.5f);
-          if (fp.readback_rgba(ctx.Get(), fp.vis_tex.Get(), vis_px)) {
+          fp_nv.run_visualize(ctx.Get(), s0.Get(), s1.Get(), fp_nv.synth_srv.Get(), fp_nv.flow_filt_srv.Get(), fp_nv.cur_aux_srv(), 3, 0.5f);
+          if (fp_nv.readback_rgba(ctx.Get(), fp_nv.vis_tex.Get(), vis_px)) {
             nvofa_path = out_dir + "/win-fg-nvofa-quad.png";
             save_png_file(nvofa_path, vis_px.data(), w, h);
           }
@@ -5661,7 +5892,7 @@ extern "C" moonbit_bytes_t ps_engine_bench_fg(moonbit_bytes_t out_dir_mb, int32_
   if (!out_dir.empty()) {
     fp.run_flow_and_synth(ctx.Get(), s0.Get(), s1.Get(), 0.5f, true, fp.synth_uav.Get());
     std::vector<uint8_t> vis_px;
-    fp.run_visualize(ctx.Get(), s0.Get(), s1.Get(), fp.synth_srv.Get(), fp.flow_filt_srv.Get(), fp.aux_srv.Get(), 3, 0.5f);
+    fp.run_visualize(ctx.Get(), s0.Get(), s1.Get(), fp.synth_srv.Get(), fp.flow_filt_srv.Get(), fp.cur_aux_srv(), 3, 0.5f);
     if (fp.readback_rgba(ctx.Get(), fp.vis_tex.Get(), vis_px)) {
       quad_path = out_dir + "/win-fg-quad.png";
       save_png_file(quad_path, vis_px.data(), w, h);
