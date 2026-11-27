@@ -3,6 +3,7 @@
 #include <d3d11_4.h>
 #include <d3dcompiler.h>
 #include <dxgi1_6.h>
+#include <dcomp.h>
 #include <dwmapi.h>
 #include <wincodec.h>
 #include <roapi.h>
@@ -447,14 +448,73 @@ void CSHdrNorm(uint3 id : SV_DispatchThreadID) {
 }
 )HLSL";
 
+static const char *kHlslQaRecSource = R"HLSL(
+Texture2D<float4> origTex : register(t0);
+Texture2D<float4> outTex  : register(t1);
+RWTexture2D<float4> recTex : register(u0);
+SamplerState linSamp : register(s0);
+
+cbuffer QaRecParams : register(b0) {
+  uint rec_w; uint rec_h; uint src_w; uint src_h;
+  uint dst_w; uint dst_h; uint flags; float inv_white;
+  float crop_u0; float crop_v0; float crop_u1; float crop_v1;
+};
+
+float3 rec_to_srgb(float3 c, bool is_fp16) {
+  if (!is_fp16) return saturate(c);
+  return pow(saturate(max(c, 0.0) * inv_white), 1.0 / 2.2);
+}
+
+[numthreads(16, 16, 1)]
+void CSQaRec(uint3 id : SV_DispatchThreadID) {
+  if (id.x >= rec_w || id.y >= rec_h) return;
+  uint hw = rec_w >> 1;
+  bool wipe = (flags & 8u) != 0u;
+  if (abs((int)id.x - (int)hw) <= 1) {
+    recTex[id.xy] = float4(0.24, 0.80, 1.0, 1.0);
+    return;
+  }
+  bool is_right = (id.x >= hw);
+  float2 luv = wipe
+    ? float2(((float)id.x + 0.5) / (float)rec_w, ((float)id.y + 0.5) / (float)rec_h)
+    : float2(((float)(is_right ? (id.x - hw) : id.x) + 0.5) / (float)hw, ((float)id.y + 0.5) / (float)rec_h);
+  float2 duv = float2(lerp(crop_u0, crop_u1, luv.x), lerp(crop_v0, crop_v1, luv.y));
+  if (is_right) {
+    float3 c = outTex.SampleLevel(linSamp, duv, 0).rgb;
+    recTex[id.xy] = float4(rec_to_srgb(c, (flags & 2u) != 0u), 1.0);
+    return;
+  }
+  float2 suv = duv;
+  if ((flags & 4u) == 0u) {
+    float src_ar = (float)src_w / max(1.0, (float)src_h);
+    float dst_ar = (float)dst_w / max(1.0, (float)dst_h);
+    if (abs(src_ar - dst_ar) > 0.02) {
+      float2 fit_scale = (src_ar > dst_ar) ? float2(1.0, src_ar / dst_ar) : float2(dst_ar / src_ar, 1.0);
+      suv = (suv - 0.5) * fit_scale + 0.5;
+      if (suv.x < 0.0 || suv.x > 1.0 || suv.y < 0.0 || suv.y > 1.0) {
+        recTex[id.xy] = float4(0.0, 0.0, 0.0, 1.0);
+        return;
+      }
+    }
+  }
+  float3 c = origTex.SampleLevel(linSamp, suv, 0).rgb;
+  recTex[id.xy] = float4(rec_to_srgb(c, (flags & 1u) != 0u), 1.0);
+}
+)HLSL";
+
 static const char *kHlslFlowSource = R"HLSL(
 Texture2D<float4> tex0 : register(t0);
 Texture2D<float4> tex1 : register(t1);
 Texture2D<float4> tex2 : register(t2);
 Texture2D<float4> tex3 : register(t3);
 Texture2D<float4> tex4 : register(t4);
+Texture2D<float4> tex5 : register(t5);
+Texture2D<uint> utex0 : register(t6);
+Texture2D<uint> utex1 : register(t7);
 RWTexture2D<float4> outTex : register(u0);
 RWTexture2D<float4> outAux : register(u1);
+RWTexture2D<uint> outU0 : register(u2);
+RWTexture2D<uint> outU1 : register(u3);
 SamplerState linSamp : register(s0);
 
 cbuffer FlowParams : register(b0) {
@@ -759,6 +819,217 @@ void try_flow_cand(float2 uv, float2 v, float bias, float t, float2 inv, inout f
   }
 }
 
+groupshared float gs_diff[256];
+groupshared float gs_hi[256];
+groupshared float gs_occ[256];
+
+[numthreads(16, 16, 1)]
+void CSSceneCheck(uint3 id : SV_DispatchThreadID) {
+  uint tid = id.y * 16u + id.x;
+  float2 uv = (float2(id.xy) + 0.5) / 16.0;
+  float3 c0 = flow_tm(tex0.SampleLevel(linSamp, uv, 0).rgb);
+  float3 c1 = flow_tm(tex1.SampleLevel(linSamp, uv, 0).rgb);
+  float d = length(c1 - c0);
+  float4 aux = tex3.SampleLevel(linSamp, uv, 0);
+  gs_diff[tid] = d;
+  gs_hi[tid] = (d > 0.14) ? 1.0 : 0.0;
+  gs_occ[tid] = max(aux.g, aux.b);
+  GroupMemoryBarrierWithGroupSync();
+  for (uint s = 128u; s > 0u; s >>= 1u) {
+    if (tid < s) {
+      gs_diff[tid] += gs_diff[tid + s];
+      gs_hi[tid] += gs_hi[tid + s];
+      gs_occ[tid] += gs_occ[tid + s];
+    }
+    GroupMemoryBarrierWithGroupSync();
+  }
+  if (tid == 0u) {
+    float md = gs_diff[0] * (1.0 / 256.0);
+    float hf = gs_hi[0] * (1.0 / 256.0);
+    float mo = gs_occ[0] * (1.0 / 256.0);
+    float is_cut = ((md > 0.30 && hf > 0.68) || (md > 0.22 && mo > 0.48 && hf > 0.58) || (hf > 0.85 && md > 0.24)) ? 1.0 : 0.0;
+    outTex[uint2(0, 0)] = float4(md, hf, mo, is_cut);
+  }
+}
+
+[numthreads(16, 16, 1)]
+void CSFlowSplat(uint3 id : SV_DispatchThreadID) {
+  if (id.x >= width || id.y >= height) return;
+  int2 p_full = min(int2(id.xy) * 2, int2((int)prev_w - 1, (int)prev_h - 1));
+  float2 inv_full = 1.0 / float2(prev_w, prev_h);
+  float4 fl = tex2.Load(int3(p_full, 0));
+  float4 aux = tex3.Load(int3(p_full, 0));
+  float hud_f = (hud_protect != 0) ? aux.r : 0.0;
+
+  float2 vf = fl.xy;
+  float mf = length(vf);
+  if (mf < 320.0) {
+    float3 c0 = flow_tm(tex0.Load(int3(p_full, 0)).rgb);
+    float2 p1_uv = (float2(p_full) + 0.5 + vf) * inv_full;
+    float in_b = (p1_uv.x >= 0.0 && p1_uv.x <= 1.0 && p1_uv.y >= 0.0 && p1_uv.y <= 1.0) ? 1.0 : 0.0;
+    float3 c1 = flow_tm(tex1.SampleLevel(linSamp, saturate(p1_uv), 0).rgb);
+    float match_f = in_b * saturate(1.0 - length(c0 - c1) * 2.2);
+    float cons_f = 1.0 - aux.g;
+    float pf = (hud_f > 0.5)
+      ? 120.0
+      : ((cons_f > 0.40 && match_f > 0.38 && mf < 180.0)
+          ? (115.0 + clamp(mf * 1.15, 0.0, 88.0) + match_f * 34.0 + ((mf > 2.5) ? 14.0 : 0.0))
+          : (4.0 + match_f * 50.0 + clamp(mf * 0.15, 0.0, 18.0)));
+    uint prio_f = (uint)clamp(round(pf), 1.0, 255.0);
+    uint pack_f = (prio_f << 24) | ((id.y & 0xFFFu) << 12) | (id.x & 0xFFFu);
+    float2 qf = float2(id.xy) + vf * (0.5 * phase);
+    int2 bf = int2(floor(qf));
+    [unroll]
+    for (int dy = 0; dy <= 1; dy++) {
+      [unroll]
+      for (int dx = 0; dx <= 1; dx++) {
+        int2 d = bf + int2(dx, dy);
+        if (d.x >= 0 && d.y >= 0 && d.x < (int)width && d.y < (int)height) {
+          InterlockedMax(outU0[uint2(d)], pack_f);
+        }
+      }
+    }
+  }
+
+  float2 vb = fl.zw;
+  float mb = length(vb);
+  if (mb < 320.0) {
+    float3 c1 = flow_tm(tex1.Load(int3(p_full, 0)).rgb);
+    float2 p0_uv = (float2(p_full) + 0.5 + vb) * inv_full;
+    float in_b = (p0_uv.x >= 0.0 && p0_uv.x <= 1.0 && p0_uv.y >= 0.0 && p0_uv.y <= 1.0) ? 1.0 : 0.0;
+    float3 c0 = flow_tm(tex0.SampleLevel(linSamp, saturate(p0_uv), 0).rgb);
+    float match_b = in_b * saturate(1.0 - length(c1 - c0) * 2.2);
+    float cons_b = 1.0 - aux.b;
+    float pb = (hud_f > 0.5)
+      ? 120.0
+      : ((cons_b > 0.40 && match_b > 0.38 && mb < 180.0)
+          ? (115.0 + clamp(mb * 1.15, 0.0, 88.0) + match_b * 34.0 + ((mb > 2.5) ? 14.0 : 0.0))
+          : (4.0 + match_b * 50.0 + clamp(mb * 0.15, 0.0, 18.0)));
+    uint prio_b = (uint)clamp(round(pb), 1.0, 255.0);
+    uint pack_b = (prio_b << 24) | ((id.y & 0xFFFu) << 12) | (id.x & 0xFFFu);
+    float2 qb = float2(id.xy) + vb * (0.5 * (1.0 - phase));
+    int2 bb = int2(floor(qb));
+    [unroll]
+    for (int dy = 0; dy <= 1; dy++) {
+      [unroll]
+      for (int dx = 0; dx <= 1; dx++) {
+        int2 d = bb + int2(dx, dy);
+        if (d.x >= 0 && d.y >= 0 && d.x < (int)width && d.y < (int)height) {
+          InterlockedMax(outU1[uint2(d)], pack_b);
+        }
+      }
+    }
+  }
+}
+
+float2 decode_splat_fwd(uint pk, int2 lim_full) {
+  int2 s = int2((int)(pk & 0xFFFu), (int)((pk >> 12) & 0xFFFu));
+  return tex2.Load(int3(min(s * 2, lim_full), 0)).xy;
+}
+
+float2 decode_splat_bwd(uint pk, int2 lim_full) {
+  int2 s = int2((int)(pk & 0xFFFu), (int)((pk >> 12) & 0xFFFu));
+  return -tex2.Load(int3(min(s * 2, lim_full), 0)).zw;
+}
+
+[numthreads(16, 16, 1)]
+void CSFlowSplatResolve(uint3 id : SV_DispatchThreadID) {
+  if (id.x >= width || id.y >= height) return;
+  int2 p = int2(id.xy);
+  int2 lim = int2((int)width - 1, (int)height - 1);
+  int2 lim_full = int2((int)prev_w - 1, (int)prev_h - 1);
+
+  static const int2 dirs[8] = {
+    int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1),
+    int2(1, 1), int2(-1, 1), int2(1, -1), int2(-1, -1)
+  };
+  static const int radii[5] = { 1, 2, 4, 8, 14 };
+
+  uint pk_f = utex0.Load(int3(p, 0));
+  float2 vf = float2(0.0, 0.0);
+  if (pk_f != 0u) {
+    vf = decode_splat_fwd(pk_f, lim_full);
+    float2 nf_avg = float2(0.0, 0.0);
+    int nf_cnt = 0;
+    float min_nd = 1e9;
+    [unroll]
+    for (int di = 0; di < 4; di++) {
+      uint npk = utex0.Load(int3(clamp(p + dirs[di], int2(0, 0), lim), 0));
+      if (npk != 0u) {
+        float2 nv = decode_splat_fwd(npk, lim_full);
+        min_nd = min(min_nd, length(vf - nv));
+        nf_avg += nv;
+        nf_cnt++;
+      }
+    }
+    if (nf_cnt >= 3 && min_nd > 28.0) {
+      vf = nf_avg / (float)nf_cnt;
+    }
+  } else {
+    float best_m = 1e9;
+    bool found = false;
+    [unroll]
+    for (int ri = 0; ri < 5; ri++) {
+      if (found) break;
+      int rad = radii[ri];
+      [unroll]
+      for (int di = 0; di < 8; di++) {
+        int2 q = clamp(p + dirs[di] * rad, int2(0, 0), lim);
+        uint pk = utex0.Load(int3(q, 0));
+        if (pk != 0u) {
+          float2 cand = decode_splat_fwd(pk, lim_full);
+          float m = dot(cand, cand);
+          if (m < best_m) { best_m = m; vf = cand; found = true; }
+        }
+      }
+    }
+    if (!found) vf = tex2.Load(int3(min(p * 2, lim_full), 0)).xy;
+  }
+
+  uint pk_b = utex1.Load(int3(p, 0));
+  float2 vb = float2(0.0, 0.0);
+  if (pk_b != 0u) {
+    vb = decode_splat_bwd(pk_b, lim_full);
+    float2 nb_avg = float2(0.0, 0.0);
+    int nb_cnt = 0;
+    float min_nd = 1e9;
+    [unroll]
+    for (int di = 0; di < 4; di++) {
+      uint npk = utex1.Load(int3(clamp(p + dirs[di], int2(0, 0), lim), 0));
+      if (npk != 0u) {
+        float2 nv = decode_splat_bwd(npk, lim_full);
+        min_nd = min(min_nd, length(vb - nv));
+        nb_avg += nv;
+        nb_cnt++;
+      }
+    }
+    if (nb_cnt >= 3 && min_nd > 28.0) {
+      vb = nb_avg / (float)nb_cnt;
+    }
+  } else {
+    float best_m = 1e9;
+    bool found = false;
+    [unroll]
+    for (int ri = 0; ri < 5; ri++) {
+      if (found) break;
+      int rad = radii[ri];
+      [unroll]
+      for (int di = 0; di < 8; di++) {
+        int2 q = clamp(p + dirs[di] * rad, int2(0, 0), lim);
+        uint pk = utex1.Load(int3(q, 0));
+        if (pk != 0u) {
+          float2 cand = decode_splat_bwd(pk, lim_full);
+          float m = dot(cand, cand);
+          if (m < best_m) { best_m = m; vb = cand; found = true; }
+        }
+      }
+    }
+    if (!found) vb = -tex2.Load(int3(min(p * 2, lim_full), 0)).zw;
+  }
+
+  outTex[id.xy] = float4(vf, vb);
+}
+
 [numthreads(16, 16, 1)]
 void CSSynthesize(uint3 id : SV_DispatchThreadID) {
   if (id.x >= width || id.y >= height) return;
@@ -767,48 +1038,93 @@ void CSSynthesize(uint3 id : SV_DispatchThreadID) {
   float2 uv = (float2(id.xy) + 0.5) * inv;
   float t = phase;
 
+  float3 c0_here = tex0.Load(int3(id.xy, 0)).rgb;
+  float3 c1_here = tex1.Load(int3(id.xy, 0)).rgb;
+
+  float is_cut = tex5.Load(int3(0, 0, 0)).w;
+  if (is_cut > 0.5) {
+    outTex[id.xy] = float4((t < 0.5) ? c0_here : c1_here, 1.0);
+    return;
+  }
+
   float4 fl = tex2.Load(int3(id.xy, 0));
   float4 aux = tex3.Load(int3(id.xy, 0));
   float hud_mask = aux.r;
-
-  float3 c0_here = tex0.Load(int3(id.xy, 0)).rgb;
-  float3 c1_here = tex1.Load(int3(id.xy, 0)).rgb;
   float tdiff_here = length(flow_tm(c1_here) - flow_tm(c0_here));
 
-  if ((hud_protect != 0 && hud_mask > 0.45) || (tdiff_here < 0.008 && dot(fl.xy, fl.xy) < 0.25 && dot(fl.zw, fl.zw) < 0.25)) {
+  int2 sp_lim = int2((int)prev_w - 1, (int)prev_h - 1);
+  int2 sp = clamp(int2(id.xy >> 1), int2(0, 0), sp_lim);
+  float4 sf_pt = tex4.Load(int3(sp, 0));
+
+  float max_mag = max(max(length(sf_pt.xy), length(sf_pt.zw)), max(length(fl.xy), length(fl.zw)));
+  if ((hud_protect != 0 && hud_mask > 0.45) || (tdiff_here < 0.008 && max_mag < 0.5)) {
     outTex[id.xy] = float4(lerp(c0_here, c1_here, t), 1.0);
     return;
   }
 
-  float2 v2 = tex2.SampleLevel(linSamp, uv - fl.xy * t * inv, 0).xy;
-  float2 v3 = -tex2.SampleLevel(linSamp, uv - fl.zw * (1.0 - t) * inv, 0).zw;
-  float2 v4 = tex2.SampleLevel(linSamp, uv - v2 * t * inv, 0).xy;
-  float2 v5 = -tex2.SampleLevel(linSamp, uv + v3 * (1.0 - t) * inv, 0).zw;
-
-  float max_mag = max(max(length(fl.xy), length(fl.zw)), max(length(v2), length(v3)));
-
-  float2 best_v = v2;
+  float4 sf_lin = tex4.SampleLevel(linSamp, uv, 0);
+  float2 best_v = sf_pt.xy;
   float best_err = 1e9;
-  try_flow_cand(uv, v2, 0.0, t, inv, best_err, best_v);
-  try_flow_cand(uv, v3, 0.0, t, inv, best_err, best_v);
-  try_flow_cand(uv, v4, 0.01, t, inv, best_err, best_v);
-  try_flow_cand(uv, v5, 0.01, t, inv, best_err, best_v);
-  try_flow_cand(uv, fl.xy, 0.02, t, inv, best_err, best_v);
-  try_flow_cand(uv, -fl.zw, 0.02, t, inv, best_err, best_v);
-  if (max_mag < 3.0 || (hud_protect != 0 && hud_mask > 0.20)) {
-    float zero_bias = (max_mag > 1.5) ? 0.35 : -0.02;
-    try_flow_cand(uv, float2(0.0, 0.0), zero_bias, t, inv, best_err, best_v);
+  try_flow_cand(uv, sf_pt.xy, 0.0, t, inv, best_err, best_v);
+  try_flow_cand(uv, sf_pt.zw, 0.0, t, inv, best_err, best_v);
+  try_flow_cand(uv, 0.5 * (sf_pt.xy + sf_pt.zw), 0.006, t, inv, best_err, best_v);
+  try_flow_cand(uv, sf_lin.xy, 0.015, t, inv, best_err, best_v);
+  try_flow_cand(uv, sf_lin.zw, 0.015, t, inv, best_err, best_v);
+  try_flow_cand(uv, fl.xy, 0.025, t, inv, best_err, best_v);
+  try_flow_cand(uv, -fl.zw, 0.025, t, inv, best_err, best_v);
+  float zero_bias = (max_mag > 2.0) ? 0.14 : -0.015;
+  if (hud_protect != 0 && hud_mask > 0.20) zero_bias = -0.02;
+  try_flow_cand(uv, float2(0.0, 0.0), zero_bias, t, inv, best_err, best_v);
+
+  if (best_err > 0.28) {
+    const int2 n4[4] = { int2(-2, 0), int2(2, 0), int2(0, -2), int2(0, 2) };
+    [unroll]
+    for (int k = 0; k < 4; k++) {
+      float4 ns = tex4.Load(int3(clamp(sp + n4[k], int2(0, 0), sp_lim), 0));
+      try_flow_cand(uv, ns.xy, 0.012, t, inv, best_err, best_v);
+      try_flow_cand(uv, ns.zw, 0.012, t, inv, best_err, best_v);
+    }
   }
 
   float2 p0 = uv - best_v * t * inv;
   float2 p1 = uv + best_v * (1.0 - t) * inv;
-  float3 w0 = tex0.SampleLevel(linSamp, p0, 0).rgb;
-  float3 w1 = tex1.SampleLevel(linSamp, p1, 0).rgb;
-  float occ_0 = tex3.SampleLevel(linSamp, p0, 0).g;
-  float occ_1 = tex3.SampleLevel(linSamp, p1, 0).b;
-  float wt0 = (1.0 - t) * (1.0 - 0.97 * occ_0);
-  float wt1 = t * (1.0 - 0.97 * occ_1);
-  float3 syn = (w0 * wt0 + w1 * wt1) / max(wt0 + wt1, 1e-4);
+  bool oob0 = (p0.x < 0.0 || p0.x > 1.0 || p0.y < 0.0 || p0.y > 1.0);
+  bool oob1 = (p1.x < 0.0 || p1.x > 1.0 || p1.y < 0.0 || p1.y > 1.0);
+  float2 p0c = saturate(p0);
+  float2 p1c = saturate(p1);
+  float3 w0 = tex0.SampleLevel(linSamp, p0c, 0).rgb;
+  float3 w1 = tex1.SampleLevel(linSamp, p1c, 0).rgb;
+  float occ_0 = tex3.SampleLevel(linSamp, p0c, 0).g;
+  float occ_1 = tex3.SampleLevel(linSamp, p1c, 0).b;
+  float wt0 = oob0 ? 0.0 : (1.0 - t) * (1.0 - 0.96 * occ_0);
+  float wt1 = oob1 ? 0.0 : t * (1.0 - 0.96 * occ_1);
+
+  float col_err = length(flow_tm(w0) - flow_tm(w1));
+  if (!oob0 && !oob1 && col_err > 0.10) {
+    float2 f0 = tex2.SampleLevel(linSamp, p0c, 0).xy;
+    float2 f1 = -tex2.SampleLevel(linSamp, p1c, 0).zw;
+    float s0 = length(f0 - best_v) + occ_0 * 6.0;
+    float s1 = length(f1 - best_v) + occ_1 * 6.0;
+    float m_str = smoothstep(0.10, 0.28, col_err);
+    if (s0 > s1 + 1.2) {
+      wt0 *= lerp(1.0, 0.03, m_str);
+    } else if (s1 > s0 + 1.2) {
+      wt1 *= lerp(1.0, 0.03, m_str);
+    } else if (col_err > 0.28) {
+      float snap = smoothstep(0.28, 0.48, col_err);
+      if (t < 0.5) wt1 *= (1.0 - 0.94 * snap);
+      else wt0 *= (1.0 - 0.94 * snap);
+    }
+  }
+
+  float wsum = wt0 + wt1;
+  float3 syn = (wsum > 1e-4) ? ((w0 * wt0 + w1 * wt1) / wsum) : ((t < 0.5) ? w0 : w1);
+
+  if (best_err > 0.62) {
+    float bad_vfx = smoothstep(0.62, 1.25, best_err);
+    float3 raw_snap = (t < 0.5) ? c0_here : c1_here;
+    syn = lerp(syn, raw_snap, bad_vfx);
+  }
 
   if (hud_protect != 0 && hud_mask > 0.05) {
     syn = lerp(syn, lerp(c0_here, c1_here, t), hud_mask);
@@ -942,7 +1258,7 @@ cbuffer NvOfCb : register(b0) {
   float scale_x;
   float scale_y;
   uint hdr_on;
-  uint pad0;
+  float hdr_scale;
 };
 
 [numthreads(16, 16, 1)]
@@ -952,7 +1268,9 @@ void CSNvOfPrepGray(uint3 id : SV_DispatchThreadID) {
   float3 c = srcRgb.SampleLevel(linSamp, uv, 0).rgb;
   float y = dot(max(c, 0.0), float3(0.2126, 0.7152, 0.0722));
   if (hdr_on != 0) {
-    y = pow(y / (1.0 + y), 1.0 / 2.2);
+    float hs = max(hdr_scale, 1.0);
+    float yn = y / hs;
+    y = pow(yn / (1.0 + yn * 0.25), 1.0 / 2.2);
   }
   outGray[id.xy] = saturate(y);
 }
@@ -963,7 +1281,9 @@ void CSNvOfPrepBgra(uint3 id : SV_DispatchThreadID) {
   float2 uv = (float2(id.xy) + 0.5) / float2(out_w, out_h);
   float3 c = max(srcRgb.SampleLevel(linSamp, uv, 0).rgb, 0.0);
   if (hdr_on != 0) {
-    c = pow(c / (1.0 + c), 1.0 / 2.2);
+    float hs = max(hdr_scale, 1.0);
+    float3 cn = c / hs;
+    c = pow(cn / (1.0 + cn * 0.25), 1.0 / 2.2);
   }
   outFlow4[id.xy] = float4(saturate(c), 1.0);
 }
@@ -1241,7 +1561,7 @@ struct NvOfHelperConstants {
   float scale_x;
   float scale_y;
   uint32_t hdr_on;
-  uint32_t pad0;
+  float hdr_scale;
 };
 
 struct NvOfaD3D11Pipeline {
@@ -1510,12 +1830,13 @@ struct NvOfaD3D11Pipeline {
                           ID3D11ShaderResourceView *i0_srv, ID3D11ShaderResourceView *i1_srv,
                           ID3D11UnorderedAccessView *flow0_uav,
                           uint32_t full_w, uint32_t full_h,
-                          bool is_hdr, bool disable_temporal_hints) {
+                          bool is_hdr, bool disable_temporal_hints,
+                          float hdr_scale = 1.0f) {
     if (!ready) return false;
     auto set_cb = [&](uint32_t iw, uint32_t ih, uint32_t ow, uint32_t oh, float sx, float sy) {
       D3D11_MAPPED_SUBRESOURCE m = {};
       if (SUCCEEDED(ctx->Map(cb.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
-        NvOfHelperConstants c = { iw, ih, ow, oh, sx, sy, is_hdr ? 1u : 0u, 0u };
+        NvOfHelperConstants c = { iw, ih, ow, oh, sx, sy, is_hdr ? 1u : 0u, hdr_scale };
         memcpy(m.pData, &c, sizeof c);
         ctx->Unmap(cb.Get(), 0);
       }
@@ -2106,16 +2427,16 @@ static void compute_fg_region_psnr(
 }
 
 struct FlowGpuPipeline {
-  ComPtr<ID3D11ComputeShader> cs_luma, cs_down, cs_coarse, cs_refine, cs_filter, cs_synth, cs_vis;
+  ComPtr<ID3D11ComputeShader> cs_luma, cs_down, cs_coarse, cs_refine, cs_filter, cs_scene, cs_splat, cs_splat_res, cs_synth, cs_vis;
   ComPtr<ID3D11Buffer> cb;
   ComPtr<ID3D11SamplerState> samp;
 
-  uint32_t w = 0, h = 0;
+  uint32_t w = 0, h = 0, sw = 0, sh = 0;
   bool pyr_allocated = false;
   uint32_t lw[4] = {}, lh[4] = {};
-  ComPtr<ID3D11Texture2D> pyr0[4], pyr1[4], flow[4], flow_filt, aux_mask, synth_tex, vis_tex, stage_rgba;
-  ComPtr<ID3D11ShaderResourceView> pyr0_srv[4], pyr1_srv[4], flow_srv[4], flow_filt_srv, aux_srv, synth_srv;
-  ComPtr<ID3D11UnorderedAccessView> pyr0_uav[4], pyr1_uav[4], flow_uav[4], flow_filt_uav, aux_uav, synth_uav, vis_uav;
+  ComPtr<ID3D11Texture2D> pyr0[4], pyr1[4], flow[4], flow_filt, aux_mask, splat_fwd_id, splat_bwd_id, splat_flow, scene_tex, synth_tex, vis_tex, stage_rgba;
+  ComPtr<ID3D11ShaderResourceView> pyr0_srv[4], pyr1_srv[4], flow_srv[4], flow_filt_srv, aux_srv, splat_fwd_srv, splat_bwd_srv, splat_flow_srv, scene_srv, synth_srv;
+  ComPtr<ID3D11UnorderedAccessView> pyr0_uav[4], pyr1_uav[4], flow_uav[4], flow_filt_uav, aux_uav, splat_fwd_uav, splat_bwd_uav, splat_flow_uav, scene_uav, synth_uav, vis_uav;
 
   static std::vector<std::vector<uint8_t>> &cached_synth_blobs() {
     static std::vector<std::vector<uint8_t>> blobs;
@@ -2138,7 +2459,7 @@ struct FlowGpuPipeline {
     if (n == 0 || n >= MAX_PATH) return L"";
     std::wstring dir = std::wstring(base) + L"\\PrismScale";
     CreateDirectoryW(dir.c_str(), nullptr);
-    return dir + (synth_only ? L"\\prismflow_synth_v6.cso" : L"\\prismflow_pyr_v6.cso");
+    return dir + (synth_only ? L"\\prismflow_synth_v8.cso" : L"\\prismflow_pyr_v8.cso");
   }
 
   static bool load_disk_cache(bool synth_only, uint32_t expected_count, std::vector<std::vector<uint8_t>> &out) {
@@ -2221,16 +2542,20 @@ struct FlowGpuPipeline {
   }
 
   bool init_shaders(ID3D11Device *dev, std::atomic<bool> *keep_running = nullptr, bool only_filter_synth = false) {
-    if (only_filter_synth && cs_filter && cs_synth && cb && samp) return true;
-    if (!only_filter_synth && cs_luma && cs_down && cs_coarse && cs_refine && cs_filter && cs_synth && cs_vis && cb && samp) return true;
+    if (only_filter_synth && cs_filter && cs_scene && cs_splat && cs_splat_res && cs_synth && cb && samp) return true;
+    if (!only_filter_synth && cs_luma && cs_down && cs_coarse && cs_refine && cs_filter && cs_scene && cs_splat && cs_splat_res && cs_synth && cs_vis && cb && samp) return true;
 
-    if (!cs_filter || !cs_synth) {
-      const char *synth_entries[2] = { "CSFlowFilterHud", "CSSynthesize" };
-      const UINT synth_flags[2] = { D3DCOMPILE_OPTIMIZATION_LEVEL1, D3DCOMPILE_OPTIMIZATION_LEVEL1 };
+    if (!cs_filter || !cs_scene || !cs_splat || !cs_splat_res || !cs_synth) {
+      const char *synth_entries[5] = { "CSFlowFilterHud", "CSSceneCheck", "CSFlowSplat", "CSFlowSplatResolve", "CSSynthesize" };
+      const UINT synth_flags[5] = {
+        D3DCOMPILE_OPTIMIZATION_LEVEL1, D3DCOMPILE_OPTIMIZATION_LEVEL3,
+        D3DCOMPILE_OPTIMIZATION_LEVEL1, D3DCOMPILE_OPTIMIZATION_LEVEL1,
+        D3DCOMPILE_OPTIMIZATION_LEVEL1
+      };
       std::vector<std::vector<uint8_t>> sblobs;
-      if (!load_or_compile_group(true, synth_entries, synth_flags, 2u, cached_synth_blobs(), keep_running, sblobs)) return false;
-      ComPtr<ID3D11ComputeShader> *souts[2] = { &cs_filter, &cs_synth };
-      for (int i = 0; i < 2; i++) {
+      if (!load_or_compile_group(true, synth_entries, synth_flags, 5u, cached_synth_blobs(), keep_running, sblobs)) return false;
+      ComPtr<ID3D11ComputeShader> *souts[5] = { &cs_filter, &cs_scene, &cs_splat, &cs_splat_res, &cs_synth };
+      for (int i = 0; i < 5; i++) {
         if (*souts[i]) continue;
         if (keep_running && !keep_running->load()) return false;
         if (FAILED(dev->CreateComputeShader(sblobs[i].data(), sblobs[i].size(), nullptr, &(*souts[i])))) return false;
@@ -2305,6 +2630,12 @@ struct FlowGpuPipeline {
     }
     if (!flow_filt && !mk_rw(w, h, DXGI_FORMAT_R16G16B16A16_FLOAT, flow_filt, &flow_filt_srv, &flow_filt_uav)) return false;
     if (!aux_mask && !mk_rw(w, h, DXGI_FORMAT_R16G16B16A16_FLOAT, aux_mask, &aux_srv, &aux_uav)) return false;
+    sw = max(16u, (w + 1u) / 2u);
+    sh = max(16u, (h + 1u) / 2u);
+    if (!splat_fwd_id && !mk_rw(sw, sh, DXGI_FORMAT_R32_UINT, splat_fwd_id, &splat_fwd_srv, &splat_fwd_uav)) return false;
+    if (!splat_bwd_id && !mk_rw(sw, sh, DXGI_FORMAT_R32_UINT, splat_bwd_id, &splat_bwd_srv, &splat_bwd_uav)) return false;
+    if (!splat_flow && !mk_rw(sw, sh, DXGI_FORMAT_R16G16B16A16_FLOAT, splat_flow, &splat_flow_srv, &splat_flow_uav)) return false;
+    if (!scene_tex && !mk_rw(1u, 1u, DXGI_FORMAT_R16G16B16A16_FLOAT, scene_tex, &scene_srv, &scene_uav)) return false;
     if (!synth_tex && !mk_rw(w, h, synth_fmt, synth_tex, &synth_srv, &synth_uav)) return false;
     if (!for_live) {
       if (!vis_tex && !mk_rw(w, h, DXGI_FORMAT_R8G8B8A8_UNORM, vis_tex, nullptr, &vis_uav)) return false;
@@ -2330,18 +2661,18 @@ struct FlowGpuPipeline {
   }
 
   void unbind(ID3D11DeviceContext *ctx) {
-    ID3D11UnorderedAccessView *nu[2] = { nullptr, nullptr };
-    ID3D11ShaderResourceView *ns[5] = { nullptr, nullptr, nullptr, nullptr, nullptr };
-    ctx->CSSetUnorderedAccessViews(0, 2, nu, nullptr);
-    ctx->CSSetShaderResources(0, 5, ns);
+    ID3D11UnorderedAccessView *nu[4] = { nullptr, nullptr, nullptr, nullptr };
+    ID3D11ShaderResourceView *ns[8] = { nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr };
+    ctx->CSSetUnorderedAccessViews(0, 4, nu, nullptr);
+    ctx->CSSetShaderResources(0, 8, ns);
   }
 
   void run_filter_and_synth(ID3D11DeviceContext *ctx, ID3D11ShaderResourceView *i0_srv, ID3D11ShaderResourceView *i1_srv,
                             float phase, bool hud_protect, ID3D11UnorderedAccessView *target_uav, bool run_filter) {
     ctx->CSSetConstantBuffers(0, 1, cb.GetAddressOf());
     ctx->CSSetSamplers(0, 1, samp.GetAddressOf());
-    set_cb(ctx, w, h, w, h, phase, 0.5f, hud_protect, 0);
     if (run_filter) {
+      set_cb(ctx, w, h, w, h, phase, 0.5f, hud_protect, 0);
       ctx->CSSetShader(cs_filter.Get(), nullptr, 0);
       ID3D11ShaderResourceView *fsrvs[3] = { i0_srv, i1_srv, flow_srv[0].Get() };
       ID3D11UnorderedAccessView *fuavs[2] = { flow_filt_uav.Get(), aux_uav.Get() };
@@ -2350,9 +2681,44 @@ struct FlowGpuPipeline {
       ctx->Dispatch((w + 15) / 16, (h + 15) / 16, 1);
       unbind(ctx);
     }
+
+    set_cb(ctx, w, h, w, h, phase, 0.5f, hud_protect, 0);
+    ctx->CSSetShader(cs_scene.Get(), nullptr, 0);
+    ID3D11ShaderResourceView *scsrvs[4] = { i0_srv, i1_srv, nullptr, aux_srv.Get() };
+    ctx->CSSetShaderResources(0, 4, scsrvs);
+    ctx->CSSetUnorderedAccessViews(0, 1, scene_uav.GetAddressOf(), nullptr);
+    ctx->Dispatch(1, 1, 1);
+    unbind(ctx);
+
+    const UINT zeros[4] = { 0u, 0u, 0u, 0u };
+    ctx->ClearUnorderedAccessViewUint(splat_fwd_uav.Get(), zeros);
+    ctx->ClearUnorderedAccessViewUint(splat_bwd_uav.Get(), zeros);
+
+    set_cb(ctx, sw, sh, w, h, phase, 0.5f, hud_protect, 0);
+    ctx->CSSetShader(cs_splat.Get(), nullptr, 0);
+    ID3D11ShaderResourceView *spssrvs[4] = { i0_srv, i1_srv, flow_filt_srv.Get(), aux_srv.Get() };
+    ID3D11UnorderedAccessView *spuavs[4] = { nullptr, nullptr, splat_fwd_uav.Get(), splat_bwd_uav.Get() };
+    ctx->CSSetShaderResources(0, 4, spssrvs);
+    ctx->CSSetUnorderedAccessViews(0, 4, spuavs, nullptr);
+    ctx->Dispatch((sw + 15) / 16, (sh + 15) / 16, 1);
+    unbind(ctx);
+
+    ctx->CSSetShader(cs_splat_res.Get(), nullptr, 0);
+    ID3D11ShaderResourceView *rsrvs[8] = {
+      nullptr, nullptr, flow_filt_srv.Get(), nullptr,
+      nullptr, nullptr, splat_fwd_srv.Get(), splat_bwd_srv.Get()
+    };
+    ctx->CSSetShaderResources(0, 8, rsrvs);
+    ctx->CSSetUnorderedAccessViews(0, 1, splat_flow_uav.GetAddressOf(), nullptr);
+    ctx->Dispatch((sw + 15) / 16, (sh + 15) / 16, 1);
+    unbind(ctx);
+
+    set_cb(ctx, w, h, sw, sh, phase, 0.5f, hud_protect, 0);
     ctx->CSSetShader(cs_synth.Get(), nullptr, 0);
-    ID3D11ShaderResourceView *ssrvs[4] = { i0_srv, i1_srv, flow_filt_srv.Get(), aux_srv.Get() };
-    ctx->CSSetShaderResources(0, 4, ssrvs);
+    ID3D11ShaderResourceView *ssrvs[6] = {
+      i0_srv, i1_srv, flow_filt_srv.Get(), aux_srv.Get(), splat_flow_srv.Get(), scene_srv.Get()
+    };
+    ctx->CSSetShaderResources(0, 6, ssrvs);
     ctx->CSSetUnorderedAccessViews(0, 1, &target_uav, nullptr);
     ctx->Dispatch((w + 15) / 16, (h + 15) / 16, 1);
     unbind(ctx);
@@ -2475,10 +2841,10 @@ public:
     ComPtr<ABI::Windows::Graphics::Capture::IDirect3D11CaptureFramePoolStatics2> pool_statics;
     if (FAILED(RoGetActivationFactory(HStringReference(RuntimeClass_Windows_Graphics_Capture_Direct3D11CaptureFramePool).Get(), IID_PPV_ARGS(&pool_statics)))) { stop(); return false; }
 
-    auto fmt = hdr_fp16
+    fmt_ = hdr_fp16
       ? ABI::Windows::Graphics::DirectX::DirectXPixelFormat_R16G16B16A16Float
       : ABI::Windows::Graphics::DirectX::DirectXPixelFormat_B8G8R8A8UIntNormalized;
-    if (FAILED(pool_statics->CreateFreeThreaded(rt_device_.Get(), fmt, 2, sz, &pool_))) { stop(); return false; }
+    if (FAILED(pool_statics->CreateFreeThreaded(rt_device_.Get(), fmt_, 2, sz, &pool_))) { stop(); return false; }
     if (FAILED(pool_->CreateCaptureSession(item_.Get(), &session_))) { stop(); return false; }
 
     ComPtr<ABI::Windows::Graphics::Capture::IGraphicsCaptureSession2> s2;
@@ -2530,6 +2896,14 @@ public:
         *out_ts_ms = -1.0;
       }
     }
+    ABI::Windows::Graphics::SizeInt32 csz = {};
+    if (SUCCEEDED(out_frame->get_ContentSize(&csz)) && csz.Width >= 32 && csz.Height >= 32) {
+      if ((uint32_t)csz.Width != width_ || (uint32_t)csz.Height != height_) {
+        width_ = (uint32_t)csz.Width;
+        height_ = (uint32_t)csz.Height;
+        pool_->Recreate(rt_device_.Get(), fmt_, 2, csz);
+      }
+    }
     ComPtr<ABI::Windows::Graphics::DirectX::Direct3D11::IDirect3DSurface> surf;
     if (FAILED(out_frame->get_Surface(&surf)) || !surf) { out_frame.Reset(); return false; }
     ComPtr<Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceAccess> access;
@@ -2537,8 +2911,8 @@ public:
     if (FAILED(access->GetInterface(IID_PPV_ARGS(&out_tex))) || !out_tex) { out_frame.Reset(); return false; }
     D3D11_TEXTURE2D_DESC td = {};
     out_tex->GetDesc(&td);
-    out_w = td.Width;
-    out_h = td.Height;
+    out_w = (csz.Width >= 32 && (uint32_t)csz.Width <= td.Width) ? (uint32_t)csz.Width : td.Width;
+    out_h = (csz.Height >= 32 && (uint32_t)csz.Height <= td.Height) ? (uint32_t)csz.Height : td.Height;
     return true;
   }
 
@@ -2563,6 +2937,8 @@ public:
 private:
   bool active_ = false;
   uint32_t width_ = 0, height_ = 0;
+  ABI::Windows::Graphics::DirectX::DirectXPixelFormat fmt_ =
+    ABI::Windows::Graphics::DirectX::DirectXPixelFormat_B8G8R8A8UIntNormalized;
   ComPtr<ABI::Windows::Graphics::DirectX::Direct3D11::IDirect3DDevice> rt_device_;
   ComPtr<ABI::Windows::Graphics::Capture::IGraphicsCaptureItem> item_;
   ComPtr<ABI::Windows::Graphics::Capture::IDirect3D11CaptureFramePool> pool_;
@@ -3279,20 +3655,37 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
   wc.lpszClassName = L"PrismScaleOverlay";
   RegisterClassW(&wc);
 
-  HWND ov = CreateWindowExW(
-    WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE,
-    wc.lpszClassName, L"PrismScale Overlay", WS_POPUP,
-    mi.rcMonitor.left, mi.rcMonitor.top, (int)dst_w, (int)dst_h,
-    nullptr, nullptr, wc.hInstance, nullptr
-  );
-  if (ov) {
-    SetLayeredWindowAttributes(ov, 0, 255, LWA_ALPHA);
-    SetWindowDisplayAffinity(ov, WDA_EXCLUDEFROMCAPTURE);
+  auto apply_overlay_attrs = [&](HWND h, bool set_colorkey) {
+    if (!h) return;
+    if (set_colorkey) {
+      SetLayeredWindowAttributes(h, RGB(1, 0, 1), 255, LWA_COLORKEY);
+    }
+    SetWindowDisplayAffinity(h, WDA_EXCLUDEFROMCAPTURE);
     const char *cloak_env = getenv("PRISMSCALE_TEST_CLOAKED");
     if (cloak_env && cloak_env[0] && cloak_env[0] != '0') {
       BOOL cloak = TRUE;
-      DwmSetWindowAttribute(ov, DWMWA_CLOAK, &cloak, sizeof cloak);
+      DwmSetWindowAttribute(h, DWMWA_CLOAK, &cloak, sizeof cloak);
     }
+  };
+
+  HMODULE dcomp_dll = LoadLibraryW(L"dcomp.dll");
+  typedef HRESULT (WINAPI *PFN_DCompCreate)(IDXGIDevice *, REFIID, void **);
+  auto pDCompCreate = dcomp_dll ? (PFN_DCompCreate)GetProcAddress(dcomp_dll, "DCompositionCreateDevice") : nullptr;
+  ComPtr<IDCompositionDevice> dcomp_dev;
+  ComPtr<IDCompositionTarget> dcomp_target;
+  ComPtr<IDCompositionVisual> dcomp_visual;
+  bool using_dcomp = false;
+
+  HWND ov = nullptr;
+  if (pDCompCreate) {
+    // WS_EX_LAYERED + WS_EX_NOREDIRECTIONBITMAP without SetLayeredWindowAttributes keeps Chromium/Edge occlusion tracking from freezing captured browser windows.
+    ov = CreateWindowExW(
+      WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP,
+      wc.lpszClassName, L"PrismScale Overlay", WS_POPUP,
+      mi.rcMonitor.left, mi.rcMonitor.top, (int)dst_w, (int)dst_h,
+      nullptr, nullptr, wc.hInstance, nullptr
+    );
+    apply_overlay_attrs(ov, false);
   }
   bool ov_shown = false;
 
@@ -3306,39 +3699,96 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
   HANDLE wait_obj = nullptr;
   BOOL allow_tearing = FALSE;
   DXGI_FORMAT sc_fmt = use_hdr ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_R8G8B8A8_UNORM;
-  if (ov && SUCCEEDED(dev.As(&dxgiDev)) && SUCCEEDED(dxgiDev->GetAdapter(&adapter)) &&
+  if (SUCCEEDED(dev.As(&dxgiDev)) && SUCCEEDED(dxgiDev->GetAdapter(&adapter)) &&
       SUCCEEDED(adapter->GetParent(IID_PPV_ARGS(&fac2)))) {
     if (SUCCEEDED(fac2.As(&fac5))) {
       fac5->CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING, &allow_tearing, sizeof allow_tearing);
     }
-    auto try_make_sc = [&](DXGI_FORMAT fmt, bool with_wait, bool with_tear) -> bool {
-      DXGI_SWAP_CHAIN_DESC1 sd = {};
-      sd.Width = dst_w;
-      sd.Height = dst_h;
-      sd.Format = fmt;
-      sd.SampleDesc.Count = 1;
-      sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-      sd.BufferCount = 3;
-      sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
-      sd.Flags = (with_wait ? DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT : 0u) |
-                 ((with_tear && allow_tearing) ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0u);
-      return SUCCEEDED(fac2->CreateSwapChainForHwnd(dev.Get(), ov, &sd, nullptr, nullptr, &sc1));
-    };
-    bool tear_enabled = (allow_tearing != FALSE);
-    bool sc_ok = try_make_sc(sc_fmt, true, tear_enabled);
-    if (!sc_ok && tear_enabled) { tear_enabled = false; sc_ok = try_make_sc(sc_fmt, true, false); }
-    if (!sc_ok) { sc_ok = try_make_sc(sc_fmt, false, false); }
-    if (sc_ok && use_hdr) {
-      bool cs_ok = SUCCEEDED(sc1.As(&sc3)) && SUCCEEDED(sc3->SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709));
-      if (!cs_ok) {
-        sc3.Reset(); sc1.Reset();
-        use_hdr = false;
-        sc_fmt = DXGI_FORMAT_R8G8B8A8_UNORM;
-        sc_ok = try_make_sc(sc_fmt, true, tear_enabled) || try_make_sc(sc_fmt, false, false);
+
+    if (ov && pDCompCreate) {
+      auto try_make_comp_sc = [&](DXGI_FORMAT fmt, bool with_wait) -> bool {
+        DXGI_SWAP_CHAIN_DESC1 sd = {};
+        sd.Width = dst_w;
+        sd.Height = dst_h;
+        sd.Format = fmt;
+        sd.SampleDesc.Count = 1;
+        sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+        sd.BufferCount = 3;
+        sd.Scaling = DXGI_SCALING_STRETCH;
+        sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+        sd.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
+        sd.Flags = with_wait ? DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT : 0u;
+        return SUCCEEDED(fac2->CreateSwapChainForComposition(dev.Get(), &sd, nullptr, &sc1));
+      };
+      bool comp_ok = try_make_comp_sc(sc_fmt, true) || try_make_comp_sc(sc_fmt, false);
+      if (comp_ok && use_hdr) {
+        bool cs_ok = SUCCEEDED(sc1.As(&sc3)) && SUCCEEDED(sc3->SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709));
+        if (!cs_ok) {
+          sc3.Reset(); sc1.Reset();
+          use_hdr = false;
+          sc_fmt = DXGI_FORMAT_R8G8B8A8_UNORM;
+          comp_ok = try_make_comp_sc(sc_fmt, true) || try_make_comp_sc(sc_fmt, false);
+        }
+      }
+      if (comp_ok &&
+          SUCCEEDED(pDCompCreate(dxgiDev.Get(), __uuidof(IDCompositionDevice), (void **)&dcomp_dev)) &&
+          SUCCEEDED(dcomp_dev->CreateTargetForHwnd(ov, TRUE, &dcomp_target)) &&
+          SUCCEEDED(dcomp_dev->CreateVisual(&dcomp_visual)) &&
+          SUCCEEDED(dcomp_visual->SetContent(sc1.Get())) &&
+          SUCCEEDED(dcomp_target->SetRoot(dcomp_visual.Get())) &&
+          SUCCEEDED(dcomp_dev->Commit())) {
+        using_dcomp = true;
+        allow_tearing = FALSE;
+      } else {
+        dcomp_visual.Reset();
+        dcomp_target.Reset();
+        dcomp_dev.Reset();
+        sc3.Reset();
+        sc1.Reset();
+        DestroyWindow(ov);
+        ov = nullptr;
       }
     }
-    if (!tear_enabled) allow_tearing = FALSE;
-    if (sc_ok && SUCCEEDED(sc1.As(&sc2))) {
+
+    if (!using_dcomp) {
+      if (!ov) {
+        ov = CreateWindowExW(
+          WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE,
+          wc.lpszClassName, L"PrismScale Overlay", WS_POPUP,
+          mi.rcMonitor.left, mi.rcMonitor.top, (int)dst_w, (int)dst_h,
+          nullptr, nullptr, wc.hInstance, nullptr
+        );
+        apply_overlay_attrs(ov, true);
+      }
+      auto try_make_sc = [&](DXGI_FORMAT fmt, bool with_wait, bool with_tear) -> bool {
+        DXGI_SWAP_CHAIN_DESC1 sd = {};
+        sd.Width = dst_w;
+        sd.Height = dst_h;
+        sd.Format = fmt;
+        sd.SampleDesc.Count = 1;
+        sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+        sd.BufferCount = 3;
+        sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+        sd.Flags = (with_wait ? DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT : 0u) |
+                   ((with_tear && allow_tearing) ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0u);
+        return SUCCEEDED(fac2->CreateSwapChainForHwnd(dev.Get(), ov, &sd, nullptr, nullptr, &sc1));
+      };
+      bool tear_enabled = (allow_tearing != FALSE);
+      bool sc_ok = ov && try_make_sc(sc_fmt, true, tear_enabled);
+      if (!sc_ok && ov && tear_enabled) { tear_enabled = false; sc_ok = try_make_sc(sc_fmt, true, false); }
+      if (!sc_ok && ov) { sc_ok = try_make_sc(sc_fmt, false, false); }
+      if (sc_ok && use_hdr) {
+        bool cs_ok = SUCCEEDED(sc1.As(&sc3)) && SUCCEEDED(sc3->SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709));
+        if (!cs_ok) {
+          sc3.Reset(); sc1.Reset();
+          use_hdr = false;
+          sc_fmt = DXGI_FORMAT_R8G8B8A8_UNORM;
+          sc_ok = try_make_sc(sc_fmt, true, tear_enabled) || try_make_sc(sc_fmt, false, false);
+        }
+      }
+      if (!tear_enabled) allow_tearing = FALSE;
+    }
+    if (sc1 && SUCCEEDED(sc1.As(&sc2))) {
       UINT max_lat = fg_enabled ? 3u : (UINT)max(1, min(3, cfg.max_latency));
       sc2->SetMaximumFrameLatency(max_lat);
       wait_obj = sc2->GetFrameLatencyWaitableObject();
@@ -3397,9 +3847,12 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
     g_engine.running = false;
   }
   if (!g_engine.running.load()) {
+    face_tracker.stop();
     if (wait_obj) CloseHandle(wait_obj);
+    dcomp_visual.Reset(); dcomp_target.Reset(); dcomp_dev.Reset();
     sc3.Reset(); sc2.Reset(); sc1.Reset();
     if (ov) DestroyWindow(ov);
+    if (dcomp_dll) FreeLibrary(dcomp_dll);
     ps_tell_json("{\"do\":\"engine_stopped\"}");
     return;
   }
@@ -3411,29 +3864,34 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
       ? wgc.start_monitor(dev.Get(), mon, use_hdr, !cfg.cursor_decouple)
       : wgc.start(dev.Get(), target, use_hdr, !cfg.cursor_decouple);
   }
-  std::string active_cap_tag = wgc_ok
-    ? (monitor_mode ? (use_hdr ? "WGC Display FP16 HDR" : "WGC Display Zero-Copy")
-                    : (use_hdr ? "WGC Zero-Copy FP16 HDR" : "WGC Zero-Copy"))
-    : "GDI Fallback";
-  if (fg_enabled) {
-    active_cap_tag += use_nvofa ? " · NvOFA 5.0 HW" : " · PrismFlow OF";
-  }
-  if (beauty_enabled) {
-    active_cap_tag += face_tracker.is_dml() ? " · AI Beauty DirectML" : " · AI Beauty";
-  }
+  bool wgc_is_fp16 = wgc_ok && use_hdr;
+  bool wgc_retried_sdr = !use_hdr;
+  auto build_cap_tag = [&](const char *base_tag) -> std::string {
+    std::string tag = base_tag;
+    if (fg_enabled) tag += use_nvofa ? " · NvOFA 5.0 HW" : " · PrismFlow OF";
+    if (beauty_enabled) tag += face_tracker.is_dml() ? " · AI Beauty DirectML" : " · AI Beauty";
+    return tag;
+  };
+  std::string active_cap_tag = build_cap_tag(
+    wgc_ok
+      ? (monitor_mode ? (wgc_is_fp16 ? "WGC Display FP16 HDR" : "WGC Display Zero-Copy")
+                      : (wgc_is_fp16 ? "WGC Zero-Copy FP16 HDR" : "WGC Zero-Copy"))
+      : "GDI Fallback"
+  );
 
   std::vector<uint8_t> track_rgba;
   std::vector<ps_beauty::DetectedFace> live_faces;
-  uint32_t beauty_frame_idx = 0;
 
   double last_report = ps_now_ms();
   double last_cap_ts = last_report;
+  double wgc_phase_start_ms = last_report;
   double last_wgc_ts = -1.0;
   double last_present_ms = last_report;
   double last_vram_check = last_report;
   bool vram_low_warned = false;
   double ema_cap_dt = 16.6;
   int cap_frames = 0, out_frames = 0;
+  uint64_t total_cap_frames = 0;
   bool has_prev = false;
   ComPtr<ID3D11Texture2D> gdi_tex;
   ComPtr<ID3D11ShaderResourceView> gdi_srv;
@@ -3476,6 +3934,71 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
   };
   std::vector<QaSavedFrame> qa_saved;
   ComPtr<ID3D11Texture2D> qa_stage_tex;
+  struct QaRecConstants {
+    uint32_t rec_w, rec_h, src_w, src_h;
+    uint32_t dst_w, dst_h, flags;
+    float inv_white;
+    float crop_u0, crop_v0, crop_u1, crop_v1;
+  };
+  std::string qa_rec_path;
+  FILE *qa_rec_fp = nullptr;
+  std::vector<uint8_t> qa_rec_iobuf;
+  std::string qa_rec_meta;
+  uint32_t qa_rec_w = 1920u, qa_rec_h = 1080u;
+  int qa_rec_count = 0, qa_rec_max = 180;
+  bool qa_rec_wipe = false;
+  float qa_rec_u0 = 0.0f, qa_rec_v0 = 0.0f, qa_rec_u1 = 1.0f, qa_rec_v1 = 1.0f;
+  ComPtr<ID3D11ComputeShader> qa_rec_cs;
+  ComPtr<ID3D11Buffer> qa_rec_cb;
+  ComPtr<ID3D11Texture2D> qa_rec_tex, qa_rec_stage, qa_orig_prev_tex, qa_orig_curr_tex;
+  ComPtr<ID3D11UnorderedAccessView> qa_rec_uav;
+  ComPtr<ID3D11ShaderResourceView> qa_orig_prev_srv, qa_orig_curr_srv;
+  uint32_t qa_orig_w = 0u, qa_orig_h = 0u;
+  DXGI_FORMAT qa_orig_fmt = DXGI_FORMAT_UNKNOWN;
+  bool qa_orig_has_prev = false, qa_orig_has_curr = false;
+  if (const char *rp = getenv("PRISMSCALE_QA_REC_FILE")) {
+    if (rp[0]) {
+      qa_rec_path = rp;
+      if (const char *rw = getenv("PRISMSCALE_QA_REC_W")) { int v = atoi(rw); if (v >= 320 && v <= 3840) qa_rec_w = (uint32_t)(v & ~1); }
+      if (const char *rh = getenv("PRISMSCALE_QA_REC_H")) { int v = atoi(rh); if (v >= 180 && v <= 2160) qa_rec_h = (uint32_t)(v & ~1); }
+      if (const char *rm = getenv("PRISMSCALE_QA_REC_MAX")) { int v = atoi(rm); if (v >= 4 && v <= 400) qa_rec_max = v; }
+      if (const char *wk = getenv("PRISMSCALE_QA_REC_WIPE")) { qa_rec_wipe = (wk[0] && wk[0] != '0'); }
+      if (const char *rc = getenv("PRISMSCALE_QA_REC_CROP")) {
+        float u0 = 0.0f, v0 = 0.0f, u1 = 1.0f, v1 = 1.0f;
+        if (sscanf(rc, "%f,%f,%f,%f", &u0, &v0, &u1, &v1) == 4 && u1 > u0 + 0.02f && v1 > v0 + 0.02f) {
+          qa_rec_u0 = max(0.0f, min(0.98f, u0));
+          qa_rec_v0 = max(0.0f, min(0.98f, v0));
+          qa_rec_u1 = max(qa_rec_u0 + 0.02f, min(1.0f, u1));
+          qa_rec_v1 = max(qa_rec_v0 + 0.02f, min(1.0f, v1));
+        }
+      }
+      ComPtr<ID3DBlob> rblob, rerr;
+      if (SUCCEEDED(D3DCompile(kHlslQaRecSource, strlen(kHlslQaRecSource), "qarec.hlsl", nullptr, nullptr, "CSQaRec", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &rblob, &rerr)) &&
+          SUCCEEDED(dev->CreateComputeShader(rblob->GetBufferPointer(), rblob->GetBufferSize(), nullptr, &qa_rec_cs))) {
+        D3D11_BUFFER_DESC rbd = {};
+        rbd.ByteWidth = sizeof(QaRecConstants);
+        rbd.Usage = D3D11_USAGE_DYNAMIC;
+        rbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        rbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        D3D11_TEXTURE2D_DESC rtd = {};
+        rtd.Width = qa_rec_w; rtd.Height = qa_rec_h; rtd.MipLevels = 1; rtd.ArraySize = 1;
+        rtd.Format = DXGI_FORMAT_R8G8B8A8_UNORM; rtd.SampleDesc.Count = 1;
+        rtd.Usage = D3D11_USAGE_DEFAULT; rtd.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+        D3D11_TEXTURE2D_DESC rsd = rtd;
+        rsd.Usage = D3D11_USAGE_STAGING; rsd.BindFlags = 0; rsd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        if (SUCCEEDED(dev->CreateBuffer(&rbd, nullptr, &qa_rec_cb)) &&
+            SUCCEEDED(dev->CreateTexture2D(&rtd, nullptr, &qa_rec_tex)) &&
+            SUCCEEDED(dev->CreateUnorderedAccessView(qa_rec_tex.Get(), nullptr, &qa_rec_uav)) &&
+            SUCCEEDED(dev->CreateTexture2D(&rsd, nullptr, &qa_rec_stage))) {
+          qa_rec_fp = fopen(qa_rec_path.c_str(), "wb");
+          if (qa_rec_fp) {
+            qa_rec_iobuf.resize(4u * 1024u * 1024u);
+            setvbuf(qa_rec_fp, (char *)qa_rec_iobuf.data(), _IOFBF, qa_rec_iobuf.size());
+          }
+        }
+      }
+    }
+  }
   uint64_t total_synth_frames = 0, total_real_frames = 0;
   double min_gap_ms = 9999.0, sum_gap_ms = 0.0;
   uint64_t gap_count = 0;
@@ -3574,6 +4097,25 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
       if (bmp && bits && gdi_tex) {
         HGDIOBJ old = SelectObject(mem_dc, bmp);
         PrintWindow(target, mem_dc, PW_CLIENTONLY | PW_RENDERFULLCONTENT);
+        bool pw_black = true;
+        const uint8_t *pxb = (const uint8_t *)bits;
+        for (int py = 1; py <= 4 && pw_black; py++) {
+          uint32_t sy = (sh * (uint32_t)py) / 5u;
+          for (int px = 1; px <= 4; px++) {
+            uint32_t sx = (sw * (uint32_t)px) / 5u;
+            size_t off = ((size_t)sy * sw + sx) * 4u;
+            if ((pxb[off] | pxb[off + 1] | pxb[off + 2]) != 0) { pw_black = false; break; }
+          }
+        }
+        if (pw_black) {
+          POINT pt = { 0, 0 };
+          ClientToScreen(target, &pt);
+          HDC desk_dc = GetDC(nullptr);
+          if (desk_dc) {
+            BitBlt(mem_dc, 0, 0, (int)sw, (int)sh, desk_dc, pt.x, pt.y, SRCCOPY);
+            ReleaseDC(nullptr, desk_dc);
+          }
+        }
         D3D11_MAPPED_SUBRESOURCE m = {};
         if (SUCCEEDED(ctx->Map(gdi_tex.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
           for (uint32_t y = 0; y < sh; y++) {
@@ -3588,6 +4130,30 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
       ReleaseDC(target, src_dc);
       frame_srv = gdi_srv;
     } else {
+      double now_w = ps_now_ms();
+      if (wgc_ok && !monitor_mode) {
+        if (total_cap_frames == 0 && (now_w - wgc_phase_start_ms) > 550.0) {
+          if (!wgc_retried_sdr) {
+            wgc_retried_sdr = true;
+            wgc_ok = wgc.start(dev.Get(), target, false, !cfg.cursor_decouple);
+            wgc_is_fp16 = false;
+            wgc_phase_start_ms = now_w;
+            active_cap_tag = build_cap_tag(wgc_ok ? "WGC Zero-Copy SDR" : "GDI Auto-Fallback");
+          } else {
+            wgc.stop();
+            wgc_ok = false;
+            wgc_is_fp16 = false;
+            active_cap_tag = build_cap_tag("GDI Auto-Fallback");
+          }
+          continue;
+        } else if (total_cap_frames > 0 && total_cap_frames <= 3 && (now_w - last_cap_ts) > 1100.0) {
+          wgc.stop();
+          wgc_ok = false;
+          wgc_is_fp16 = false;
+          active_cap_tag = build_cap_tag("GDI Auto-Fallback");
+          continue;
+        }
+      }
       Sleep(1);
       continue;
     }
@@ -3597,11 +4163,45 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
     double t_cap = now_cap - t0;
     double dt_cap = (wgc_ts_ms > 0.0 && last_wgc_ts > 0.0) ? (wgc_ts_ms - last_wgc_ts) : (now_cap - last_cap_ts);
     if (dt_cap > 2.0 && dt_cap < 150.0) {
-      ema_cap_dt = (cap_frames == 0) ? dt_cap : (ema_cap_dt * 0.75 + dt_cap * 0.25);
+      ema_cap_dt = (total_cap_frames == 0) ? dt_cap : (ema_cap_dt * 0.75 + dt_cap * 0.25);
     }
     if (wgc_ts_ms > 0.0) last_wgc_ts = wgc_ts_ms;
     last_cap_ts = now_cap;
     cap_frames++;
+    total_cap_frames++;
+
+    if (qa_rec_fp) {
+      ComPtr<ID3D11Resource> sres;
+      ComPtr<ID3D11Texture2D> stex;
+      frame_srv->GetResource(&sres);
+      if (sres && SUCCEEDED(sres.As(&stex))) {
+        D3D11_TEXTURE2D_DESC sdesc = {};
+        stex->GetDesc(&sdesc);
+        if (sdesc.Width != qa_orig_w || sdesc.Height != qa_orig_h || sdesc.Format != qa_orig_fmt || !qa_orig_curr_tex) {
+          qa_orig_prev_tex.Reset(); qa_orig_curr_tex.Reset();
+          qa_orig_prev_srv.Reset(); qa_orig_curr_srv.Reset();
+          qa_orig_has_prev = false; qa_orig_has_curr = false;
+          D3D11_TEXTURE2D_DESC otd = {};
+          otd.Width = sdesc.Width; otd.Height = sdesc.Height; otd.MipLevels = 1; otd.ArraySize = 1;
+          otd.Format = sdesc.Format; otd.SampleDesc.Count = 1;
+          otd.Usage = D3D11_USAGE_DEFAULT; otd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+          if (SUCCEEDED(dev->CreateTexture2D(&otd, nullptr, &qa_orig_prev_tex)) &&
+              SUCCEEDED(dev->CreateTexture2D(&otd, nullptr, &qa_orig_curr_tex)) &&
+              SUCCEEDED(dev->CreateShaderResourceView(qa_orig_prev_tex.Get(), nullptr, &qa_orig_prev_srv)) &&
+              SUCCEEDED(dev->CreateShaderResourceView(qa_orig_curr_tex.Get(), nullptr, &qa_orig_curr_srv))) {
+            qa_orig_w = sdesc.Width; qa_orig_h = sdesc.Height; qa_orig_fmt = sdesc.Format;
+          }
+        }
+        if (qa_orig_curr_tex && qa_orig_prev_tex) {
+          if (qa_orig_has_curr) {
+            ctx->CopyResource(qa_orig_prev_tex.Get(), qa_orig_curr_tex.Get());
+            qa_orig_has_prev = true;
+          }
+          ctx->CopyResource(qa_orig_curr_tex.Get(), stex.Get());
+          qa_orig_has_curr = true;
+        }
+      }
+    }
 
     // Multi-stage ping-pong GPU compute pipeline
     double t1 = ps_now_ms();
@@ -3654,11 +4254,11 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
           artcnn_checked_h = cur_in_h;
         }
         bool is_last = (si + 1 == cfg.stages.size());
-        float hscale = use_hdr ? max(2.0f, (float)(sdr_white_nits / 80.0) * 1.5f) : 1.0f;
+        float hscale = (use_hdr && wgc_is_fp16) ? max(2.0f, (float)(sdr_white_nits / 80.0) * 1.5f) : 1.0f;
         bool ok = artcnn_pipe.dispatch(
           dev.Get(), ctx.Get(), cur_in, out_u,
           cur_in_w, cur_in_h, dst_w, dst_h, st.param_a,
-          is_last && g_engine.split_on.load(), g_engine.split_pos.load(), hscale,
+          is_last && !beauty_enabled && g_engine.split_on.load(), g_engine.split_pos.load(), hscale,
           0u, 0u
         );
         if (!ok) {
@@ -3695,7 +4295,7 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
           float sh = st.param_a;
           ScaleConstants sc = {
             cur_in_w, cur_in_h, dst_w, dst_h, sh,
-            g_engine.split_pos.load(), (is_last && g_engine.split_on.load()) ? 1u : 0u, mode
+            g_engine.split_pos.load(), (is_last && !beauty_enabled && g_engine.split_on.load()) ? 1u : 0u, mode
           };
           memcpy(cm.pData, &sc, sizeof sc);
           ctx->Unmap(cb.Get(), 0);
@@ -3722,8 +4322,8 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
     if (stage_aborted) break;
 
     if (beauty_enabled && beauty_pipe.ready) {
-      float b_hscale = use_hdr ? max(1.0f, (float)(sdr_white_nits / 80.0)) : 1.0f;
-      if ((beauty_frame_idx++ & 1u) == 0u && face_tracker.is_ready()) {
+      float b_hscale = (use_hdr && wgc_is_fp16) ? max(1.0f, (float)(sdr_white_nits / 80.0)) : 1.0f;
+      if (face_tracker.is_ready()) {
         if (beauty_pipe.capture_track_frame(ctx.Get(), final_srv, b_hscale, track_rgba)) {
           face_tracker.submit_frame(track_rgba.data(), ps_beauty::BeautyGpuPipeline::kTrackW, ps_beauty::BeautyGpuPipeline::kTrackH);
         }
@@ -3748,6 +4348,57 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
 
     double t_flow = 0.0;
     auto maybe_dump_qa_frame = [&](bool is_synth, float phase, double wall_ms, double dt_ms) {
+      if (qa_rec_fp && qa_rec_count < qa_rec_max && qa_rec_cs && present_srv && qa_orig_has_curr) {
+        uint64_t rseen = total_synth_frames + total_real_frames;
+        bool rready = (qa_rec_count > 0);
+        if (!rready) {
+          if (beauty_enabled) rready = (last_beauty_faces > 0 && rseen >= 4 && (!fg_enabled || !is_synth)) || (wall_ms >= 1400.0);
+          else if (fg_enabled) rready = (rseen >= 8 && has_prev && !is_synth);
+          else rready = (rseen >= 4);
+        }
+        if (rready) {
+          ID3D11ShaderResourceView *left_srv = (is_synth && qa_orig_has_prev) ? qa_orig_prev_srv.Get() : qa_orig_curr_srv.Get();
+          D3D11_MAPPED_SUBRESOURCE rm = {};
+          if (SUCCEEDED(ctx->Map(qa_rec_cb.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &rm))) {
+            uint32_t rflags = (wgc_is_fp16 ? 1u : 0u) |
+                              ((sc_fmt == DXGI_FORMAT_R16G16B16A16_FLOAT) ? 2u : 0u) |
+                              ((cfg.fit_mode == "fullscreen") ? 4u : 0u) |
+                              (qa_rec_wipe ? 8u : 0u);
+            QaRecConstants rc = {
+              qa_rec_w, qa_rec_h, qa_orig_w, qa_orig_h,
+              dst_w, dst_h, rflags, 1.0f / max(1.0f, (float)(sdr_white_nits / 80.0)),
+              qa_rec_u0, qa_rec_v0, qa_rec_u1, qa_rec_v1
+            };
+            memcpy(rm.pData, &rc, sizeof rc);
+            ctx->Unmap(qa_rec_cb.Get(), 0);
+          }
+          ctx->CSSetShader(qa_rec_cs.Get(), nullptr, 0);
+          ctx->CSSetConstantBuffers(0, 1, qa_rec_cb.GetAddressOf());
+          ctx->CSSetSamplers(0, 1, samp.GetAddressOf());
+          ID3D11ShaderResourceView *rsrvs[2] = { left_srv, present_srv.Get() };
+          ctx->CSSetShaderResources(0, 2, rsrvs);
+          ctx->CSSetUnorderedAccessViews(0, 1, qa_rec_uav.GetAddressOf(), nullptr);
+          ctx->Dispatch((qa_rec_w + 15) / 16, (qa_rec_h + 15) / 16, 1);
+          ID3D11UnorderedAccessView *nu = nullptr;
+          ID3D11ShaderResourceView *ns[2] = { nullptr, nullptr };
+          ctx->CSSetUnorderedAccessViews(0, 1, &nu, nullptr);
+          ctx->CSSetShaderResources(0, 2, ns);
+          ctx->CopyResource(qa_rec_stage.Get(), qa_rec_tex.Get());
+          D3D11_MAPPED_SUBRESOURCE sm = {};
+          if (SUCCEEDED(ctx->Map(qa_rec_stage.Get(), 0, D3D11_MAP_READ, 0, &sm))) {
+            for (uint32_t y = 0; y < qa_rec_h; y++) {
+              fwrite((const uint8_t *)sm.pData + (size_t)y * sm.RowPitch, 1, (size_t)qa_rec_w * 4u, qa_rec_fp);
+            }
+            ctx->Unmap(qa_rec_stage.Get(), 0);
+            char row[256];
+            snprintf(row, sizeof row, "{\"i\":%d,\"kind\":\"%s\",\"phase\":%.3f,\"wall_ms\":%.2f,\"dt_ms\":%.2f,\"faces\":%u}",
+                     qa_rec_count, is_synth ? "synth" : "real", phase, wall_ms, dt_ms, last_beauty_faces);
+            if (!qa_rec_meta.empty()) qa_rec_meta += ",";
+            qa_rec_meta += row;
+            qa_rec_count++;
+          }
+        }
+      }
       if (qa_dump_dir.empty() || qa_dump_count >= qa_dump_max || !present_tex) return;
       uint64_t seen = total_synth_frames + total_real_frames;
       bool ready_to_dump = false;
@@ -3800,7 +4451,7 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
       if (present_tex && present_uav && SUCCEEDED(sc1->GetBuffer(0, IID_PPV_ARGS(&back)))) {
         D3D11_MAPPED_SUBRESOURCE hm = {};
         if (SUCCEEDED(ctx->Map(cb_hdr.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &hm))) {
-          uint32_t hmode = !use_hdr ? 2u : (wgc_ok ? 3u : 0u);
+          uint32_t hmode = !use_hdr ? 2u : (wgc_is_fp16 ? 3u : 0u);
           HdrConstants hc = { dst_w, dst_h, hmode, (float)(sdr_white_nits / 80.0) };
           memcpy(hm.pData, &hc, sizeof hc);
           ctx->Unmap(cb_hdr.Get(), 0);
@@ -3821,7 +4472,7 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
           ps_tell_json("{\"do\":\"overlay_shown\"}");
         }
         UINT sync_i = (cfg.sync_mode == "vsync") ? 1u : (cfg.sync_mode == "half" ? 2u : 0u);
-        UINT pflags = (sync_i == 0 && cfg.vrr_support && allow_tearing) ? DXGI_PRESENT_ALLOW_TEARING : 0u;
+        UINT pflags = (!using_dcomp && sync_i == 0 && cfg.vrr_support && allow_tearing) ? DXGI_PRESENT_ALLOW_TEARING : 0u;
         HRESULT phr = sc1->Present(sync_i, pflags);
         if (FAILED(phr) && pflags != 0) {
           allow_tearing = FALSE;
@@ -3852,7 +4503,8 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
         double tf0 = ps_now_ms();
         bool flow_ready = false;
         if (use_nvofa) {
-          flow_ready = nvofa_pipe.execute_into_flow0(ctx.Get(), prev_srv.Get(), curr_srv.Get(), flow_pipe.flow_uav[0].Get(), dst_w, dst_h, use_hdr, false);
+          float of_hscale = (use_hdr && wgc_is_fp16) ? max(1.0f, (float)(sdr_white_nits / 80.0)) : 1.0f;
+          flow_ready = nvofa_pipe.execute_into_flow0(ctx.Get(), prev_srv.Get(), curr_srv.Get(), flow_pipe.flow_uav[0].Get(), dst_w, dst_h, use_hdr && wgc_is_fp16, false, of_hscale);
         }
         if (!flow_ready) {
           if (flow_pipe.init_shaders(dev.Get(), &g_engine.running, false)) {
@@ -3935,7 +4587,7 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
     }
 
     double now = ps_now_ms();
-    if ((out_frames >= 6 && now - last_report >= 200.0) || now - last_report >= 450.0) {
+    if (total_real_frames == 1 || (out_frames >= 6 && now - last_report >= 200.0) || now - last_report >= 450.0) {
       double dt_s = max(0.05, (now - last_report) * 0.001);
       double cfps = (double)cap_frames / dt_s;
       double ofps = (double)out_frames / dt_s;
@@ -3975,6 +4627,19 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
     }
   }
 
+  if (qa_rec_fp) {
+    fclose(qa_rec_fp);
+    qa_rec_fp = nullptr;
+    FILE *rmf = fopen((qa_rec_path + ".json").c_str(), "wb");
+    if (rmf) {
+      char hdr[256];
+      snprintf(hdr, sizeof hdr, "{\"w\":%u,\"h\":%u,\"count\":%d,\"frames\":[", qa_rec_w, qa_rec_h, qa_rec_count);
+      fwrite(hdr, 1, strlen(hdr), rmf);
+      fwrite(qa_rec_meta.data(), 1, qa_rec_meta.size(), rmf);
+      fwrite("]}", 1, 2, rmf);
+      fclose(rmf);
+    }
+  }
   if (!qa_dump_dir.empty()) {
     std::string meta_all;
     std::vector<uint8_t> rgba_buf;
@@ -4010,8 +4675,10 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
   face_tracker.stop();
   wgc.stop();
   if (wait_obj) CloseHandle(wait_obj);
+  dcomp_visual.Reset(); dcomp_target.Reset(); dcomp_dev.Reset();
   sc3.Reset(); sc2.Reset(); sc1.Reset();
   if (ov) DestroyWindow(ov);
+  if (dcomp_dll) FreeLibrary(dcomp_dll);
   if (ctx) { ctx->ClearState(); ctx->Flush(); }
   ComPtr<IDXGIDevice3> dxgi3;
   if (dev && SUCCEEDED(dev.As(&dxgi3))) dxgi3->Trim();

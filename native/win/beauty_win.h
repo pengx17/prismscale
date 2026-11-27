@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -162,7 +163,7 @@ struct OneEuro1D {
     return 1.0f / (1.0f + tau / ps_max(dt, 1e-4f));
   }
 
-  float filter(float x, float dt, float min_cutoff = 1.8f, float beta = 14.0f, float d_cutoff = 1.0f) {
+  float filter(float x, float dt, float min_cutoff = 2.8f, float beta = 28.0f, float d_cutoff = 1.0f) {
     if (!init) {
       init = true;
       x_prev = x;
@@ -293,10 +294,10 @@ static inline void build_face_gpu_uniform(const DetectedFace &f, uint32_t img_w,
     u.iris_r = { er_c.x, er_c.y, er_rx * 0.36f, er_rx * 1.65f };
   }
 
-  Float2 bl0 = pt(70), bl1 = pt(105), bl2 = pt(107);
-  Float2 br0 = pt(336), br1 = pt(334), br2 = pt(300);
-  u.brow_l = { bl1.x, bl1.y, ps_max(0.01f, 0.56f * dist_asp(bl0, bl2)), ps_max(0.005f, face_h * 0.042f) };
-  u.brow_r = { br1.x, br1.y, ps_max(0.01f, 0.56f * dist_asp(br0, br2)), ps_max(0.005f, face_h * 0.042f) };
+  Float2 bl0 = pt(70), bl1 = pt(105), bl2 = pt(107), bl3 = pt(52);
+  Float2 br0 = pt(336), br1 = pt(334), br2 = pt(300), br3 = pt(282);
+  u.brow_l = { 0.25f * (bl0.x + bl1.x + bl2.x + bl3.x), 0.25f * (bl0.y + bl1.y + bl2.y + bl3.y), ps_max(0.014f, 0.68f * dist_asp(bl0, bl2)), ps_max(0.008f, face_h * 0.062f) };
+  u.brow_r = { 0.25f * (br0.x + br1.x + br2.x + br3.x), 0.25f * (br0.y + br1.y + br2.y + br3.y), ps_max(0.014f, 0.68f * dist_asp(br0, br2)), ps_max(0.008f, face_h * 0.062f) };
 
   Float2 ml = pt(61), mr = pt(291), mu = pt(0), md = pt(17), miu = pt(13), mid = pt(14);
   u.lip_outer = { 0.5f * (ml.x + mr.x), 0.5f * (mu.y + md.y), ps_max(0.01f, 0.54f * dist_asp(ml, mr)), ps_max(0.006f, 0.60f * dist_asp(mu, md)) };
@@ -527,6 +528,11 @@ public:
     return true;
   }
 
+  void reset_tracking() {
+    prev_roi_count = 0;
+    frame_counter = 0;
+  }
+
   bool detect_and_landmarks(
     const uint8_t *rgba, uint32_t w, uint32_t h,
     std::vector<DetectedFace> &out_faces,
@@ -537,79 +543,153 @@ public:
 
     double t0 = now_ms();
     const int DS = 128;
-    float scale = (float)DS / (float)ps_max(w, h);
-    float pad_x = ((float)DS - (float)w * scale) * 0.5f;
-    float pad_y = ((float)DS - (float)h * scale) * 0.5f;
-
     det_in_buf.resize((size_t)3 * DS * DS);
-    float inv_scale = 1.0f / scale;
-    for (int y = 0; y < DS; y++) {
-      float sy = ((float)y - pad_y) * inv_scale;
-      for (int x = 0; x < DS; x++) {
-        float sx = ((float)x - pad_x) * inv_scale;
-        float r = sample_rgb_bilinear(rgba, w, h, sx, sy, 0);
-        float g = sample_rgb_bilinear(rgba, w, h, sx, sy, 1);
-        float b = sample_rgb_bilinear(rgba, w, h, sx, sy, 2);
-        size_t idx = (size_t)y * DS + (size_t)x;
-        det_in_buf[0 * DS * DS + idx] = (r - 127.5f) / 127.5f;
-        det_in_buf[1 * DS * DS + idx] = (g - 127.5f) / 127.5f;
-        det_in_buf[2 * DS * DS + idx] = (b - 127.5f) / 127.5f;
-      }
-    }
-
-    int64_t det_shape[4] = { 1, 3, DS, DS };
-    OrtValue *det_in = nullptr;
-    OrtStatus *st = api->CreateTensorWithDataAsOrtValue(
-      mem_info, det_in_buf.data(), det_in_buf.size() * sizeof(float), det_shape, 4, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &det_in
-    );
-    if (st) { api->ReleaseStatus(st); return false; }
-
-    const char *det_in_names[1] = { "input" };
-    const char *det_out_names[2] = { "regressors", "scores" };
-    OrtValue *det_outs[2] = { nullptr, nullptr };
-    st = api->Run(det_sess, nullptr, det_in_names, (const OrtValue *const *)&det_in, 1, det_out_names, 2, det_outs);
-    api->ReleaseValue(det_in);
-    if (st) {
-      last_err = api->GetErrorMessage(st);
-      api->ReleaseStatus(st);
-      if (det_outs[0]) api->ReleaseValue(det_outs[0]);
-      if (det_outs[1]) api->ReleaseValue(det_outs[1]);
-      return false;
-    }
-
-    float *reg_ptr = nullptr, *scr_ptr = nullptr;
-    api->GetTensorMutableData(det_outs[0], (void **)&reg_ptr);
-    api->GetTensorMutableData(det_outs[1], (void **)&scr_ptr);
 
     struct DetCand {
       float score;
       float d[16];
     };
-    std::vector<DetCand> cands;
-    for (int i = 0; i < 896; i++) {
-      float sc = ps_b_sigmoid(scr_ptr[i]);
-      if (sc < 0.52f) continue;
-      DetCand c = {};
-      c.score = sc;
-      const float *r = reg_ptr + i * 16;
-      float ax = anchors[i * 2 + 0];
-      float ay = anchors[i * 2 + 1];
-      c.d[0] = r[0] / 128.0f + ax;
-      c.d[1] = r[1] / 128.0f + ay;
-      c.d[2] = r[2] / 128.0f;
-      c.d[3] = r[3] / 128.0f;
-      for (int k = 0; k < 6; k++) {
-        c.d[4 + k * 2 + 0] = r[4 + k * 2 + 0] / 128.0f + ax;
-        c.d[4 + k * 2 + 1] = r[4 + k * 2 + 1] / 128.0f + ay;
+
+    auto run_det_roi = [&](float rx0, float ry0, float rw, float rh, float score_thr, std::vector<DetCand> &cands) -> bool {
+      if (rw < 24.0f || rh < 24.0f) return false;
+      float scale = (float)DS / ps_max(rw, rh);
+      float pad_x = ((float)DS - rw * scale) * 0.5f;
+      float pad_y = ((float)DS - rh * scale) * 0.5f;
+      float inv_scale = 1.0f / scale;
+
+      for (int y = 0; y < DS; y++) {
+        float sy = ry0 + ((float)y - pad_y) * inv_scale;
+        bool y_in = (sy >= ry0 - 0.5f && sy <= ry0 + rh - 0.5f);
+        for (int x = 0; x < DS; x++) {
+          float sx = rx0 + ((float)x - pad_x) * inv_scale;
+          float r = 0.0f, g = 0.0f, b = 0.0f;
+          if (y_in && sx >= rx0 - 0.5f && sx <= rx0 + rw - 0.5f) {
+            r = sample_rgb_bilinear(rgba, w, h, sx, sy, 0);
+            g = sample_rgb_bilinear(rgba, w, h, sx, sy, 1);
+            b = sample_rgb_bilinear(rgba, w, h, sx, sy, 2);
+          }
+          size_t idx = (size_t)y * DS + (size_t)x;
+          det_in_buf[0 * DS * DS + idx] = (r - 127.5f) / 127.5f;
+          det_in_buf[1 * DS * DS + idx] = (g - 127.5f) / 127.5f;
+          det_in_buf[2 * DS * DS + idx] = (b - 127.5f) / 127.5f;
+        }
       }
-      cands.push_back(c);
+
+      int64_t det_shape[4] = { 1, 3, DS, DS };
+      OrtValue *det_in = nullptr;
+      OrtStatus *st = api->CreateTensorWithDataAsOrtValue(
+        mem_info, det_in_buf.data(), det_in_buf.size() * sizeof(float), det_shape, 4, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &det_in
+      );
+      if (st) { api->ReleaseStatus(st); return false; }
+
+      const char *det_in_names[1] = { "input" };
+      const char *det_out_names[2] = { "regressors", "scores" };
+      OrtValue *det_outs[2] = { nullptr, nullptr };
+      st = api->Run(det_sess, nullptr, det_in_names, (const OrtValue *const *)&det_in, 1, det_out_names, 2, det_outs);
+      api->ReleaseValue(det_in);
+      if (st) {
+        last_err = api->GetErrorMessage(st);
+        api->ReleaseStatus(st);
+        if (det_outs[0]) api->ReleaseValue(det_outs[0]);
+        if (det_outs[1]) api->ReleaseValue(det_outs[1]);
+        return false;
+      }
+
+      float *reg_ptr = nullptr, *scr_ptr = nullptr;
+      api->GetTensorMutableData(det_outs[0], (void **)&reg_ptr);
+      api->GetTensorMutableData(det_outs[1], (void **)&scr_ptr);
+
+      for (int i = 0; i < 896; i++) {
+        float sc = ps_b_sigmoid(scr_ptr[i]);
+        if (sc < score_thr) continue;
+        const float *r = reg_ptr + i * 16;
+        float ax = anchors[i * 2 + 0];
+        float ay = anchors[i * 2 + 1];
+        float nx = r[0] / 128.0f + ax;
+        float ny = r[1] / 128.0f + ay;
+        float nw = r[2] / 128.0f;
+        float nh = r[3] / 128.0f;
+        float px = rx0 + (nx * (float)DS - pad_x) * inv_scale;
+        float py = ry0 + (ny * (float)DS - pad_y) * inv_scale;
+        float pbw = nw * (float)DS * inv_scale;
+        float pbh = nh * (float)DS * inv_scale;
+        if (pbw < 8.0f || pbh < 8.0f) continue;
+        if (px < 0.0f || py < 0.0f || px >= (float)w || py >= (float)h) continue;
+        DetCand c = {};
+        c.score = sc;
+        c.d[0] = px;
+        c.d[1] = py;
+        c.d[2] = pbw;
+        c.d[3] = pbh;
+        for (int k = 0; k < 6; k++) {
+          float kpx = r[4 + k * 2 + 0] / 128.0f + ax;
+          float kpy = r[4 + k * 2 + 1] / 128.0f + ay;
+          c.d[4 + k * 2 + 0] = rx0 + (kpx * (float)DS - pad_x) * inv_scale;
+          c.d[4 + k * 2 + 1] = ry0 + (kpy * (float)DS - pad_y) * inv_scale;
+        }
+        cands.push_back(c);
+      }
+      api->ReleaseValue(det_outs[0]);
+      api->ReleaseValue(det_outs[1]);
+      return true;
+    };
+
+    uint32_t min_x = w, min_y = h, max_x = 0, max_y = 0;
+    for (uint32_t y = 0; y < h; y += 8) {
+      const uint8_t *row = rgba + (size_t)y * w * 4;
+      for (uint32_t x = 0; x < w; x += 8) {
+        uint8_t mx = ps_max(row[x * 4 + 0], ps_max(row[x * 4 + 1], row[x * 4 + 2]));
+        if (mx > 14) {
+          if (x < min_x) min_x = x;
+          if (x > max_x) max_x = x;
+          if (y < min_y) min_y = y;
+          if (y > max_y) max_y = y;
+        }
+      }
     }
-    api->ReleaseValue(det_outs[0]);
-    api->ReleaseValue(det_outs[1]);
+    float vx0 = 0.0f, vy0 = 0.0f, vw = (float)w, vh = (float)h;
+    if (max_x > min_x + 32 && max_y > min_y + 32) {
+      float bx0 = (float)(min_x > 8 ? min_x - 8 : 0);
+      float by0 = (float)(min_y > 8 ? min_y - 8 : 0);
+      float bx1 = (float)ps_min(w, max_x + 16);
+      float by1 = (float)ps_min(h, max_y + 16);
+      if ((bx1 - bx0) >= (float)w * 0.16f && (by1 - by0) >= (float)h * 0.16f) {
+        vx0 = bx0; vy0 = by0; vw = bx1 - bx0; vh = by1 - by0;
+      }
+    }
+
+    std::vector<DetCand> cands;
+    for (int p = 0; p < prev_roi_count; p++) {
+      float pcx = prev_roi[p][0] * (float)w;
+      float pcy = prev_roi[p][1] * (float)h;
+      float pside = ps_max(64.0f, prev_roi[p][2] * ps_max((float)w, (float)h) * 2.8f);
+      float rx0 = ps_max(0.0f, pcx - pside * 0.5f);
+      float ry0 = ps_max(0.0f, pcy - pside * 0.5f);
+      float rx1 = ps_min((float)w, rx0 + pside);
+      float ry1 = ps_min((float)h, ry0 + pside);
+      run_det_roi(rx0, ry0, rx1 - rx0, ry1 - ry0, 0.48f, cands);
+    }
+
+    if (cands.empty() || (frame_counter & 3u) == 0u) {
+      run_det_roi(vx0, vy0, vw, vh, 0.50f, cands);
+    }
+
+    if (cands.empty()) {
+      run_det_roi(vx0 + vw * 0.20f, vy0, vw * 0.60f, vh * 0.72f, 0.48f, cands);
+      if (vw > vh * 1.10f || cands.empty()) {
+        run_det_roi(vx0, vy0, vw * 0.58f, vh * 0.76f, 0.48f, cands);
+        run_det_roi(vx0 + vw * 0.42f, vy0, vw * 0.58f, vh * 0.76f, 0.48f, cands);
+      }
+      if (cands.empty()) {
+        run_det_roi(vx0 + vw * 0.28f, vy0 + vh * 0.04f, vw * 0.44f, vh * 0.52f, 0.46f, cands);
+      }
+    }
+    frame_counter++;
 
     double t1 = now_ms();
     if (out_det_ms) *out_det_ms = t1 - t0;
     if (cands.empty()) {
+      prev_roi_count = 0;
       if (out_lm_ms) *out_lm_ms = 0.0;
       return true;
     }
@@ -652,18 +732,19 @@ public:
     double t2 = now_ms();
     const int LS = landmarker_size;
     lm_in_buf.resize((size_t)3 * LS * LS);
+    int next_roi_count = 0;
     for (const auto &det : nms_out) {
-      float cx = (det.d[0] * (float)DS - pad_x) * inv_scale;
-      float cy = (det.d[1] * (float)DS - pad_y) * inv_scale;
-      float bw = det.d[2] * (float)DS * inv_scale;
-      float bh = det.d[3] * (float)DS * inv_scale;
+      float cx = det.d[0];
+      float cy = det.d[1];
+      float bw = det.d[2];
+      float bh = det.d[3];
       float side = 1.5f * ps_max(bw, bh);
-      if (side < 16.0f) continue;
+      if (side < 12.0f) continue;
 
-      float kp0x = (det.d[4] * (float)DS - pad_x) * inv_scale;
-      float kp0y = (det.d[5] * (float)DS - pad_y) * inv_scale;
-      float kp1x = (det.d[6] * (float)DS - pad_x) * inv_scale;
-      float kp1y = (det.d[7] * (float)DS - pad_y) * inv_scale;
+      float kp0x = det.d[4];
+      float kp0y = det.d[5];
+      float kp1x = det.d[6];
+      float kp1y = det.d[7];
       float ang = atan2f(kp1y - kp0y, kp1x - kp0x);
       float ca = cosf(ang), sa = sinf(ang);
       float step = side / (float)LS;
@@ -687,7 +768,7 @@ public:
 
       int64_t lm_shape[4] = { 1, 3, LS, LS };
       OrtValue *lm_in = nullptr;
-      st = api->CreateTensorWithDataAsOrtValue(
+      OrtStatus *st = api->CreateTensorWithDataAsOrtValue(
         mem_info, lm_in_buf.data(), lm_in_buf.size() * sizeof(float), lm_shape, 4, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &lm_in
       );
       if (st) { api->ReleaseStatus(st); continue; }
@@ -708,7 +789,7 @@ public:
       api->GetTensorMutableData(lm_outs[0], (void **)&lm_ptr);
       api->GetTensorMutableData(lm_outs[1], (void **)&lsc_ptr);
       float fscore = ps_b_sigmoid(lsc_ptr[0]);
-      if (fscore >= 0.45f) {
+      if (fscore >= 0.42f) {
         DetectedFace df;
         df.score = fscore;
         df.lm_count = landmarker_pts;
@@ -723,10 +804,17 @@ public:
           df.lm[k][1] = fy * inv_h;
         }
         out_faces.push_back(df);
+        if (next_roi_count < 2) {
+          prev_roi[next_roi_count][0] = cx * inv_w;
+          prev_roi[next_roi_count][1] = cy * inv_h;
+          prev_roi[next_roi_count][2] = ps_max(bw, bh) / ps_max((float)w, (float)h);
+          next_roi_count++;
+        }
       }
       api->ReleaseValue(lm_outs[0]);
       api->ReleaseValue(lm_outs[1]);
     }
+    prev_roi_count = next_roi_count;
     if (out_lm_ms) *out_lm_ms = now_ms() - t2;
     return true;
   }
@@ -741,6 +829,9 @@ private:
   std::vector<float> anchors;
   std::vector<float> det_in_buf;
   std::vector<float> lm_in_buf;
+  float prev_roi[2][3] = {};
+  int prev_roi_count = 0;
+  uint32_t frame_counter = 0;
 
   static double now_ms() {
     static LARGE_INTEGER freq = {};
@@ -881,7 +972,7 @@ float skin_prob(float3 sdr) {
   float y = dot(sdr, float3(0.299, 0.587, 0.114));
   float p_cb = smoothstep(0.27, 0.34, cb) * (1.0 - smoothstep(0.50, 0.56, cb));
   float p_cr = smoothstep(0.49, 0.54, cr) * (1.0 - smoothstep(0.70, 0.76, cr));
-  float p_y = smoothstep(0.08, 0.18, y);
+  float p_y = smoothstep(0.11, 0.24, y);
   return p_cb * p_cr * p_y;
 }
 
@@ -931,14 +1022,14 @@ void CSBeautyMaskAndLow(uint3 id : SV_DispatchThreadID) {
     float dl_i = ellipse_dist(uv, f.lip_inner, ax, asp);
 
     float protect = 1.0;
-    protect *= smoothstep(0.88, 1.32, de_l);
-    protect *= smoothstep(0.88, 1.32, de_r);
-    protect *= smoothstep(0.82, 1.28, db_l);
-    protect *= smoothstep(0.82, 1.28, db_r);
-    protect *= smoothstep(0.85, 1.25, dl_o);
+    protect *= smoothstep(0.92, 1.38, de_l);
+    protect *= smoothstep(0.92, 1.38, de_r);
+    protect *= smoothstep(0.95, 1.48, db_l);
+    protect *= smoothstep(0.95, 1.48, db_r);
+    protect *= smoothstep(0.88, 1.28, dl_o);
 
     float sp = skin_prob(c0);
-    float sm = in_face * protect * lerp(0.78, 1.0, sp);
+    float sm = in_face * protect * lerp(0.14, 1.0, smoothstep(0.06, 0.52, sp));
     if (sm > skin_m) {
       skin_m = sm;
       step_px = clamp(fsz * float(height) * 0.015, 2.0, 9.0);
@@ -1259,8 +1350,8 @@ struct BeautyGpuPipeline {
   ComPtr<ID3D11ShaderResourceView> low_srv, mask_srv, retouch_srv;
   ComPtr<ID3D11UnorderedAccessView> low_uav, mask_uav, retouch_uav;
 
-  static constexpr uint32_t kTrackW = 320u;
-  static constexpr uint32_t kTrackH = 180u;
+  static constexpr uint32_t kTrackW = 512u;
+  static constexpr uint32_t kTrackH = 288u;
   ComPtr<ID3D11Texture2D> track_tex, track_stage[2];
   ComPtr<ID3D11UnorderedAccessView> track_uav;
   int stage_idx = 0;
@@ -1284,7 +1375,7 @@ struct BeautyGpuPipeline {
     if (n == 0 || n >= MAX_PATH) return L"";
     std::wstring dir = std::wstring(base) + L"\\PrismScale";
     CreateDirectoryW(dir.c_str(), nullptr);
-    return dir + L"\\beauty_v3.cso";
+    return dir + L"\\beauty_v5.cso";
   }
 
   static bool load_disk_cache(std::vector<std::vector<uint8_t>> &out) {
@@ -1539,7 +1630,11 @@ public:
   }
 
   void stop() {
-    running = false;
+    {
+      std::lock_guard<std::mutex> lk(in_mu);
+      running = false;
+    }
+    in_cv.notify_all();
     if (worker.joinable()) worker.join();
     tracker.shutdown();
   }
@@ -1549,10 +1644,13 @@ public:
 
   void submit_frame(const uint8_t *rgba, uint32_t w, uint32_t h) {
     if (!running.load()) return;
-    std::lock_guard<std::mutex> lk(in_mu);
-    in_w = w; in_h = h;
-    in_rgba.assign(rgba, rgba + (size_t)w * h * 4);
-    in_seq++;
+    {
+      std::lock_guard<std::mutex> lk(in_mu);
+      in_w = w; in_h = h;
+      in_rgba.assign(rgba, rgba + (size_t)w * h * 4);
+      in_seq++;
+    }
+    in_cv.notify_one();
   }
 
   void get_latest_faces(std::vector<DetectedFace> &out) {
@@ -1565,6 +1663,7 @@ private:
   std::atomic<bool> running{false};
   std::thread worker;
   std::mutex in_mu, out_mu;
+  std::condition_variable in_cv;
   std::vector<uint8_t> in_rgba;
   uint32_t in_w = 0, in_h = 0;
   uint64_t in_seq = 0;
@@ -1575,24 +1674,43 @@ private:
     uint64_t done_seq = 0;
     std::vector<uint8_t> buf;
     uint32_t bw = 0, bh = 0;
+    uint8_t prev_sig[64] = {};
+    bool has_sig = false;
+    int empty_hold = 0;
     LARGE_INTEGER freq = {}, prev_t = {};
     QueryPerformanceFrequency(&freq);
     QueryPerformanceCounter(&prev_t);
 
     while (running.load()) {
-      bool has_new = false;
       {
-        std::lock_guard<std::mutex> lk(in_mu);
-        if (in_seq != done_seq && !in_rgba.empty()) {
-          buf = in_rgba;
-          bw = in_w; bh = in_h;
-          done_seq = in_seq;
-          has_new = true;
+        std::unique_lock<std::mutex> lk(in_mu);
+        in_cv.wait(lk, [&]() { return !running.load() || (in_seq != done_seq && !in_rgba.empty()); });
+        if (!running.load()) break;
+        buf = in_rgba;
+        bw = in_w; bh = in_h;
+        done_seq = in_seq;
+      }
+
+      uint8_t cur_sig[64] = {};
+      float sig_diff = 0.0f;
+      for (int gy = 0; gy < 8; gy++) {
+        uint32_t sy = (uint32_t)((gy + 0.5f) * (float)bh / 8.0f);
+        for (int gx = 0; gx < 8; gx++) {
+          uint32_t sx = (uint32_t)((gx + 0.5f) * (float)bw / 8.0f);
+          size_t pi = ((size_t)sy * bw + sx) * 4;
+          uint8_t lv = (uint8_t)((buf[pi] * 77u + buf[pi + 1] * 150u + buf[pi + 2] * 29u) >> 8);
+          int k = gy * 8 + gx;
+          cur_sig[k] = lv;
+          if (has_sig) sig_diff += fabsf((float)lv - (float)prev_sig[k]);
         }
       }
-      if (!has_new) {
-        Sleep(4);
-        continue;
+      bool scene_cut = has_sig && ((sig_diff / 64.0f) > 46.0f);
+      memcpy(prev_sig, cur_sig, sizeof cur_sig);
+      has_sig = true;
+      if (scene_cut) {
+        for (int s = 0; s < 2; s++) euro[s].reset();
+        tracker.reset_tracking();
+        empty_hold = 10;
       }
 
       std::vector<DetectedFace> raw;
@@ -1609,7 +1727,7 @@ private:
       for (const auto &df : raw) {
         float cx = df.lm[1][0], cy = df.lm[1][1];
         int best = -1;
-        float best_d = 0.16f;
+        float best_d = 0.18f;
         for (int s = 0; s < 2; s++) {
           if (slot_used[s] || !euro[s].active) continue;
           float d = hypotf(cx - euro[s].cx, cy - euro[s].cy);
@@ -1637,13 +1755,20 @@ private:
       for (int s = 0; s < 2; s++) {
         if (!slot_used[s] && euro[s].active) {
           euro[s].stale_frames++;
-          if (euro[s].stale_frames > 12) euro[s].reset();
+          if (euro[s].stale_frames > 8) euro[s].reset();
         }
       }
 
       {
         std::lock_guard<std::mutex> lk(out_mu);
-        latest_faces = smoothed;
+        if (!smoothed.empty()) {
+          latest_faces = smoothed;
+          empty_hold = 0;
+        } else if (empty_hold < 2 && !latest_faces.empty()) {
+          empty_hold++;
+        } else {
+          latest_faces.clear();
+        }
       }
     }
   }
