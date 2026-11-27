@@ -1133,7 +1133,10 @@ fn build_pipeline_tab(parent : view::View) -> Unit {
               let _ = selected_profile_id.get()
               simple_beauty_level(selected_profile())
             },
-            fn(idx) { set_simple_beauty_level(idx) },
+            fn(idx) {
+              set_simple_beauty_level(idx)
+              refresh_beauty_preview()
+            },
             width=268.0,
             height=28.0,
           )
@@ -1164,6 +1167,7 @@ fn build_pipeline_tab(parent : view::View) -> Unit {
                   let next_m = if v > 1.0 && p.beauty_mode == "off" { "natural" } else { p.beauty_mode }
                   ScalingProfile::{ ..p, beauty_mode: next_m, beauty_smooth: v / 100.0 }
                 })
+                refresh_beauty_preview()
               },
               fn() { tr("磨皮强度", "Smooth") },
               least=0.0, most=100.0, step=5.0,
@@ -1196,6 +1200,7 @@ fn build_pipeline_tab(parent : view::View) -> Unit {
                   let next_m = if v > 1.0 && p.beauty_mode == "off" { "natural" } else { p.beauty_mode }
                   ScalingProfile::{ ..p, beauty_mode: next_m, beauty_slim: v / 100.0 }
                 })
+                refresh_beauty_preview()
               },
               fn() { tr("瘦脸强度", "Slim") },
               least=0.0, most=100.0, step=5.0,
@@ -1228,6 +1233,7 @@ fn build_pipeline_tab(parent : view::View) -> Unit {
                   let next_m = if v > 1.0 && p.beauty_mode == "off" { "natural" } else { p.beauty_mode }
                   ScalingProfile::{ ..p, beauty_mode: next_m, beauty_eye: v / 100.0 }
                 })
+                refresh_beauty_preview()
               },
               fn() { tr("大眼亮眼", "Eyes") },
               least=0.0, most=100.0, step=5.0,
@@ -1260,6 +1266,7 @@ fn build_pipeline_tab(parent : view::View) -> Unit {
                   let next_m = if v > 1.0 && p.beauty_mode == "off" { "natural" } else { p.beauty_mode }
                   ScalingProfile::{ ..p, beauty_mode: next_m, beauty_bright: v / 100.0 }
                 })
+                refresh_beauty_preview()
               },
               fn() { tr("清透提亮", "Bright") },
               least=0.0, most=100.0, step=5.0,
@@ -2086,9 +2093,278 @@ fn build_capture_display_tab(parent : view::View) -> Unit {
   })
 }
 
+fn build_beauty_ab_preview_card(parent : view::View) -> Unit {
+  build_section_label_live(parent, fn() { tr("AI 美颜 · 亚洲人像实时 A/B 对比（左：原图 · 右：DirectML 478 点实时 GPU 美颜）", "AI BEAUTY · REAL-TIME ASIAN PORTRAIT A/B COMPARE (LEFT: RAW · RIGHT: LIVE GPU)") })
+
+  let _ = parent.box(fn(card) {
+    let _ = card
+    .padding(view::Live::Is((16.0, 14.0, 16.0, 14.0)))
+    .gap(view::Live::Is(12.0))
+    .radius(view::Live::Is(12.0))
+    .ground(view::Live::By(fn() { lg::surface().card }))
+    .edge(view::Live::By(fn() { (lg::hairline_w, lg::surface().separator) }))
+
+    let _ = card.box(fn(top) {
+      let _ = top
+      .row(view::Live::Is(true))
+      .gap(view::Live::Is(10.0))
+      .lines_up(view::Live::Is(Some(view::Along::Middle)))
+
+      let _ = build_flat_segmented(
+        top,
+        fn() { [tr("关", "Off"), tr("清透自然", "Natural"), tr("抖音精修", "Studio")] },
+        fn() {
+          let _ = profiles_ver.get()
+          let _ = selected_profile_id.get()
+          simple_beauty_level(selected_profile())
+        },
+        fn(idx) {
+          set_simple_beauty_level(idx)
+          refresh_beauty_preview()
+        },
+        width=252.0,
+        height=26.0,
+      )
+
+      let _ = top.box(fn(sp) { let _ = sp.grow(view::Live::Is(1.0)) })
+
+      build_outline_btn(
+        top,
+        fn() {
+          if beauty_preview_show_lm.get() {
+            tr("隐藏 478 网格", "Hide 478 Mesh")
+          } else {
+            tr("显示 478 网格", "Show 478 Mesh")
+          }
+        },
+        false,
+        false,
+        fn() {
+          beauty_preview_show_lm.set(!beauty_preview_show_lm.untracked())
+          refresh_beauty_preview()
+        },
+      )
+
+      build_outline_btn(top, fn() { tr("刷新预览", "Refresh") }, false, false, fn() {
+        refresh_beauty_preview()
+      })
+    })
+
+    let _ = card.box(fn(stage_box) {
+      let _ = stage_box
+      .height(view::Live::Is(Some(360.0)))
+      .radius(view::Live::Is(9.0))
+      .clip()
+      .ground(view::Live::Is(0x16181DFFL))
+      .edge(view::Live::By(fn() { (lg::hairline_w, lg::surface().separator) }))
+
+      stage_box.show(
+        fn() { beauty_preview_key.get() != "" },
+        fn(slot) {
+          let _ = slot
+          .fill()
+          .image(view::Live::By(fn() {
+            let k = beauty_preview_key.get()
+            if k == "" { None } else { Some((k, "", 900)) }
+          }))
+        },
+      )
+      stage_box.show(
+        fn() { beauty_preview_key.get() == "" },
+        fn(slot) {
+          let _ = slot
+          .fill()
+          .lines_up(view::Live::Is(Some(view::Along::Middle)))
+          .lies_along(view::Live::Is(view::Lies::Middle))
+          build_outline_btn(slot, fn() { tr("加载亚洲人像实时 GPU 对比", "Load Real-Time Asian Portrait Preview") }, true, false, fn() {
+            if selected_profile().beauty_mode == "off" { set_simple_beauty_level(2) }
+            refresh_beauty_preview()
+          })
+        },
+      )
+    })
+
+    let _ = card.box(fn(split_row) {
+      let _ = split_row
+      .row(view::Live::Is(true))
+      .gap(view::Live::Is(12.0))
+      .lines_up(view::Live::Is(Some(view::Along::Middle)))
+
+      let _ = split_row.box(fn(lbl) {
+        let _ = lbl
+        .width(view::Live::Is(Some(140.0)))
+        .shrink(view::Live::Is(0.0))
+        .words(
+          view::Live::By(fn() { tr("A/B 实时分割线：\{(beauty_preview_split.get() * 100.0).to_int()}%", "A/B Split Line: \{(beauty_preview_split.get() * 100.0).to_int()}%") }),
+          look=view::WordsLook::{ ..view::words_plain, size: 11.5, weight: 600, line: 15.0, wrap: false },
+        )
+        .ink(view::Live::By(fn() { lg::surface().ink }))
+      })
+
+      let _ = split_row.box(fn(sw) {
+        let _ = sw.grow(view::Live::Is(1.0))
+        let _ = build_flat_slider(
+          sw,
+          fn() { beauty_preview_split.get() * 100.0 },
+          fn(v) {
+            beauty_preview_split.set(v / 100.0)
+            refresh_beauty_preview()
+          },
+          fn() { tr("拖动实时对比美颜前后", "Drag A/B split line") },
+          least=5.0,
+          most=95.0,
+          step=1.0,
+        )
+      })
+    })
+
+    let _ = card.box(fn(r1) {
+      let _ = r1.row(view::Live::Is(true)).gap(view::Live::Is(18.0))
+
+      let _ = r1.box(fn(c1) {
+        let _ = c1.grow(view::Live::Is(1.0)).basis(view::Live::Is(Some(0.0))).gap(view::Live::Is(4.0))
+        let _ = c1.box(fn(t) {
+          let _ = t
+          .words(
+            view::Live::By(fn() {
+              let _ = profiles_ver.get()
+              let _ = selected_profile_id.get()
+              tr("高低频磨皮：\{(selected_profile().beauty_smooth * 100.0).to_int()}%", "Smooth: \{(selected_profile().beauty_smooth * 100.0).to_int()}%")
+            }),
+            look=view::WordsLook::{ ..view::words_plain, size: 11.0, weight: 500, line: 14.0, wrap: false },
+          )
+          .ink(view::Live::By(fn() { lg::surface().ink_secondary }))
+        })
+        let _ = build_flat_slider(
+          c1,
+          fn() {
+            let _ = profiles_ver.get()
+            let _ = selected_profile_id.get()
+            selected_profile().beauty_smooth * 100.0
+          },
+          fn(v) {
+            update_selected_profile(fn(p) {
+              let next_m = if v > 1.0 && p.beauty_mode == "off" { "studio" } else { p.beauty_mode }
+              ScalingProfile::{ ..p, beauty_mode: next_m, beauty_smooth: v / 100.0 }
+            })
+            refresh_beauty_preview()
+          },
+          fn() { tr("磨皮", "Smooth") },
+          least=0.0, most=100.0, step=5.0,
+        )
+      })
+
+      let _ = r1.box(fn(c2) {
+        let _ = c2.grow(view::Live::Is(1.0)).basis(view::Live::Is(Some(0.0))).gap(view::Live::Is(4.0))
+        let _ = c2.box(fn(t) {
+          let _ = t
+          .words(
+            view::Live::By(fn() {
+              let _ = profiles_ver.get()
+              let _ = selected_profile_id.get()
+              tr("自然瘦脸：\{(selected_profile().beauty_slim * 100.0).to_int()}%", "Slim Jaw: \{(selected_profile().beauty_slim * 100.0).to_int()}%")
+            }),
+            look=view::WordsLook::{ ..view::words_plain, size: 11.0, weight: 500, line: 14.0, wrap: false },
+          )
+          .ink(view::Live::By(fn() { lg::surface().ink_secondary }))
+        })
+        let _ = build_flat_slider(
+          c2,
+          fn() {
+            let _ = profiles_ver.get()
+            let _ = selected_profile_id.get()
+            selected_profile().beauty_slim * 100.0
+          },
+          fn(v) {
+            update_selected_profile(fn(p) {
+              let next_m = if v > 1.0 && p.beauty_mode == "off" { "studio" } else { p.beauty_mode }
+              ScalingProfile::{ ..p, beauty_mode: next_m, beauty_slim: v / 100.0 }
+            })
+            refresh_beauty_preview()
+          },
+          fn() { tr("瘦脸", "Slim") },
+          least=0.0, most=100.0, step=5.0,
+        )
+      })
+    })
+
+    let _ = card.box(fn(r2) {
+      let _ = r2.row(view::Live::Is(true)).gap(view::Live::Is(18.0))
+
+      let _ = r2.box(fn(c3) {
+        let _ = c3.grow(view::Live::Is(1.0)).basis(view::Live::Is(Some(0.0))).gap(view::Live::Is(4.0))
+        let _ = c3.box(fn(t) {
+          let _ = t
+          .words(
+            view::Live::By(fn() {
+              let _ = profiles_ver.get()
+              let _ = selected_profile_id.get()
+              tr("大眼亮眼：\{(selected_profile().beauty_eye * 100.0).to_int()}%", "Eye Lift: \{(selected_profile().beauty_eye * 100.0).to_int()}%")
+            }),
+            look=view::WordsLook::{ ..view::words_plain, size: 11.0, weight: 500, line: 14.0, wrap: false },
+          )
+          .ink(view::Live::By(fn() { lg::surface().ink_secondary }))
+        })
+        let _ = build_flat_slider(
+          c3,
+          fn() {
+            let _ = profiles_ver.get()
+            let _ = selected_profile_id.get()
+            selected_profile().beauty_eye * 100.0
+          },
+          fn(v) {
+            update_selected_profile(fn(p) {
+              let next_m = if v > 1.0 && p.beauty_mode == "off" { "studio" } else { p.beauty_mode }
+              ScalingProfile::{ ..p, beauty_mode: next_m, beauty_eye: v / 100.0 }
+            })
+            refresh_beauty_preview()
+          },
+          fn() { tr("大眼", "Eyes") },
+          least=0.0, most=100.0, step=5.0,
+        )
+      })
+
+      let _ = r2.box(fn(c4) {
+        let _ = c4.grow(view::Live::Is(1.0)).basis(view::Live::Is(Some(0.0))).gap(view::Live::Is(4.0))
+        let _ = c4.box(fn(t) {
+          let _ = t
+          .words(
+            view::Live::By(fn() {
+              let _ = profiles_ver.get()
+              let _ = selected_profile_id.get()
+              tr("清透亮肤：\{(selected_profile().beauty_bright * 100.0).to_int()}%", "Brighten: \{(selected_profile().beauty_bright * 100.0).to_int()}%")
+            }),
+            look=view::WordsLook::{ ..view::words_plain, size: 11.0, weight: 500, line: 14.0, wrap: false },
+          )
+          .ink(view::Live::By(fn() { lg::surface().ink_secondary }))
+        })
+        let _ = build_flat_slider(
+          c4,
+          fn() {
+            let _ = profiles_ver.get()
+            let _ = selected_profile_id.get()
+            selected_profile().beauty_bright * 100.0
+          },
+          fn(v) {
+            update_selected_profile(fn(p) {
+              let next_m = if v > 1.0 && p.beauty_mode == "off" { "studio" } else { p.beauty_mode }
+              ScalingProfile::{ ..p, beauty_mode: next_m, beauty_bright: v / 100.0 }
+            })
+            refresh_beauty_preview()
+          },
+          fn() { tr("亮肤", "Bright") },
+          least=0.0, most=100.0, step=5.0,
+        )
+      })
+    })
+  })
+}
+
 fn build_preview_bench_tab(parent : view::View) -> Unit {
   let _ = parent.box(fn(col) {
     let _ = col.gap(view::Live::Is(14.0))
+
+    build_beauty_ab_preview_card(col)
 
     build_section_label(col, "REAL GPU A/B SPLIT-COMPARE PREVIEW (LEFT: NEAREST · RIGHT: ACTIVE SHADER)")
 
@@ -2778,10 +3054,49 @@ fn build_simple_home(parent : view::View) -> Unit {
               let _ = selected_profile_id.get()
               simple_beauty_level(selected_profile())
             },
-            fn(idx) { set_simple_beauty_level(idx) },
+            fn(idx) {
+              set_simple_beauty_level(idx)
+              refresh_beauty_preview()
+            },
             width=268.0,
             height=28.0,
           )
+        },
+      )
+
+      build_form_row_live(
+        group,
+        fn() { tr("实时画面分屏对比", "Live A/B Split") },
+        fn() { tr("开启后在实时缩放/视频画面中显示中线，左原图、右超分+美颜，可随时拖动分割线", "Draws a live A/B split divider over scaled video/games (left: raw, right: enhanced)") },
+        true,
+        fn(right) {
+          let _ = right.box(fn(row) {
+            let _ = row.row(view::Live::Is(true)).gap(view::Live::Is(10.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+            let _ = row.box(fn(sw) {
+              let _ = sw.width(view::Live::Is(Some(140.0)))
+              let _ = build_flat_slider(
+                sw,
+                fn() {
+                  let _ = profiles_ver.get()
+                  let _ = selected_profile_id.get()
+                  selected_profile().split_pos * 100.0
+                },
+                fn(v) { set_live_split_compare(true, v / 100.0) },
+                fn() { tr("实时分屏位置", "Live A/B Split Position") },
+                least=10.0, most=90.0, step=5.0,
+              )
+            })
+            let _ = build_flat_toggle(
+              row,
+              fn() {
+                let _ = profiles_ver.get()
+                let _ = selected_profile_id.get()
+                selected_profile().split_compare
+              },
+              fn(on) { set_live_split_compare(on, selected_profile().split_pos) },
+              fn() { tr("实时画面分屏对比", "Live A/B Split") },
+            )
+          })
         },
       )
 
@@ -2809,6 +3124,8 @@ fn build_simple_home(parent : view::View) -> Unit {
         },
       )
     })
+
+    build_beauty_ab_preview_card(col)
 
     build_section_label_live(col, fn() { tr("③ 一键开启", "3. START SCALING") })
 

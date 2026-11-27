@@ -3573,8 +3573,177 @@ extern "C" moonbit_bytes_t ps_engine_compile_custom_shader(moonbit_bytes_t path_
   return make_mb_bytes(buf, strlen(buf));
 }
 
+struct BeautyPreviewCache {
+  std::mutex mu;
+  bool initialized = false;
+  bool ok = false;
+  ComPtr<ID3D11Device> dev;
+  ComPtr<ID3D11DeviceContext> ctx;
+  ps_beauty::BeautyGpuPipeline bp;
+  std::vector<ps_beauty::DetectedFace> faces;
+  std::vector<uint8_t> src_rgba;
+  uint32_t w = 0, h = 0;
+  ComPtr<ID3D11Texture2D> src_tex, dst_tex, stg_tex;
+  ComPtr<ID3D11ShaderResourceView> src_srv;
+  ComPtr<ID3D11UnorderedAccessView> dst_uav;
+
+  static std::string find_asian_portrait_path() {
+    std::wstring edir = ps_beauty::FaceTrackerDml::exe_dir_w();
+    wchar_t lad[MAX_PATH] = {};
+    DWORD ln = GetEnvironmentVariableW(L"LOCALAPPDATA", lad, MAX_PATH);
+    std::wstring adir = (ln > 0 && ln < MAX_PATH) ? (std::wstring(lad) + L"\\PrismScale") : L"";
+    std::vector<std::wstring> cands = {
+      edir + L"\\assets\\asian_portrait.jpg",
+      edir + L"\\assets\\asian_portrait.png",
+      adir + L"\\assets\\asian_portrait.jpg",
+      adir + L"\\assets\\asian_portrait.png",
+      edir + L"\\..\\..\\assets\\asian_portrait.jpg",
+      L"assets\\asian_portrait.jpg",
+      L"C:\\Users\\pengx\\AppData\\Local\\PrismScale\\assets\\asian_portrait.jpg"
+    };
+    for (const auto &wp : cands) {
+      if (ps_beauty::FaceTrackerDml::file_exists_w(wp)) {
+        int n = WideCharToMultiByte(CP_UTF8, 0, wp.c_str(), -1, nullptr, 0, nullptr, nullptr);
+        if (n > 1) {
+          std::string out((size_t)(n - 1), '\0');
+          WideCharToMultiByte(CP_UTF8, 0, wp.c_str(), -1, &out[0], n, nullptr, nullptr);
+          return out;
+        }
+      }
+    }
+    return "";
+  }
+
+  static void downscale_rgba_bilinear(const std::vector<uint8_t> &src, uint32_t sw, uint32_t sh,
+                                      std::vector<uint8_t> &dst, uint32_t dw, uint32_t dh) {
+    dst.resize((size_t)dw * dh * 4);
+    for (uint32_t y = 0; y < dh; y++) {
+      float fy = ((float)y + 0.5f) * (float)sh / (float)dh - 0.5f;
+      int y0 = max(0, min((int)sh - 1, (int)floorf(fy)));
+      int y1 = min((int)sh - 1, y0 + 1);
+      float ty = max(0.0f, min(1.0f, fy - (float)y0));
+      for (uint32_t x = 0; x < dw; x++) {
+        float fx = ((float)x + 0.5f) * (float)sw / (float)dw - 0.5f;
+        int x0 = max(0, min((int)sw - 1, (int)floorf(fx)));
+        int x1 = min((int)sw - 1, x0 + 1);
+        float tx = max(0.0f, min(1.0f, fx - (float)x0));
+        const uint8_t *p00 = &src[((size_t)y0 * sw + x0) * 4];
+        const uint8_t *p10 = &src[((size_t)y0 * sw + x1) * 4];
+        const uint8_t *p01 = &src[((size_t)y1 * sw + x0) * 4];
+        const uint8_t *p11 = &src[((size_t)y1 * sw + x1) * 4];
+        uint8_t *o = &dst[((size_t)y * dw + x) * 4];
+        for (int c = 0; c < 4; c++) {
+          float top = p00[c] * (1.0f - tx) + p10[c] * tx;
+          float bot = p01[c] * (1.0f - tx) + p11[c] * tx;
+          o[c] = (uint8_t)max(0.0f, min(255.0f, top * (1.0f - ty) + bot * ty + 0.5f));
+        }
+      }
+    }
+  }
+
+  bool ensure_init() {
+    if (initialized) return ok;
+    initialized = true;
+    std::string img_path = find_asian_portrait_path();
+    if (img_path.empty()) return false;
+    std::vector<uint8_t> raw;
+    uint32_t rw = 0, rh = 0;
+    if (!decode_image_file_rgba(img_path, raw, rw, rh)) return false;
+    if (rw > 900u) {
+      w = 900u;
+      h = max(64u, (uint32_t)((uint64_t)rh * 900u / rw) & ~1u);
+      downscale_rgba_bilinear(raw, rw, rh, src_rgba, w, h);
+    } else {
+      w = rw; h = rh;
+      src_rgba = std::move(raw);
+    }
+
+    ps_beauty::FaceTrackerDml tracker;
+    if (tracker.init()) {
+      tracker.detect_and_landmarks(src_rgba.data(), w, h, faces);
+      tracker.shutdown();
+    }
+
+    ComPtr<ID3D11ComputeShader> cs, cs_hdr;
+    ComPtr<ID3D11Buffer> cb, cb_c, cb_h;
+    ComPtr<ID3D11SamplerState> samp;
+    std::string gname;
+    if (!create_d3d11_compute(dev, ctx, cs, cs_hdr, cb, cb_c, cb_h, samp, gname)) return false;
+    if (!bp.init(dev.Get())) return false;
+
+    D3D11_TEXTURE2D_DESC td = {};
+    td.Width = w; td.Height = h; td.MipLevels = 1; td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_R8G8B8A8_UNORM; td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_IMMUTABLE; td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    D3D11_SUBRESOURCE_DATA init_d = { src_rgba.data(), w * 4, 0 };
+    if (FAILED(dev->CreateTexture2D(&td, &init_d, &src_tex))) return false;
+    if (FAILED(dev->CreateShaderResourceView(src_tex.Get(), nullptr, &src_srv))) return false;
+
+    D3D11_TEXTURE2D_DESC dtd = td;
+    dtd.Usage = D3D11_USAGE_DEFAULT; dtd.BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE;
+    if (FAILED(dev->CreateTexture2D(&dtd, nullptr, &dst_tex))) return false;
+    if (FAILED(dev->CreateUnorderedAccessView(dst_tex.Get(), nullptr, &dst_uav))) return false;
+
+    D3D11_TEXTURE2D_DESC stg = dtd;
+    stg.Usage = D3D11_USAGE_STAGING; stg.BindFlags = 0; stg.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    if (FAILED(dev->CreateTexture2D(&stg, nullptr, &stg_tex))) return false;
+
+    ok = true;
+    return true;
+  }
+
+  bool render_png(const ps_beauty::BeautySettings &bs, float split_pos, bool show_lm, std::vector<uint8_t> &png) {
+    std::lock_guard<std::mutex> lk(mu);
+    if (!ensure_init()) return false;
+    std::vector<uint8_t> out_rgba;
+    if (!faces.empty()) {
+      bp.dispatch(dev.Get(), ctx.Get(), src_srv.Get(), dst_uav.Get(), w, h, DXGI_FORMAT_R8G8B8A8_UNORM, bs, faces, true, split_pos, 1.0f);
+      ctx->CopyResource(stg_tex.Get(), dst_tex.Get());
+      D3D11_MAPPED_SUBRESOURCE sm = {};
+      if (SUCCEEDED(ctx->Map(stg_tex.Get(), 0, D3D11_MAP_READ, 0, &sm))) {
+        out_rgba.resize((size_t)w * h * 4);
+        for (uint32_t y = 0; y < h; y++) {
+          memcpy(out_rgba.data() + (size_t)y * w * 4, (const uint8_t *)sm.pData + (size_t)y * sm.RowPitch, (size_t)w * 4);
+        }
+        ctx->Unmap(stg_tex.Get(), 0);
+      }
+    }
+    if (out_rgba.empty()) out_rgba = src_rgba;
+    if (show_lm && !faces.empty()) {
+      ps_beauty::draw_landmarks_overlay_rgba(out_rgba, w, h, faces);
+      uint32_t sx = (uint32_t)max(0, min((int)w - 1, (int)(split_pos * (float)w)));
+      for (uint32_t y = 0; y < h; y++) {
+        if (sx > 1) {
+          memcpy(out_rgba.data() + (size_t)y * w * 4, src_rgba.data() + (size_t)y * w * 4, (size_t)(sx - 1) * 4);
+        }
+        for (int dx = -1; dx <= 1; dx++) {
+          int px = (int)sx + dx;
+          if (px >= 0 && px < (int)w) {
+            uint8_t *p = &out_rgba[((size_t)y * w + (size_t)px) * 4];
+            p[0] = 242; p[1] = 250; p[2] = 255; p[3] = 255;
+          }
+        }
+      }
+    }
+    return encode_rgba_png(out_rgba.data(), w, h, png);
+  }
+};
+
+static BeautyPreviewCache g_beauty_preview;
+
 extern "C" moonbit_bytes_t ps_engine_preview_png(moonbit_bytes_t algo_mb, double sharpness, double split_pos) {
   std::string algo = str_from_mb(algo_mb);
+  if (algo.rfind("beauty:", 0) == 0) {
+    float sm = 0.78f, sl = 0.50f, ey = 0.44f, br = 0.45f, dt = 0.50f;
+    int show_lm = 0;
+    sscanf(algo.c_str() + 7, "%f,%f,%f,%f,%f,%d", &sm, &sl, &ey, &br, &dt, &show_lm);
+    ps_beauty::BeautySettings bs;
+    bs.mode = (sm + sl + ey + br > 0.004f) ? "studio" : "off";
+    bs.smooth = sm; bs.slim = sl; bs.eye = ey; bs.bright = br; bs.detail = dt;
+    std::vector<uint8_t> png;
+    if (!g_beauty_preview.render_png(bs, (float)split_pos, show_lm != 0, png)) return make_mb_bytes("", 0);
+    return make_mb_bytes(png.data(), png.size());
+  }
   uint32_t sw = 480, sh = 270, dw = 960, dh = 540;
   ComPtr<ID3D11Device> dev;
   ComPtr<ID3D11DeviceContext> ctx;

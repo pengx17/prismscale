@@ -158,6 +158,39 @@ fn refresh_preview_image() -> Unit {
   }
 }
 
+fn refresh_beauty_preview() -> Unit {
+  let p = selected_profile()
+  let is_on = p.beauty_mode != "off"
+  let sm = if is_on { p.beauty_smooth } else { 0.0 }
+  let sl = if is_on { p.beauty_slim } else { 0.0 }
+  let ey = if is_on { p.beauty_eye } else { 0.0 }
+  let br = if is_on { p.beauty_bright } else { 0.0 }
+  let dt = p.beauty_detail
+  let lm = if beauty_preview_show_lm.untracked() { 1 } else { 0 }
+  let split = beauty_preview_split.untracked()
+  let spec = "beauty:\{fmt_2dp(sm)},\{fmt_2dp(sl)},\{fmt_2dp(ey)},\{fmt_2dp(br)},\{fmt_2dp(dt)},\{lm}"
+  let png = ps_engine_preview_png_bytes(spec, 0.0, split)
+  if png.length() > 8 {
+    let old = beauty_preview_key.untracked()
+    beauty_preview_seq.v = beauty_preview_seq.v + 1
+    let next_key = "bp-\{beauty_preview_seq.v}"
+    ui::add_image(next_key, png)
+    beauty_preview_key.set(next_key)
+    if old != "" && old != next_key {
+      ui::forget_image(old)
+    }
+  }
+}
+
+fn set_live_split_compare(on : Bool, pos : Double) -> Unit {
+  update_selected_profile(fn(p) {
+    ScalingProfile::{ ..p, split_compare: on, split_pos: pos }
+  })
+  if scaling_active.untracked() {
+    ps_engine_toggle_split(if on { 1 } else { 0 }, pos)
+  }
+}
+
 fn start_scaling_now(instant : Bool) -> Unit {
   if scaling_active.untracked() || countdown_secs.untracked() > 0 { return }
   let p = selected_profile()
@@ -648,6 +681,9 @@ pub fn main(_world : World) -> Int {
         active_tab.set(0)
       } else {
         ps_trim_memory()
+        if beauty_preview_key.untracked() == "" {
+          refresh_beauty_preview()
+        }
       }
     } else if snap_live_dir != "" {
       snap_step.v = snap_step.v + 1
