@@ -29,12 +29,54 @@ using Microsoft::WRL::ComPtr;
 struct BeautySettings {
   std::string mode = "off";
   float smooth = 0.0f;
-  float slim = 0.0f;
-  float eye = 0.0f;
+  float detail = 0.65f;
   float bright = 0.0f;
-  float detail = 0.55f;
+  float cool_pink = 0.0f;
+  float dark_circle = 0.0f;
+  float nasolabial = 0.0f;
+  float slim = 0.0f;
+  float slim_cheek = 0.0f;
+  float slim_nose = 0.0f;
+  float eye = 0.0f;
+  float aegyo_sal = 0.0f;
+  float iris_bright = 0.0f;
+  float lip_tint = 0.0f;
+
+  static BeautySettings from_preset(const std::string &m) {
+    BeautySettings b;
+    b.mode = m;
+    if (m == "lv1") {
+      b.smooth = 0.25f; b.detail = 0.75f; b.bright = 0.12f; b.cool_pink = 0.00f;
+      b.dark_circle = 0.30f; b.nasolabial = 0.15f;
+      b.slim = 0.08f; b.slim_cheek = 0.00f; b.slim_nose = 0.00f;
+      b.eye = 0.06f; b.aegyo_sal = 0.00f; b.iris_bright = 0.10f; b.lip_tint = 0.10f;
+    } else if (m == "lv2" || m == "natural") {
+      b.mode = "lv2";
+      b.smooth = 0.45f; b.detail = 0.65f; b.bright = 0.28f; b.cool_pink = 0.20f;
+      b.dark_circle = 0.50f; b.nasolabial = 0.30f;
+      b.slim = 0.18f; b.slim_cheek = 0.10f; b.slim_nose = 0.08f;
+      b.eye = 0.14f; b.aegyo_sal = 0.15f; b.iris_bright = 0.25f; b.lip_tint = 0.25f;
+    } else if (m == "lv3") {
+      b.smooth = 0.62f; b.detail = 0.55f; b.bright = 0.40f; b.cool_pink = 0.35f;
+      b.dark_circle = 0.70f; b.nasolabial = 0.50f;
+      b.slim = 0.32f; b.slim_cheek = 0.22f; b.slim_nose = 0.18f;
+      b.eye = 0.24f; b.aegyo_sal = 0.30f; b.iris_bright = 0.40f; b.lip_tint = 0.40f;
+    } else if (m == "lv4" || m == "studio") {
+      b.mode = "lv4";
+      b.smooth = 0.78f; b.detail = 0.45f; b.bright = 0.52f; b.cool_pink = 0.50f;
+      b.dark_circle = 0.85f; b.nasolabial = 0.65f;
+      b.slim = 0.46f; b.slim_cheek = 0.34f; b.slim_nose = 0.28f;
+      b.eye = 0.36f; b.aegyo_sal = 0.45f; b.iris_bright = 0.60f; b.lip_tint = 0.55f;
+    } else {
+      b.mode = "off";
+    }
+    return b;
+  }
+
   bool enabled() const {
-    return mode != "off" && (smooth > 0.005f || slim > 0.005f || eye > 0.005f || bright > 0.005f);
+    return mode != "off" && mode != "lv0" &&
+           (smooth > 0.005f || slim > 0.005f || eye > 0.005f || bright > 0.005f ||
+            cool_pink > 0.005f || dark_circle > 0.005f || lip_tint > 0.005f);
   }
 };
 
@@ -69,6 +111,10 @@ struct FaceGpuUniform {
   Float4 nose_wing_r;
   Float4 dark_l;
   Float4 dark_r;
+  Float4 naso_l;
+  Float4 naso_r;
+  Float4 aegyo_l;
+  Float4 aegyo_r;
   Float4 warp_src[8];
   Float4 warp_dst[8];
   Float4 oval[12];
@@ -81,10 +127,18 @@ struct BeautyConstantBuffer {
   uint32_t split_on;
   float split_pos;
   float smooth;
-  float slim;
-  float eye;
-  float bright;
   float detail;
+  float bright;
+  float cool_pink;
+  float dark_circle;
+  float nasolabial;
+  float lip_tint;
+  float slim_jaw;
+  float slim_cheek;
+  float slim_nose;
+  float eye;
+  float aegyo_sal;
+  float iris_bright;
   float hdr_scale;
   float pad0;
   FaceGpuUniform faces[2];
@@ -255,15 +309,26 @@ static inline void build_face_gpu_uniform(const DetectedFace &f, uint32_t img_w,
   u.dark_l = { uel.x, uel.y, el_rx * 1.15f, ps_max(0.006f, face_h * 0.055f) };
   u.dark_r = { uer.x, uer.y, er_rx * 1.15f, ps_max(0.006f, face_h * 0.055f) };
 
+  Float2 nfl = { 0.5f * (pt(205).x + ml.x) * 0.5f + 0.5f * pt(206).x, 0.5f * (nwl.y + ml.y) };
+  Float2 nfr = { 0.5f * (pt(425).x + mr.x) * 0.5f + 0.5f * pt(426).x, 0.5f * (nwr.y + mr.y) };
+  u.naso_l = { nfl.x, nfl.y, ps_max(0.008f, face_w * 0.11f), ps_max(0.012f, face_h * 0.095f) };
+  u.naso_r = { nfr.x, nfr.y, ps_max(0.008f, face_w * 0.11f), ps_max(0.012f, face_h * 0.095f) };
+
+  Float2 agl = { el_c.x, eye_lb.y + ps_max(0.003f, el_ry * 0.62f) };
+  Float2 agr = { er_c.x, eye_rb.y + ps_max(0.003f, er_ry * 0.62f) };
+  u.aegyo_l = { agl.x, agl.y, el_rx * 0.92f, ps_max(0.003f, el_ry * 0.45f) };
+  u.aegyo_r = { agr.x, agr.y, er_rx * 0.92f, ps_max(0.003f, er_ry * 0.45f) };
+
   const int slim_idx[8] = { 234, 132, 172, 150, 454, 361, 397, 379 };
   const float slim_rad[8] = { 0.30f, 0.34f, 0.36f, 0.28f, 0.30f, 0.34f, 0.36f, 0.28f };
-  const float slim_wt[8] = { 0.45f, 0.85f, 1.00f, 0.72f, 0.45f, 0.85f, 1.00f, 0.72f };
+  const float slim_wt[8] = { 0.72f, 0.85f, 1.00f, 0.78f, 0.72f, 0.85f, 1.00f, 0.78f };
+  const float slim_grp[8] = { 0.0f, 1.0f, 1.0f, 1.0f, 0.0f, 1.0f, 1.0f, 1.0f };
   Float2 targets[4] = { nose_tip, nose_mid, chin, chin };
   for (int k = 0; k < 8; k++) {
     Float2 s = pt(slim_idx[k]);
     Float2 t = targets[k % 4];
     u.warp_src[k] = { s.x, s.y, face_w * slim_rad[k], slim_wt[k] };
-    u.warp_dst[k] = { t.x, t.y, 0.0f, 0.0f };
+    u.warp_dst[k] = { t.x, t.y, slim_grp[k], 0.0f };
   }
 
   static const int kOval24[24] = {
@@ -720,6 +785,10 @@ struct FaceData {
   float4 nose_wing_r;
   float4 dark_l;
   float4 dark_r;
+  float4 naso_l;
+  float4 naso_r;
+  float4 aegyo_l;
+  float4 aegyo_r;
   float4 warp_src[8];
   float4 warp_dst[8];
   float4 oval[12];
@@ -732,10 +801,18 @@ cbuffer BeautyCB : register(b0) {
   uint split_on;
   float split_pos;
   float smooth_amt;
-  float slim_amt;
-  float eye_amt;
-  float bright_amt;
   float detail_keep;
+  float bright_amt;
+  float cool_pink_amt;
+  float dark_amt;
+  float naso_amt;
+  float lip_amt;
+  float slim_jaw;
+  float slim_cheek;
+  float slim_nose;
+  float eye_amt;
+  float aegyo_amt;
+  float iris_amt;
   float hdr_scale;
   float pad0;
   FaceData faces[2];
@@ -932,7 +1009,40 @@ void CSBeautyRetouch(uint3 id : SV_DispatchThreadID) {
   float iris_m = m.z;
   float teeth_m = m.w;
 
-  if (skin_m < 0.004 && dark_m < 0.004 && iris_m < 0.004 && teeth_m < 0.004) {
+  float naso_m = 0.0;
+  float aegyo_m = 0.0;
+  float lip_m = 0.0;
+  [unroll]
+  for (uint fi = 0; fi < 2; fi++) {
+    if (fi >= face_count || faces[fi].active_and_center.x < 0.5) continue;
+    FaceData f = faces[fi];
+    float fsz = f.active_and_center.w;
+    float asp = f.axis_and_scale.z;
+    float2 ax = f.axis_and_scale.xy;
+    float2 fc = f.active_and_center.yz;
+    float2 dfc = float2((uv.x - fc.x) * asp, uv.y - fc.y);
+    if (dot(dfc, dfc) > fsz * fsz * 0.72) continue;
+
+    float dnl = ellipse_dist(uv, f.naso_l, ax, asp);
+    float dnr = ellipse_dist(uv, f.naso_r, ax, asp);
+    float nm = max(1.0 - smoothstep(0.35, 1.10, dnl), 1.0 - smoothstep(0.35, 1.10, dnr));
+    naso_m = max(naso_m, nm * skin_m);
+
+    float dal = ellipse_dist(uv, f.aegyo_l, ax, asp);
+    float dar = ellipse_dist(uv, f.aegyo_r, ax, asp);
+    float de_l = ellipse_dist(uv, f.eye_l, ax, asp);
+    float de_r = ellipse_dist(uv, f.eye_r, ax, asp);
+    float am = max(1.0 - smoothstep(0.30, 1.05, dal), 1.0 - smoothstep(0.30, 1.05, dar));
+    am *= smoothstep(0.88, 1.15, min(de_l, de_r));
+    aegyo_m = max(aegyo_m, am);
+
+    float dlo = ellipse_dist(uv, f.lip_outer, ax, asp);
+    float dli = ellipse_dist(uv, f.lip_inner, ax, asp);
+    float lm = (1.0 - smoothstep(0.68, 1.05, dlo)) * smoothstep(0.62, 1.00, dli);
+    lip_m = max(lip_m, lm);
+  }
+
+  if (skin_m < 0.004 && dark_m < 0.004 && iris_m < 0.004 && teeth_m < 0.004 && aegyo_m < 0.004 && lip_m < 0.004) {
     out0[id.xy] = orig4;
     return;
   }
@@ -968,42 +1078,63 @@ void CSBeautyRetouch(uint3 id : SV_DispatchThreadID) {
 
     float3 high = c0 - low0;
     float h_luma = dot(high, float3(0.299, 0.587, 0.114));
-    float blemish_damp = (h_luma < -0.014) ? lerp(1.0, 0.18, smooth_amt) : 1.0;
-    float high_gain = lerp(1.0, clamp(detail_keep, 0.25, 0.72), smooth_amt) * blemish_damp;
-    float3 freq_sep = saturate(lerp(low0, low_smooth, smooth_amt * 0.95) + high * high_gain);
+    float blemish_damp = (h_luma < -0.014) ? lerp(1.0, 0.16, smooth_amt) : 1.0;
+    float high_gain = lerp(1.0, clamp(detail_keep, 0.22, 0.80), smooth_amt) * blemish_damp;
+    float3 freq_sep = saturate(lerp(low0, low_smooth, smooth_amt * 0.96) + high * high_gain);
     res = lerp(res, freq_sep, skin_m);
   }
 
-  if (dark_m > 0.004 && (smooth_amt > 0.01 || bright_amt > 0.01)) {
-    float lift_s = clamp(smooth_amt * 0.55 + bright_amt * 0.45, 0.0, 1.0);
+  if (dark_m > 0.004 && dark_amt > 0.004) {
     float3 cheek_ref = lowTex.SampleLevel(linSamp, uv + float2(0.0, 14.0 * inv_sz.y), 0).rgb;
-    float3 lifted = max(res, lerp(res, cheek_ref, 0.48 * lift_s));
-    lifted = saturate(lifted + float3(0.028, 0.024, 0.014) * lift_s);
-    res = lerp(res, lifted, dark_m * 0.78);
+    float3 lifted = max(res, lerp(res, cheek_ref, 0.55 * dark_amt));
+    lifted = saturate(lifted + float3(0.030, 0.026, 0.018) * dark_amt);
+    res = lerp(res, lifted, dark_m * 0.82);
   }
 
-  if (skin_m > 0.004 && bright_amt > 0.004) {
+  if (naso_m > 0.004 && naso_amt > 0.004) {
+    float3 ref_l = lowTex.SampleLevel(linSamp, uv + float2(-10.0 * inv_sz.x, -4.0 * inv_sz.y), 0).rgb;
+    float3 ref_r = lowTex.SampleLevel(linSamp, uv + float2( 10.0 * inv_sz.x, -4.0 * inv_sz.y), 0).rgb;
+    float3 cheek_hi = max(ref_l, ref_r);
+    float3 soft_nf = max(res, lerp(res, cheek_hi, 0.45 * naso_amt));
+    res = lerp(res, saturate(soft_nf + 0.014 * naso_amt), naso_m * 0.78);
+  }
+
+  if (skin_m > 0.004 && (bright_amt > 0.004 || cool_pink_amt > 0.004)) {
     float b = bright_amt;
-    float3 clear_c = pow(saturate(res), float3(1.0 - 0.16 * b, 1.0 - 0.18 * b, 1.0 - 0.21 * b));
+    float cp = cool_pink_amt;
+    float3 clear_c = pow(saturate(res), float3(1.0 - 0.15 * b - 0.03 * cp, 1.0 - 0.17 * b, 1.0 - 0.19 * b - 0.05 * cp));
     float luma = dot(clear_c, float3(0.299, 0.587, 0.114));
-    clear_c = lerp(float3(luma, luma, luma), clear_c, 1.0 - 0.08 * b);
-    clear_c = saturate(clear_c + float3(0.012, 0.009, 0.014) * b * smoothstep(0.15, 0.85, luma));
-    res = lerp(res, clear_c, skin_m * 0.85);
+    clear_c = lerp(float3(luma, luma, luma), clear_c, 1.0 - 0.07 * b - 0.05 * cp);
+    float3 kr_tint = float3(0.018, 0.006, 0.016) * cp + float3(0.010, 0.010, 0.012) * b;
+    float dewy = smoothstep(0.42, 0.86, luma) * (0.035 * b + 0.025 * cp);
+    clear_c = saturate(clear_c + kr_tint * smoothstep(0.14, 0.88, luma) + dewy);
+    res = lerp(res, clear_c, skin_m * 0.88);
   }
 
-  if (iris_m > 0.004 && (eye_amt > 0.01 || bright_amt > 0.01)) {
-    float es = clamp(eye_amt * 0.65 + bright_amt * 0.55, 0.0, 1.0);
+  if (aegyo_m > 0.004 && aegyo_amt > 0.004) {
+    float3 pearl = saturate(res + float3(0.042, 0.036, 0.032) * aegyo_amt);
+    res = lerp(res, pearl, aegyo_m * 0.72);
+  }
+
+  if (iris_m > 0.004 && iris_amt > 0.004) {
     float3 blur_e = 0.25 * (
       to_sdr(srcTex.SampleLevel(linSamp, uv + float2( inv_sz.x, 0.0), 0).rgb) +
       to_sdr(srcTex.SampleLevel(linSamp, uv + float2(-inv_sz.x, 0.0), 0).rgb) +
       to_sdr(srcTex.SampleLevel(linSamp, uv + float2(0.0,  inv_sz.y), 0).rgb) +
       to_sdr(srcTex.SampleLevel(linSamp, uv + float2(0.0, -inv_sz.y), 0).rgb)
     );
-    float3 sharp_e = saturate(res + (res - blur_e) * (0.95 * es));
+    float3 sharp_e = saturate(res + (res - blur_e) * (1.05 * iris_amt));
     float y_e = dot(sharp_e, float3(0.299, 0.587, 0.114));
-    float catchlight = smoothstep(0.45, 0.85, y_e) * 0.08 * es;
-    sharp_e = saturate(sharp_e * (1.0 + 0.08 * es) + catchlight);
-    res = lerp(res, sharp_e, iris_m * 0.85);
+    float catchlight = smoothstep(0.42, 0.84, y_e) * 0.11 * iris_amt;
+    sharp_e = saturate(sharp_e * (1.0 + 0.08 * iris_amt) + catchlight);
+    res = lerp(res, sharp_e, iris_m * 0.88);
+  }
+
+  if (lip_m > 0.004 && lip_amt > 0.004) {
+    float y_l = dot(res, float3(0.299, 0.587, 0.114));
+    float3 rose_target = float3(saturate(y_l * 1.18 + 0.16), saturate(y_l * 0.78 + 0.04), saturate(y_l * 0.82 + 0.06));
+    float gloss = smoothstep(0.45, 0.85, y_l) * 0.05 * lip_amt;
+    res = lerp(res, saturate(rose_target + gloss), lip_m * 0.42 * lip_amt);
   }
 
   if (teeth_m > 0.004 && bright_amt > 0.01) {
@@ -1034,7 +1165,7 @@ void CSBeautyWarp(uint3 id : SV_DispatchThreadID) {
   }
 
   float2 src_uv = uv;
-  if (face_count > 0 && (slim_amt > 0.004 || eye_amt > 0.004)) {
+  if (face_count > 0 && (slim_jaw > 0.004 || slim_cheek > 0.004 || slim_nose > 0.004 || eye_amt > 0.004)) {
     float2 total_disp = float2(0.0, 0.0);
     [unroll]
     for (uint fi = 0; fi < 2; fi++) {
@@ -1050,22 +1181,26 @@ void CSBeautyWarp(uint3 id : SV_DispatchThreadID) {
       float env = 1.0 - smoothstep(-fsz * 0.04, fsz * 0.055, sd);
       if (env < 0.001) continue;
 
-      if (slim_amt > 0.004) {
+      if (slim_jaw > 0.004 || slim_cheek > 0.004) {
         [unroll]
         for (int k = 0; k < 8; k++) {
           float2 p = f.warp_src[k].xy;
           float rad = max(f.warp_src[k].z, 0.015);
           float wt = f.warp_src[k].w;
           float2 t = f.warp_dst[k].xy;
+          float amt = (f.warp_dst[k].z < 0.5) ? slim_cheek : slim_jaw;
+          if (amt <= 0.004) continue;
           float2 d = float2((uv.x - p.x) * asp, uv.y - p.y);
           float r2 = dot(d, d) / (rad * rad);
           if (r2 < 1.0) {
             float fall = (1.0 - r2);
             fall = fall * fall;
-            float2 pull = (t - p) * (0.085 * slim_amt * wt * fall);
+            float2 pull = (t - p) * (0.095 * amt * wt * fall);
             total_disp -= pull * env;
           }
         }
+      }
+      if (slim_nose > 0.004) {
         float nw_rad = max(f.nose_wing_r.z, 0.012);
         float2 nt = f.nose_wing_l.zw;
         float2 nwl = f.nose_wing_l.xy;
@@ -1074,13 +1209,13 @@ void CSBeautyWarp(uint3 id : SV_DispatchThreadID) {
         float r2l = dot(dl, dl) / (nw_rad * nw_rad);
         if (r2l < 1.0) {
           float fall = (1.0 - r2l) * (1.0 - r2l);
-          total_disp -= (nt - nwl) * (0.065 * slim_amt * fall) * env;
+          total_disp -= (nt - nwl) * (0.095 * slim_nose * fall) * env;
         }
         float2 dr = float2((uv.x - nwr.x) * asp, uv.y - nwr.y);
         float r2r = dot(dr, dr) / (nw_rad * nw_rad);
         if (r2r < 1.0) {
           float fall = (1.0 - r2r) * (1.0 - r2r);
-          total_disp -= (nt - nwr) * (0.065 * slim_amt * fall) * env;
+          total_disp -= (nt - nwr) * (0.095 * slim_nose * fall) * env;
         }
       }
 
@@ -1147,7 +1282,7 @@ struct BeautyGpuPipeline {
     if (n == 0 || n >= MAX_PATH) return L"";
     std::wstring dir = std::wstring(base) + L"\\PrismScale";
     CreateDirectoryW(dir.c_str(), nullptr);
-    return dir + L"\\beauty_v2.cso";
+    return dir + L"\\beauty_v3.cso";
   }
 
   static bool load_disk_cache(std::vector<std::vector<uint8_t>> &out) {
@@ -1338,10 +1473,18 @@ struct BeautyGpuPipeline {
     cbd.split_on = split_on ? 1u : 0u;
     cbd.split_pos = split_pos;
     cbd.smooth = cfg.smooth;
-    cbd.slim = cfg.slim;
-    cbd.eye = cfg.eye;
-    cbd.bright = cfg.bright;
     cbd.detail = cfg.detail;
+    cbd.bright = cfg.bright;
+    cbd.cool_pink = cfg.cool_pink;
+    cbd.dark_circle = cfg.dark_circle;
+    cbd.nasolabial = cfg.nasolabial;
+    cbd.lip_tint = cfg.lip_tint;
+    cbd.slim_jaw = cfg.slim;
+    cbd.slim_cheek = cfg.slim_cheek;
+    cbd.slim_nose = cfg.slim_nose;
+    cbd.eye = cfg.eye;
+    cbd.aegyo_sal = cfg.aegyo_sal;
+    cbd.iris_bright = cfg.iris_bright;
     cbd.hdr_scale = hdr_scale;
     for (uint32_t i = 0; i < cbd.face_count; i++) {
       build_face_gpu_uniform(faces[i], dw, dh, cbd.faces[i]);

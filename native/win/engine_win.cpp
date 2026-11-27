@@ -2411,12 +2411,7 @@ static LiveConfig parse_live_config(const std::string &cfg_json) {
   };
   cfg.vrr_support = extract_bool("vrr_support", true);
   cfg.cursor_decouple = extract_bool("cursor_decouple", true);
-  cfg.beauty.mode = extract_str("beauty_mode", "off");
-  cfg.beauty.smooth = extract_float("beauty_smooth", 0.0f);
-  cfg.beauty.slim = extract_float("beauty_slim", 0.0f);
-  cfg.beauty.eye = extract_float("beauty_eye", 0.0f);
-  cfg.beauty.bright = extract_float("beauty_bright", 0.0f);
-  cfg.beauty.detail = extract_float("beauty_detail", 0.55f);
+  cfg.beauty = ps_beauty::BeautySettings::from_preset(extract_str("beauty_mode", "off"));
 
   size_t sp = cfg_json.find("\"stages\":[");
   if (sp != std::string::npos) {
@@ -3489,15 +3484,26 @@ extern "C" moonbit_bytes_t ps_engine_compile_custom_shader(moonbit_bytes_t path_
       }
     };
 
-    ps_beauty::BeautySettings nat = { "natural", 0.48f, 0.22f, 0.20f, 0.25f, 0.62f };
-    ps_beauty::BeautySettings stu = { "studio",  0.78f, 0.50f, 0.44f, 0.45f, 0.50f };
+    ps_beauty::BeautySettings lv1 = ps_beauty::BeautySettings::from_preset("lv1");
+    ps_beauty::BeautySettings lv2 = ps_beauty::BeautySettings::from_preset("lv2");
+    ps_beauty::BeautySettings lv3 = ps_beauty::BeautySettings::from_preset("lv3");
+    ps_beauty::BeautySettings lv4 = ps_beauty::BeautySettings::from_preset("lv4");
 
-    bp.dispatch(dev.Get(), ctx.Get(), src_srv.Get(), dst_uav.Get(), iw, ih, DXGI_FORMAT_R8G8B8A8_UNORM, nat, faces, false, 0.5f, 1.0f);
-    std::vector<uint8_t> nat_px, stu_px, ab_px;
-    read_out(nat_px);
-    save_png_file(out_dir + "/win-beauty-natural.png", nat_px.data(), iw, ih);
+    std::vector<uint8_t> lv1_px, lv2_px, lv3_px, lv4_px, ab_px;
+    bp.dispatch(dev.Get(), ctx.Get(), src_srv.Get(), dst_uav.Get(), iw, ih, DXGI_FORMAT_R8G8B8A8_UNORM, lv1, faces, false, 0.5f, 1.0f);
+    read_out(lv1_px);
+    save_png_file(out_dir + "/win-beauty-lv1.png", lv1_px.data(), iw, ih);
 
-    bp.dispatch(dev.Get(), ctx.Get(), src_srv.Get(), dst_uav.Get(), iw, ih, DXGI_FORMAT_R8G8B8A8_UNORM, stu, faces, false, 0.5f, 1.0f);
+    bp.dispatch(dev.Get(), ctx.Get(), src_srv.Get(), dst_uav.Get(), iw, ih, DXGI_FORMAT_R8G8B8A8_UNORM, lv2, faces, false, 0.5f, 1.0f);
+    read_out(lv2_px);
+    save_png_file(out_dir + "/win-beauty-lv2.png", lv2_px.data(), iw, ih);
+    save_png_file(out_dir + "/win-beauty-natural.png", lv2_px.data(), iw, ih);
+
+    bp.dispatch(dev.Get(), ctx.Get(), src_srv.Get(), dst_uav.Get(), iw, ih, DXGI_FORMAT_R8G8B8A8_UNORM, lv3, faces, false, 0.5f, 1.0f);
+    read_out(lv3_px);
+    save_png_file(out_dir + "/win-beauty-lv3.png", lv3_px.data(), iw, ih);
+
+    bp.dispatch(dev.Get(), ctx.Get(), src_srv.Get(), dst_uav.Get(), iw, ih, DXGI_FORMAT_R8G8B8A8_UNORM, lv4, faces, false, 0.5f, 1.0f);
     ctx->Flush();
 
     D3D11_QUERY_DESC qd = {};
@@ -3511,7 +3517,7 @@ extern "C" moonbit_bytes_t ps_engine_compile_custom_shader(moonbit_bytes_t path_
     ctx->Begin(qdj.Get());
     ctx->End(q0.Get());
     for (int i = 0; i < gpu_iters; i++) {
-      bp.dispatch(dev.Get(), ctx.Get(), src_srv.Get(), dst_uav.Get(), iw, ih, DXGI_FORMAT_R8G8B8A8_UNORM, stu, faces, false, 0.5f, 1.0f);
+      bp.dispatch(dev.Get(), ctx.Get(), src_srv.Get(), dst_uav.Get(), iw, ih, DXGI_FORMAT_R8G8B8A8_UNORM, lv4, faces, false, 0.5f, 1.0f);
     }
     ctx->End(q1.Get());
     ctx->End(qdj.Get());
@@ -3525,10 +3531,11 @@ extern "C" moonbit_bytes_t ps_engine_compile_custom_shader(moonbit_bytes_t path_
       ? (((double)(ts1 - ts0) * 1000.0 / (double)dj.Frequency) / (double)gpu_iters)
       : 0.0;
 
-    read_out(stu_px);
-    save_png_file(out_dir + "/win-beauty-studio.png", stu_px.data(), iw, ih);
+    read_out(lv4_px);
+    save_png_file(out_dir + "/win-beauty-lv4.png", lv4_px.data(), iw, ih);
+    save_png_file(out_dir + "/win-beauty-studio.png", lv4_px.data(), iw, ih);
 
-    bp.dispatch(dev.Get(), ctx.Get(), src_srv.Get(), dst_uav.Get(), iw, ih, DXGI_FORMAT_R8G8B8A8_UNORM, stu, faces, true, 0.5f, 1.0f);
+    bp.dispatch(dev.Get(), ctx.Get(), src_srv.Get(), dst_uav.Get(), iw, ih, DXGI_FORMAT_R8G8B8A8_UNORM, lv4, faces, true, 0.5f, 1.0f);
     read_out(ab_px);
     save_png_file(out_dir + "/win-beauty-ab.png", ab_px.data(), iw, ih);
 
@@ -3536,14 +3543,32 @@ extern "C" moonbit_bytes_t ps_engine_compile_custom_shader(moonbit_bytes_t path_
     std::vector<uint8_t> cmp((size_t)cmp_w * ih * 4, 240);
     for (uint32_t y = 0; y < ih; y++) {
       memcpy(cmp.data() + (size_t)y * cmp_w * 4, rgba.data() + (size_t)y * iw * 4, (size_t)iw * 4);
-      memcpy(cmp.data() + ((size_t)y * cmp_w + iw + 6) * 4, stu_px.data() + (size_t)y * iw * 4, (size_t)iw * 4);
+      memcpy(cmp.data() + ((size_t)y * cmp_w + iw + 6) * 4, lv4_px.data() + (size_t)y * iw * 4, (size_t)iw * 4);
     }
     save_png_file(out_dir + "/win-beauty-compare.png", cmp.data(), cmp_w, ih);
 
+    const uint32_t tw = 400u, th = 300u, gap = 4u;
+    uint32_t sw_strip = tw * 5u + gap * 4u;
+    std::vector<uint8_t> strip((size_t)sw_strip * th * 4, 255);
+    const std::vector<uint8_t> *panels[5] = { &rgba, &lv1_px, &lv2_px, &lv3_px, &lv4_px };
+    for (uint32_t pi = 0; pi < 5u; pi++) {
+      const auto &srcp = *panels[pi];
+      if (srcp.size() < (size_t)iw * ih * 4) continue;
+      for (uint32_t y = 0; y < th; y++) {
+        uint32_t sy = (uint32_t)((uint64_t)y * ih / th);
+        for (uint32_t x = 0; x < tw; x++) {
+          uint32_t sx = (uint32_t)((uint64_t)x * iw / tw);
+          uint32_t dx = pi * (tw + gap) + x;
+          memcpy(&strip[((size_t)y * sw_strip + dx) * 4], &srcp[((size_t)sy * iw + sx) * 4], 4);
+        }
+      }
+    }
+    save_png_file(out_dir + "/win-beauty-levels.png", strip.data(), sw_strip, th);
+
     double skin_diff = 0.0;
-    if (!stu_px.empty()) {
+    if (!lv4_px.empty()) {
       for (size_t i = 0; i < (size_t)iw * ih; i++) {
-        skin_diff += fabs((double)stu_px[i * 4] - (double)rgba[i * 4]);
+        skin_diff += fabs((double)lv4_px[i * 4] - (double)rgba[i * 4]);
       }
       skin_diff /= (double)((size_t)iw * ih);
     }
@@ -3649,9 +3674,9 @@ struct BeautyPreviewCache {
     std::vector<uint8_t> raw;
     uint32_t rw = 0, rh = 0;
     if (!decode_image_file_rgba(img_path, raw, rw, rh)) return false;
-    if (rw > 900u) {
-      w = 900u;
-      h = max(64u, (uint32_t)((uint64_t)rh * 900u / rw) & ~1u);
+    if (rw > 880u) {
+      w = 880u;
+      h = 660u;
       downscale_rgba_bilinear(raw, rw, rh, src_rgba, w, h);
     } else {
       w = rw; h = rh;
@@ -3692,12 +3717,12 @@ struct BeautyPreviewCache {
     return true;
   }
 
-  bool render_png(const ps_beauty::BeautySettings &bs, float split_pos, bool show_lm, std::vector<uint8_t> &png) {
+  bool render_png(const ps_beauty::BeautySettings &bs, bool split_on, float split_pos, bool show_lm, std::vector<uint8_t> &png) {
     std::lock_guard<std::mutex> lk(mu);
     if (!ensure_init()) return false;
     std::vector<uint8_t> out_rgba;
-    if (!faces.empty()) {
-      bp.dispatch(dev.Get(), ctx.Get(), src_srv.Get(), dst_uav.Get(), w, h, DXGI_FORMAT_R8G8B8A8_UNORM, bs, faces, true, split_pos, 1.0f);
+    if (!faces.empty() && (bs.enabled() || split_on)) {
+      bp.dispatch(dev.Get(), ctx.Get(), src_srv.Get(), dst_uav.Get(), w, h, DXGI_FORMAT_R8G8B8A8_UNORM, bs, faces, split_on, split_pos, 1.0f);
       ctx->CopyResource(stg_tex.Get(), dst_tex.Get());
       D3D11_MAPPED_SUBRESOURCE sm = {};
       if (SUCCEEDED(ctx->Map(stg_tex.Get(), 0, D3D11_MAP_READ, 0, &sm))) {
@@ -3711,16 +3736,18 @@ struct BeautyPreviewCache {
     if (out_rgba.empty()) out_rgba = src_rgba;
     if (show_lm && !faces.empty()) {
       ps_beauty::draw_landmarks_overlay_rgba(out_rgba, w, h, faces);
-      uint32_t sx = (uint32_t)max(0, min((int)w - 1, (int)(split_pos * (float)w)));
-      for (uint32_t y = 0; y < h; y++) {
-        if (sx > 1) {
-          memcpy(out_rgba.data() + (size_t)y * w * 4, src_rgba.data() + (size_t)y * w * 4, (size_t)(sx - 1) * 4);
-        }
-        for (int dx = -1; dx <= 1; dx++) {
-          int px = (int)sx + dx;
-          if (px >= 0 && px < (int)w) {
-            uint8_t *p = &out_rgba[((size_t)y * w + (size_t)px) * 4];
-            p[0] = 242; p[1] = 250; p[2] = 255; p[3] = 255;
+      if (split_on) {
+        uint32_t sx = (uint32_t)max(0, min((int)w - 1, (int)(split_pos * (float)w)));
+        for (uint32_t y = 0; y < h; y++) {
+          if (sx > 1) {
+            memcpy(out_rgba.data() + (size_t)y * w * 4, src_rgba.data() + (size_t)y * w * 4, (size_t)(sx - 1) * 4);
+          }
+          for (int dx = -1; dx <= 1; dx++) {
+            int px = (int)sx + dx;
+            if (px >= 0 && px < (int)w) {
+              uint8_t *p = &out_rgba[((size_t)y * w + (size_t)px) * 4];
+              p[0] = 242; p[1] = 250; p[2] = 255; p[3] = 255;
+            }
           }
         }
       }
@@ -3734,14 +3761,12 @@ static BeautyPreviewCache g_beauty_preview;
 extern "C" moonbit_bytes_t ps_engine_preview_png(moonbit_bytes_t algo_mb, double sharpness, double split_pos) {
   std::string algo = str_from_mb(algo_mb);
   if (algo.rfind("beauty:", 0) == 0) {
-    float sm = 0.78f, sl = 0.50f, ey = 0.44f, br = 0.45f, dt = 0.50f;
-    int show_lm = 0;
-    sscanf(algo.c_str() + 7, "%f,%f,%f,%f,%f,%d", &sm, &sl, &ey, &br, &dt, &show_lm);
-    ps_beauty::BeautySettings bs;
-    bs.mode = (sm + sl + ey + br > 0.004f) ? "studio" : "off";
-    bs.smooth = sm; bs.slim = sl; bs.eye = ey; bs.bright = br; bs.detail = dt;
+    char pbuf[32] = "lv2";
+    int show_lm = 0, split_on = 1;
+    sscanf(algo.c_str() + 7, "%31[^,],%d,%d", pbuf, &show_lm, &split_on);
+    ps_beauty::BeautySettings bs = ps_beauty::BeautySettings::from_preset(pbuf);
     std::vector<uint8_t> png;
-    if (!g_beauty_preview.render_png(bs, (float)split_pos, show_lm != 0, png)) return make_mb_bytes("", 0);
+    if (!g_beauty_preview.render_png(bs, split_on != 0, (float)split_pos, show_lm != 0, png)) return make_mb_bytes("", 0);
     return make_mb_bytes(png.data(), png.size());
   }
   uint32_t sw = 480, sh = 270, dw = 960, dh = 540;

@@ -23,6 +23,7 @@ extern void ps_engine_stop(void);
 #define WM_PS_TRAY (WM_APP + 71)
 #define WM_PS_MOVE (WM_APP + 72)
 #define WM_PS_TELL (WM_APP + 73)
+#define WM_PS_INVAL (WM_APP + 74)
 #define PS_HOTKEY_ID 1
 
 static HWND tray_hwnd = NULL;
@@ -132,6 +133,14 @@ static void apply_test_cloak(HWND h, int wid) {
 }
 
 static LRESULT CALLBACK tray_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+  if (msg == WM_PS_INVAL) {
+    HWND wh = (HWND)mb_app_hwnd_of((int)wp);
+    if (wh) {
+      apply_test_cloak(wh, (int)wp);
+      InvalidateRect(wh, NULL, FALSE);
+    }
+    return 0;
+  }
   if (msg == WM_PS_TELL) {
     char *copy = (char *)lp;
     if (copy) {
@@ -351,7 +360,12 @@ void ps_move_window(int32_t wid) {
 
 void ps_invalidate(int32_t wid) {
   HWND h = (HWND)mb_app_hwnd_of(wid);
-  if (h) InvalidateRect(h, NULL, FALSE);
+  if (h) apply_test_cloak(h, wid);
+  if (tray_hwnd) {
+    PostMessageW(tray_hwnd, WM_PS_INVAL, (WPARAM)wid, 0);
+  } else if (h) {
+    InvalidateRect(h, NULL, FALSE);
+  }
 }
 
 int32_t ps_snap_window(int32_t wid, moonbit_bytes_t path) {

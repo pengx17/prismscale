@@ -160,15 +160,17 @@ fn refresh_preview_image() -> Unit {
 
 fn refresh_beauty_preview() -> Unit {
   let p = selected_profile()
-  let is_on = p.beauty_mode != "off"
-  let sm = if is_on { p.beauty_smooth } else { 0.0 }
-  let sl = if is_on { p.beauty_slim } else { 0.0 }
-  let ey = if is_on { p.beauty_eye } else { 0.0 }
-  let br = if is_on { p.beauty_bright } else { 0.0 }
-  let dt = p.beauty_detail
+  let lvl = simple_beauty_level(p)
+  let hold = beauty_hold_raw.untracked()
+  let mode = if hold || lvl <= 0 {
+    "off"
+  } else {
+    "lv\{lvl}"
+  }
+  let split_on = if hold || lvl <= 0 { 0 } else { 1 }
   let lm = if beauty_preview_show_lm.untracked() { 1 } else { 0 }
   let split = beauty_preview_split.untracked()
-  let spec = "beauty:\{fmt_2dp(sm)},\{fmt_2dp(sl)},\{fmt_2dp(ey)},\{fmt_2dp(br)},\{fmt_2dp(dt)},\{lm}"
+  let spec = "beauty:\{mode},\{lm},\{split_on}"
   let png = ps_engine_preview_png_bytes(spec, 0.0, split)
   if png.length() > 8 {
     let old = beauty_preview_key.untracked()
@@ -361,6 +363,7 @@ fn handle_native_message(payload : String) -> Unit {
         "toggle-hud" => toggle_hud_window()
         "refresh-windows" => refresh_hardware_and_windows()
         "open-settings" => {
+          nav_page.set(3)
           settings_open.set(true)
           let _ = ui::window_front_here(0)
         }
@@ -662,7 +665,7 @@ pub fn main(_world : World) -> Int {
   if snap_gpu_dir != "" {
     hostapi::window_hold()
   }
-  hostapi::window_setup(90.0, 60.0, 1080.0, 720.0, false)
+  hostapi::window_setup(90.0, 60.0, 1040.0, 680.0, false)
 
   let booted : signals::Ref[Bool] = signals::ref_new(false)
   let snap_step : signals::Ref[Int] = signals::ref_new(0)
@@ -675,32 +678,46 @@ pub fn main(_world : World) -> Int {
       }
       if snap_live_dir != "" {
         app_lang.set("zh")
-        settings_open.set(false)
+        app_dark.set(false)
+        lg::set_dark(Some(false))
         banner_text.set("")
-        pro_mode.set(false)
+        nav_page.set(0)
         active_tab.set(0)
+        if simple_beauty_level(selected_profile()) == 0 {
+          set_simple_beauty_level(2)
+        }
+        refresh_beauty_preview()
+        ps_invalidate(0)
       } else {
         ps_trim_memory()
-        if beauty_preview_key.untracked() == "" {
-          refresh_beauty_preview()
-        }
       }
     } else if snap_live_dir != "" {
       snap_step.v = snap_step.v + 1
-      if snap_step.v == 14 {
-        let s0 = ps_snap_window_path(0, "\{snap_live_dir}/win-console-zh.png")
-        ps_println("snap-live-1: zh=\{s0}")
-        settings_open.set(true)
+      if snap_step.v == 12 {
+        let s0 = ps_snap_window_path(0, "\{snap_live_dir}/win-v2-home.png")
+        ps_println("snap-live-1: home=\{s0}")
+        nav_page.set(1)
+        refresh_beauty_preview()
         ps_invalidate(0)
-      } else if snap_step.v == 30 {
-        let s1 = ps_snap_window_path(0, "\{snap_live_dir}/win-settings-zh.png")
-        ps_println("snap-live-2: settings=\{s1}")
-        settings_open.set(false)
-        app_lang.set("en")
+      } else if snap_step.v == 26 {
+        let s1 = ps_snap_window_path(0, "\{snap_live_dir}/win-v2-beauty.png")
+        ps_println("snap-live-2: beauty=\{s1}")
+        set_simple_beauty_level(4)
+        refresh_beauty_preview()
+        app_dark.set(true)
+        lg::set_dark(Some(true))
         ps_invalidate(0)
-      } else if snap_step.v == 46 {
-        let s2 = ps_snap_window_path(0, "\{snap_live_dir}/win-console-en.png")
-        ps_println("snap-live-3: en=\{s2}")
+      } else if snap_step.v == 40 {
+        let s2 = ps_snap_window_path(0, "\{snap_live_dir}/win-v2-beauty-dark.png")
+        ps_println("snap-live-3: dark=\{s2}")
+        app_dark.set(false)
+        lg::set_dark(Some(false))
+        nav_page.set(2)
+        ensure_pro_hardware_loaded()
+        ps_invalidate(0)
+      } else if snap_step.v == 54 {
+        let s3 = ps_snap_window_path(0, "\{snap_live_dir}/win-v2-pro.png")
+        ps_println("snap-live-4: pro=\{s3}")
         ps_quit()
       } else {
         ps_invalidate(0)

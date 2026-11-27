@@ -39,28 +39,28 @@ test "output rect geometry for aspect, fullscreen, integer, and custom scale" {
 test "main console passes apple ui audit in simple mode and all pro tabs" {
   seed_demo_hardware_if_empty()
 
-  let check_view = fn(pro : Bool, tab : Int, dark : Bool, lbl : String) -> Unit {
+  let check_view = fn(page : Int, tab : Int, dark : Bool, lbl : String) -> Unit {
     lg::set_dark(Some(dark))
     app_dark.set(dark)
-    pro_mode.set(pro)
+    nav_page.set(page)
     active_tab.set(tab)
     let t = ui::Tester::tree(fn(root) {
       ui::set_tree_theme(fn() { lg::ui_theme() })
       build_main_window(root)
-    }, width=1080.0, height=720.0, dark=dark)
+    }, width=1040.0, height=680.0, dark=dark)
     lg::assert_apple_ui(t, label=lbl)
   }
 
-  check_view(false, 0, true, "prismscale-simple-dark")
-  check_view(false, 0, false, "prismscale-simple-light")
-  check_view(true, 0, true, "prismscale-pipeline-dark")
-  check_view(true, 1, true, "prismscale-fg-dark")
-  check_view(true, 2, true, "prismscale-capture-dark")
-  check_view(true, 3, true, "prismscale-preview-dark")
-  check_view(true, 0, false, "prismscale-pipeline-light")
-  check_view(true, 1, false, "prismscale-fg-light")
-  check_view(true, 3, false, "prismscale-preview-light")
-  pro_mode.set(false)
+  check_view(0, 0, false, "prismscale-v2-home-light")
+  check_view(0, 0, true, "prismscale-v2-home-dark")
+  check_view(1, 0, false, "prismscale-v2-beauty-light")
+  check_view(1, 0, true, "prismscale-v2-beauty-dark")
+  check_view(2, 0, false, "prismscale-v2-pro-pipeline-light")
+  check_view(2, 1, true, "prismscale-v2-pro-fg-dark")
+  check_view(2, 2, false, "prismscale-v2-pro-capture-light")
+  check_view(2, 3, true, "prismscale-v2-pro-bench-dark")
+  check_view(3, 0, false, "prismscale-v2-settings-light")
+  nav_page.set(0)
 }
 
 test "simple mode controls mutate active profile cleanly" {
@@ -83,11 +83,15 @@ test "simple mode controls mutate active profile cleanly" {
   set_simple_fg_level(0)
 
   set_simple_beauty_level(1)
-  debug_assert(simple_beauty_level(selected_profile()) == 1 && selected_profile().beauty_smooth > 0.4, "beauty natural")
+  debug_assert(simple_beauty_level(selected_profile()) == 1 && selected_profile().beauty_mode == "lv1", "beauty lv1")
   set_simple_beauty_level(2)
-  debug_assert(simple_beauty_level(selected_profile()) == 2 && selected_profile().beauty_slim > 0.4, "beauty studio")
+  debug_assert(simple_beauty_level(selected_profile()) == 2 && selected_profile().beauty_mode == "lv2", "beauty lv2")
+  set_simple_beauty_level(3)
+  debug_assert(simple_beauty_level(selected_profile()) == 3 && selected_profile().beauty_mode == "lv3", "beauty lv3")
+  set_simple_beauty_level(4)
+  debug_assert(simple_beauty_level(selected_profile()) == 4 && selected_profile().beauty_mode == "lv4", "beauty lv4")
   let brt = parse_profiles_json(profiles_to_json([selected_profile()]))
-  debug_assert(brt.length() == 1 && brt[0].beauty_mode == "studio" && brt[0].beauty_eye > 0.3, "beauty roundtrip")
+  debug_assert(brt.length() == 1 && brt[0].beauty_mode == "lv4" && brt[0].beauty_eye > 0.3, "beauty roundtrip")
   set_simple_beauty_level(0)
 }
 
@@ -140,18 +144,17 @@ test "settings page and zh/en localization pass apple ui audit and roundtrip jso
     app_lang.set(lang)
     lg::set_dark(Some(dark))
     app_dark.set(dark)
-    pro_mode.set(false)
-    settings_open.set(true)
+    nav_page.set(3)
     let t = ui::Tester::tree(fn(root) {
       ui::set_tree_theme(fn() { lg::ui_theme() })
       build_main_window(root)
-    }, width=1080.0, height=720.0, dark=dark)
+    }, width=1040.0, height=680.0, dark=dark)
     lg::assert_apple_ui(t, label=lbl)
   }
 
   check_settings("zh", false, "prismscale-settings-zh-light")
   check_settings("en", false, "prismscale-settings-en-light")
   check_settings("zh", true, "prismscale-settings-zh-dark")
-  settings_open.set(false)
+  nav_page.set(0)
   reset_default_settings()
 }

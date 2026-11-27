@@ -292,45 +292,60 @@ fn build_flat_slider(
   most~ : Double = 100.0,
   step~ : Double = 5.0,
 ) -> Unit {
-  let _ = parent.box(fn(row) {
-    let _ = row
+  let _ = parent.box(fn(hit) {
+    let _ = hit
     .row(view::Live::Is(true))
-    .gap(view::Live::Is(8.0))
+    .height(view::Live::Is(Some(22.0)))
     .lines_up(view::Live::Is(Some(view::Along::Middle)))
+    .presses(view::Live::Is(true))
+    .cursor(view::Live::Is(Some(view::Cursor::Hand)))
+    .says(view::Live::By(fn() { Some(view::said(view::Role::Button, label=label())) }))
+    .on_drag(fn(d : view::Drag) {
+      match d.kind {
+        Down | Moved => {
+          if d.w > 2.0 {
+            let raw = d.x / d.w
+            let pct = if raw < 0.0 { 0.0 } else if raw > 1.0 { 1.0 } else { raw }
+            let cur_v = least + pct * (most - least)
+            let snapped = if step > 0.0 {
+              let k = ((cur_v - least) / step + 0.5).to_int().to_double()
+              let s = least + k * step
+              if s < least { least } else if s > most { most } else { s }
+            } else {
+              cur_v
+            }
+            on_change(snapped)
+          }
+        }
+        _ => ()
+      }
+    }, captures=true)
 
-    build_ghost_btn(row, fn() { "−" }, false, fn() {
-      let cur = get_val() - step
-      on_change(if cur < least { least } else { cur })
-    })
-
-    let _ = row.box(fn(bar) {
+    let _ = hit.box(fn(bar) {
       let _ = bar
       .row(view::Live::Is(true))
       .grow(view::Live::Is(1.0))
       .basis(view::Live::Is(Some(0.0)))
-      .height(view::Live::Is(Some(8.0)))
-      .radius(view::Live::Is(4.0))
+      .height(view::Live::Is(Some(6.0)))
+      .radius(view::Live::Is(3.0))
       .clip()
-      .says(view::Live::By(fn() { Some(view::said(view::Role::Button, label=label())) }))
-      .ground(view::Live::By(fn() {
-        if lg::is_dark() { 0x262D38FFL } else { 0xE2E8F0FFL }
-      }))
+      .ground(view::Live::By(fn() { v2_sunken() }))
 
       let _ = bar.box(fn(fill) {
         let _ = fill
-        .height(view::Live::Is(Some(8.0)))
+        .height(view::Live::Is(Some(6.0)))
         .grow(view::Live::By(fn() {
           let span = if most > least { most - least } else { 1.0 }
           let pct = (get_val() - least) / span
           if pct < 0.0 { 0.0 } else if pct > 1.0 { 1.0 } else { pct }
         }))
         .basis(view::Live::Is(Some(0.0)))
-        .radius(view::Live::Is(4.0))
-        .ground(view::Live::By(fn() { accent_blue() }))
+        .radius(view::Live::Is(3.0))
+        .ground(view::Live::By(fn() { v2_accent() }))
       })
       let _ = bar.box(fn(rem) {
         let _ = rem
-        .height(view::Live::Is(Some(8.0)))
+        .height(view::Live::Is(Some(6.0)))
         .grow(view::Live::By(fn() {
           let span = if most > least { most - least } else { 1.0 }
           let pct = (get_val() - least) / span
@@ -339,11 +354,6 @@ fn build_flat_slider(
         }))
         .basis(view::Live::Is(Some(0.0)))
       })
-    })
-
-    build_ghost_btn(row, fn() { "+" }, false, fn() {
-      let cur = get_val() + step
-      on_change(if cur > most { most } else { cur })
     })
   })
 }
@@ -1109,171 +1119,6 @@ fn build_pipeline_tab(parent : view::View) -> Unit {
         })
         build_ghost_btn(cs_row, fn() { "Test Compile" }, false, fn() { test_compile_custom_shader("") })
       })
-    })
-
-    build_section_label_live(col, fn() { tr("AI 实时美颜微调（DirectML 478 点人脸网格）", "AI REAL-TIME BEAUTY (DIRECTML 478 FACEMESH)") })
-
-    let _ = col.box(fn(bgroup) {
-      let _ = bgroup
-      .radius(view::Live::Is(12.0))
-      .ground(view::Live::By(fn() { lg::surface().card }))
-      .edge(view::Live::By(fn() { (lg::hairline_w, lg::surface().separator) }))
-
-      build_form_row_live(
-        bgroup,
-        fn() { tr("美颜模式", "Beauty Preset") },
-        fn() { tr("仅作用于检测到的人脸肤区，自动保护眼睫毛、字幕与背景直线", "Skin-only frequency separation & landmark warp with strict eye, HUD & background protection") },
-        false,
-        fn(right) {
-          let _ = build_flat_segmented(
-            right,
-            fn() { [tr("关", "Off"), tr("清透自然", "Natural"), tr("抖音精修", "Studio")] },
-            fn() {
-              let _ = profiles_ver.get()
-              let _ = selected_profile_id.get()
-              simple_beauty_level(selected_profile())
-            },
-            fn(idx) {
-              set_simple_beauty_level(idx)
-              refresh_beauty_preview()
-            },
-            width=268.0,
-            height=28.0,
-          )
-        },
-      )
-
-      build_form_row_live(
-        bgroup,
-        fn() { tr("高低频磨皮", "Frequency-Sep Smooth") },
-        fn() {
-          let _ = profiles_ver.get()
-          let _ = selected_profile_id.get()
-          tr("淡化瑕疵与暗沉同时保留真实皮肤纹理：\{(selected_profile().beauty_smooth * 100.0).to_int()}%", "Smooths uneven tone while preserving skin micro-texture: \{(selected_profile().beauty_smooth * 100.0).to_int()}%")
-        },
-        true,
-        fn(right) {
-          let _ = right.box(fn(sw) {
-            let _ = sw.width(view::Live::Is(Some(220.0)))
-            let _ = build_flat_slider(
-              sw,
-              fn() {
-                let _ = profiles_ver.get()
-                let _ = selected_profile_id.get()
-                selected_profile().beauty_smooth * 100.0
-              },
-              fn(v) {
-                update_selected_profile(fn(p) {
-                  let next_m = if v > 1.0 && p.beauty_mode == "off" { "natural" } else { p.beauty_mode }
-                  ScalingProfile::{ ..p, beauty_mode: next_m, beauty_smooth: v / 100.0 }
-                })
-                refresh_beauty_preview()
-              },
-              fn() { tr("磨皮强度", "Smooth") },
-              least=0.0, most=100.0, step=5.0,
-            )
-          })
-        },
-      )
-
-      build_form_row_live(
-        bgroup,
-        fn() { tr("自然瘦脸 / 瘦鼻", "Slim Jaw & Nose") },
-        fn() {
-          let _ = profiles_ver.get()
-          let _ = selected_profile_id.get()
-          tr("脸廓边界平滑归零，保证背景门框与字幕绝对不弯曲：\{(selected_profile().beauty_slim * 100.0).to_int()}%", "Clamped at face contour so background lines never bend: \{(selected_profile().beauty_slim * 100.0).to_int()}%")
-        },
-        true,
-        fn(right) {
-          let _ = right.box(fn(sw) {
-            let _ = sw.width(view::Live::Is(Some(220.0)))
-            let _ = build_flat_slider(
-              sw,
-              fn() {
-                let _ = profiles_ver.get()
-                let _ = selected_profile_id.get()
-                selected_profile().beauty_slim * 100.0
-              },
-              fn(v) {
-                update_selected_profile(fn(p) {
-                  let next_m = if v > 1.0 && p.beauty_mode == "off" { "natural" } else { p.beauty_mode }
-                  ScalingProfile::{ ..p, beauty_mode: next_m, beauty_slim: v / 100.0 }
-                })
-                refresh_beauty_preview()
-              },
-              fn() { tr("瘦脸强度", "Slim") },
-              least=0.0, most=100.0, step=5.0,
-            )
-          })
-        },
-      )
-
-      build_form_row_live(
-        bgroup,
-        fn() { tr("大眼 / 虹膜亮眼", "Eye Enlarge & Brighten") },
-        fn() {
-          let _ = profiles_ver.get()
-          let _ = selected_profile_id.get()
-          tr("基于 468–477 虹膜精确定位，放大并提亮眼神光：\{(selected_profile().beauty_eye * 100.0).to_int()}%", "Iris-guided natural eye lift & catchlight clarity: \{(selected_profile().beauty_eye * 100.0).to_int()}%")
-        },
-        true,
-        fn(right) {
-          let _ = right.box(fn(sw) {
-            let _ = sw.width(view::Live::Is(Some(220.0)))
-            let _ = build_flat_slider(
-              sw,
-              fn() {
-                let _ = profiles_ver.get()
-                let _ = selected_profile_id.get()
-                selected_profile().beauty_eye * 100.0
-              },
-              fn(v) {
-                update_selected_profile(fn(p) {
-                  let next_m = if v > 1.0 && p.beauty_mode == "off" { "natural" } else { p.beauty_mode }
-                  ScalingProfile::{ ..p, beauty_mode: next_m, beauty_eye: v / 100.0 }
-                })
-                refresh_beauty_preview()
-              },
-              fn() { tr("大眼亮眼", "Eyes") },
-              least=0.0, most=100.0, step=5.0,
-            )
-          })
-        },
-      )
-
-      build_form_row_live(
-        bgroup,
-        fn() { tr("清透美白 / 祛黑眼圈", "Clear Tone & Under-Eye") },
-        fn() {
-          let _ = profiles_ver.get()
-          let _ = selected_profile_id.get()
-          tr("提亮泪沟黑眼圈、齿白与肤色通透度：\{(selected_profile().beauty_bright * 100.0).to_int()}%", "Under-eye lift, teeth whitening & translucent skin tone: \{(selected_profile().beauty_bright * 100.0).to_int()}%")
-        },
-        true,
-        fn(right) {
-          let _ = right.box(fn(sw) {
-            let _ = sw.width(view::Live::Is(Some(220.0)))
-            let _ = build_flat_slider(
-              sw,
-              fn() {
-                let _ = profiles_ver.get()
-                let _ = selected_profile_id.get()
-                selected_profile().beauty_bright * 100.0
-              },
-              fn(v) {
-                update_selected_profile(fn(p) {
-                  let next_m = if v > 1.0 && p.beauty_mode == "off" { "natural" } else { p.beauty_mode }
-                  ScalingProfile::{ ..p, beauty_mode: next_m, beauty_bright: v / 100.0 }
-                })
-                refresh_beauty_preview()
-              },
-              fn() { tr("清透提亮", "Bright") },
-              least=0.0, most=100.0, step=5.0,
-            )
-          })
-        },
-      )
     })
 
     build_section_label(col, "SCALING MODE & GEOMETRY")
@@ -2093,278 +1938,9 @@ fn build_capture_display_tab(parent : view::View) -> Unit {
   })
 }
 
-fn build_beauty_ab_preview_card(parent : view::View) -> Unit {
-  build_section_label_live(parent, fn() { tr("AI 美颜 · 亚洲人像实时 A/B 对比（左：原图 · 右：DirectML 478 点实时 GPU 美颜）", "AI BEAUTY · REAL-TIME ASIAN PORTRAIT A/B COMPARE (LEFT: RAW · RIGHT: LIVE GPU)") })
-
-  let _ = parent.box(fn(card) {
-    let _ = card
-    .padding(view::Live::Is((16.0, 14.0, 16.0, 14.0)))
-    .gap(view::Live::Is(12.0))
-    .radius(view::Live::Is(12.0))
-    .ground(view::Live::By(fn() { lg::surface().card }))
-    .edge(view::Live::By(fn() { (lg::hairline_w, lg::surface().separator) }))
-
-    let _ = card.box(fn(top) {
-      let _ = top
-      .row(view::Live::Is(true))
-      .gap(view::Live::Is(10.0))
-      .lines_up(view::Live::Is(Some(view::Along::Middle)))
-
-      let _ = build_flat_segmented(
-        top,
-        fn() { [tr("关", "Off"), tr("清透自然", "Natural"), tr("抖音精修", "Studio")] },
-        fn() {
-          let _ = profiles_ver.get()
-          let _ = selected_profile_id.get()
-          simple_beauty_level(selected_profile())
-        },
-        fn(idx) {
-          set_simple_beauty_level(idx)
-          refresh_beauty_preview()
-        },
-        width=252.0,
-        height=26.0,
-      )
-
-      let _ = top.box(fn(sp) { let _ = sp.grow(view::Live::Is(1.0)) })
-
-      build_outline_btn(
-        top,
-        fn() {
-          if beauty_preview_show_lm.get() {
-            tr("隐藏 478 网格", "Hide 478 Mesh")
-          } else {
-            tr("显示 478 网格", "Show 478 Mesh")
-          }
-        },
-        false,
-        false,
-        fn() {
-          beauty_preview_show_lm.set(!beauty_preview_show_lm.untracked())
-          refresh_beauty_preview()
-        },
-      )
-
-      build_outline_btn(top, fn() { tr("刷新预览", "Refresh") }, false, false, fn() {
-        refresh_beauty_preview()
-      })
-    })
-
-    let _ = card.box(fn(stage_box) {
-      let _ = stage_box
-      .height(view::Live::Is(Some(360.0)))
-      .radius(view::Live::Is(9.0))
-      .clip()
-      .ground(view::Live::Is(0x16181DFFL))
-      .edge(view::Live::By(fn() { (lg::hairline_w, lg::surface().separator) }))
-
-      stage_box.show(
-        fn() { beauty_preview_key.get() != "" },
-        fn(slot) {
-          let _ = slot
-          .fill()
-          .image(view::Live::By(fn() {
-            let k = beauty_preview_key.get()
-            if k == "" { None } else { Some((k, "", 900)) }
-          }))
-        },
-      )
-      stage_box.show(
-        fn() { beauty_preview_key.get() == "" },
-        fn(slot) {
-          let _ = slot
-          .fill()
-          .lines_up(view::Live::Is(Some(view::Along::Middle)))
-          .lies_along(view::Live::Is(view::Lies::Middle))
-          build_outline_btn(slot, fn() { tr("加载亚洲人像实时 GPU 对比", "Load Real-Time Asian Portrait Preview") }, true, false, fn() {
-            if selected_profile().beauty_mode == "off" { set_simple_beauty_level(2) }
-            refresh_beauty_preview()
-          })
-        },
-      )
-    })
-
-    let _ = card.box(fn(split_row) {
-      let _ = split_row
-      .row(view::Live::Is(true))
-      .gap(view::Live::Is(12.0))
-      .lines_up(view::Live::Is(Some(view::Along::Middle)))
-
-      let _ = split_row.box(fn(lbl) {
-        let _ = lbl
-        .width(view::Live::Is(Some(140.0)))
-        .shrink(view::Live::Is(0.0))
-        .words(
-          view::Live::By(fn() { tr("A/B 实时分割线：\{(beauty_preview_split.get() * 100.0).to_int()}%", "A/B Split Line: \{(beauty_preview_split.get() * 100.0).to_int()}%") }),
-          look=view::WordsLook::{ ..view::words_plain, size: 11.5, weight: 600, line: 15.0, wrap: false },
-        )
-        .ink(view::Live::By(fn() { lg::surface().ink }))
-      })
-
-      let _ = split_row.box(fn(sw) {
-        let _ = sw.grow(view::Live::Is(1.0))
-        let _ = build_flat_slider(
-          sw,
-          fn() { beauty_preview_split.get() * 100.0 },
-          fn(v) {
-            beauty_preview_split.set(v / 100.0)
-            refresh_beauty_preview()
-          },
-          fn() { tr("拖动实时对比美颜前后", "Drag A/B split line") },
-          least=5.0,
-          most=95.0,
-          step=1.0,
-        )
-      })
-    })
-
-    let _ = card.box(fn(r1) {
-      let _ = r1.row(view::Live::Is(true)).gap(view::Live::Is(18.0))
-
-      let _ = r1.box(fn(c1) {
-        let _ = c1.grow(view::Live::Is(1.0)).basis(view::Live::Is(Some(0.0))).gap(view::Live::Is(4.0))
-        let _ = c1.box(fn(t) {
-          let _ = t
-          .words(
-            view::Live::By(fn() {
-              let _ = profiles_ver.get()
-              let _ = selected_profile_id.get()
-              tr("高低频磨皮：\{(selected_profile().beauty_smooth * 100.0).to_int()}%", "Smooth: \{(selected_profile().beauty_smooth * 100.0).to_int()}%")
-            }),
-            look=view::WordsLook::{ ..view::words_plain, size: 11.0, weight: 500, line: 14.0, wrap: false },
-          )
-          .ink(view::Live::By(fn() { lg::surface().ink_secondary }))
-        })
-        let _ = build_flat_slider(
-          c1,
-          fn() {
-            let _ = profiles_ver.get()
-            let _ = selected_profile_id.get()
-            selected_profile().beauty_smooth * 100.0
-          },
-          fn(v) {
-            update_selected_profile(fn(p) {
-              let next_m = if v > 1.0 && p.beauty_mode == "off" { "studio" } else { p.beauty_mode }
-              ScalingProfile::{ ..p, beauty_mode: next_m, beauty_smooth: v / 100.0 }
-            })
-            refresh_beauty_preview()
-          },
-          fn() { tr("磨皮", "Smooth") },
-          least=0.0, most=100.0, step=5.0,
-        )
-      })
-
-      let _ = r1.box(fn(c2) {
-        let _ = c2.grow(view::Live::Is(1.0)).basis(view::Live::Is(Some(0.0))).gap(view::Live::Is(4.0))
-        let _ = c2.box(fn(t) {
-          let _ = t
-          .words(
-            view::Live::By(fn() {
-              let _ = profiles_ver.get()
-              let _ = selected_profile_id.get()
-              tr("自然瘦脸：\{(selected_profile().beauty_slim * 100.0).to_int()}%", "Slim Jaw: \{(selected_profile().beauty_slim * 100.0).to_int()}%")
-            }),
-            look=view::WordsLook::{ ..view::words_plain, size: 11.0, weight: 500, line: 14.0, wrap: false },
-          )
-          .ink(view::Live::By(fn() { lg::surface().ink_secondary }))
-        })
-        let _ = build_flat_slider(
-          c2,
-          fn() {
-            let _ = profiles_ver.get()
-            let _ = selected_profile_id.get()
-            selected_profile().beauty_slim * 100.0
-          },
-          fn(v) {
-            update_selected_profile(fn(p) {
-              let next_m = if v > 1.0 && p.beauty_mode == "off" { "studio" } else { p.beauty_mode }
-              ScalingProfile::{ ..p, beauty_mode: next_m, beauty_slim: v / 100.0 }
-            })
-            refresh_beauty_preview()
-          },
-          fn() { tr("瘦脸", "Slim") },
-          least=0.0, most=100.0, step=5.0,
-        )
-      })
-    })
-
-    let _ = card.box(fn(r2) {
-      let _ = r2.row(view::Live::Is(true)).gap(view::Live::Is(18.0))
-
-      let _ = r2.box(fn(c3) {
-        let _ = c3.grow(view::Live::Is(1.0)).basis(view::Live::Is(Some(0.0))).gap(view::Live::Is(4.0))
-        let _ = c3.box(fn(t) {
-          let _ = t
-          .words(
-            view::Live::By(fn() {
-              let _ = profiles_ver.get()
-              let _ = selected_profile_id.get()
-              tr("大眼亮眼：\{(selected_profile().beauty_eye * 100.0).to_int()}%", "Eye Lift: \{(selected_profile().beauty_eye * 100.0).to_int()}%")
-            }),
-            look=view::WordsLook::{ ..view::words_plain, size: 11.0, weight: 500, line: 14.0, wrap: false },
-          )
-          .ink(view::Live::By(fn() { lg::surface().ink_secondary }))
-        })
-        let _ = build_flat_slider(
-          c3,
-          fn() {
-            let _ = profiles_ver.get()
-            let _ = selected_profile_id.get()
-            selected_profile().beauty_eye * 100.0
-          },
-          fn(v) {
-            update_selected_profile(fn(p) {
-              let next_m = if v > 1.0 && p.beauty_mode == "off" { "studio" } else { p.beauty_mode }
-              ScalingProfile::{ ..p, beauty_mode: next_m, beauty_eye: v / 100.0 }
-            })
-            refresh_beauty_preview()
-          },
-          fn() { tr("大眼", "Eyes") },
-          least=0.0, most=100.0, step=5.0,
-        )
-      })
-
-      let _ = r2.box(fn(c4) {
-        let _ = c4.grow(view::Live::Is(1.0)).basis(view::Live::Is(Some(0.0))).gap(view::Live::Is(4.0))
-        let _ = c4.box(fn(t) {
-          let _ = t
-          .words(
-            view::Live::By(fn() {
-              let _ = profiles_ver.get()
-              let _ = selected_profile_id.get()
-              tr("清透亮肤：\{(selected_profile().beauty_bright * 100.0).to_int()}%", "Brighten: \{(selected_profile().beauty_bright * 100.0).to_int()}%")
-            }),
-            look=view::WordsLook::{ ..view::words_plain, size: 11.0, weight: 500, line: 14.0, wrap: false },
-          )
-          .ink(view::Live::By(fn() { lg::surface().ink_secondary }))
-        })
-        let _ = build_flat_slider(
-          c4,
-          fn() {
-            let _ = profiles_ver.get()
-            let _ = selected_profile_id.get()
-            selected_profile().beauty_bright * 100.0
-          },
-          fn(v) {
-            update_selected_profile(fn(p) {
-              let next_m = if v > 1.0 && p.beauty_mode == "off" { "studio" } else { p.beauty_mode }
-              ScalingProfile::{ ..p, beauty_mode: next_m, beauty_bright: v / 100.0 }
-            })
-            refresh_beauty_preview()
-          },
-          fn() { tr("亮肤", "Bright") },
-          least=0.0, most=100.0, step=5.0,
-        )
-      })
-    })
-  })
-}
-
 fn build_preview_bench_tab(parent : view::View) -> Unit {
   let _ = parent.box(fn(col) {
     let _ = col.gap(view::Live::Is(14.0))
-
-    build_beauty_ab_preview_card(col)
 
     build_section_label(col, "REAL GPU A/B SPLIT-COMPARE PREVIEW (LEFT: NEAREST · RIGHT: ACTIVE SHADER)")
 
@@ -3125,7 +2701,6 @@ fn build_simple_home(parent : view::View) -> Unit {
       )
     })
 
-    build_beauty_ab_preview_card(col)
 
     build_section_label_live(col, fn() { tr("③ 一键开启", "3. START SCALING") })
 
@@ -3548,28 +3123,1279 @@ fn build_main_pane(parent : view::View) -> Unit {
   })
 }
 
-pub fn build_main_window(root : view::View) -> Unit {
-  root.show(
-    fn() { !pro_mode.get() },
-    fn(simple_slot) {
-      let _ = simple_slot.fill()
-      build_main_pane(simple_slot)
-    },
-  )
-  root.show(
-    fn() { pro_mode.get() },
-    fn(pro_slot) {
-      let _ = pro_slot.fill()
-      let _ = lg::split_shell_node(
-        pro_slot,
-        fn(sb) { build_sidebar(sb) },
-        fn(main_pane) {
-          let _ = main_pane.fill()
-          build_main_pane(main_pane)
-        },
-        sidebar_width=248.0,
-        breakpoint=700.0,
+fn build_v2_nav_item(
+  parent : view::View,
+  page_idx : Int,
+  icon : lg::IconKind,
+  label : () -> String,
+  badge : () -> String,
+  on_pick : () -> Unit,
+) -> Unit {
+  let _ = parent.box(fn(btn) {
+    let _ = btn
+    .row(view::Live::Is(true))
+    .height(view::Live::Is(Some(36.0)))
+    .padding(view::Live::Is((10.0, 0.0, 10.0, 0.0)))
+    .gap(view::Live::Is(14.0))
+    .radius(view::Live::Is(6.0))
+    .shrink(view::Live::Is(0.0))
+    .lines_up(view::Live::Is(Some(view::Along::Middle)))
+    .presses(view::Live::Is(true))
+    .cursor(view::Live::Is(Some(view::Cursor::Hand)))
+    .says(view::Live::By(fn() { Some(view::said(view::Role::Button, label=label())) }))
+    .ground(view::Live::By(fn() {
+      if nav_page.get() == page_idx {
+        v2_surface()
+      } else if btn.pointed() {
+        v2_sunken()
+      } else {
+        0x00000000L
+      }
+    }))
+    .edge(view::Live::By(fn() {
+      if nav_page.get() == page_idx { (1.0, v2_border()) } else { (0.0, 0x00000000L) }
+    }))
+    .on_press(on_pick)
+
+    let _ = lg::icon_node(btn, icon, size=14.0, ink=fn() {
+      if nav_page.get() == page_idx { v2_accent() } else { v2_ink2() }
+    })
+
+    let _ = btn.box(fn(lbl) {
+      let _ = lbl
+      .grow(view::Live::Is(1.0))
+      .words(
+        view::Live::By(label),
+        look=view::WordsLook::{ ..view::words_plain, size: 13.0, weight: 500, line: 18.0, wrap: false },
       )
+      .ink(view::Live::By(fn() {
+        if nav_page.get() == page_idx { v2_ink() } else { v2_ink2() }
+      }))
+    })
+
+    btn.show(
+      fn() { badge() != "" },
+      fn(slot) {
+        let _ = slot
+        .height(view::Live::Is(Some(18.0)))
+        .padding(view::Live::Is((6.0, 0.0, 6.0, 0.0)))
+        .radius(view::Live::Is(4.0))
+        .shrink(view::Live::Is(0.0))
+        .lines_up(view::Live::Is(Some(view::Along::Middle)))
+        .lies_along(view::Live::Is(view::Lies::Middle))
+        .ground(view::Live::By(fn() { v2_accent_soft() }))
+        let _ = slot.box(fn(bt) {
+          let _ = bt
+          .words(
+            view::Live::By(badge),
+            look=view::WordsLook::{ ..view::words_plain, size: 11.0, weight: 600, line: 14.0, wrap: false },
+          )
+          .ink(view::Live::By(fn() { v2_accent() }))
+        })
+      },
+    )
+  })
+}
+
+fn build_v2_nav_rail(parent : view::View) -> Unit {
+  let _ = parent.box(fn(nav) {
+    let _ = nav
+    .width(view::Live::Is(Some(176.0)))
+    .shrink(view::Live::Is(0.0))
+    .padding(view::Live::Is((12.0, 12.0, 12.0, 12.0)))
+    .gap(view::Live::Is(4.0))
+    .ground(view::Live::By(fn() { v2_nav() }))
+
+    let _ = nav.box(fn(brand) {
+      let _ = brand
+      .row(view::Live::Is(true))
+      .height(view::Live::Is(Some(40.0)))
+      .padding(view::Live::Is((10.0, 0.0, 10.0, 6.0)))
+      .gap(view::Live::Is(8.0))
+      .lines_up(view::Live::Is(Some(view::Along::Middle)))
+
+      let _ = brand.box(fn(logo) {
+        let _ = logo
+        .width(view::Live::Is(Some(20.0)))
+        .height(view::Live::Is(Some(20.0)))
+        .radius(view::Live::Is(5.0))
+        .shrink(view::Live::Is(0.0))
+        .lines_up(view::Live::Is(Some(view::Along::Middle)))
+        .lies_along(view::Live::Is(view::Lies::Middle))
+        .ground(view::Live::By(fn() { v2_accent() }))
+        let _ = lg::icon_node(logo, lg::IconKind::Layers, size=12.0, ink=fn() { v2_accent_ink() })
+      })
+
+      let _ = brand.box(fn(t) {
+        let _ = t
+        .words(
+          view::Live::Is("PrismScale"),
+          look=view::WordsLook::{ ..view::words_plain, size: 14.0, weight: 600, line: 18.0, wrap: false },
+        )
+        .ink(view::Live::By(fn() { v2_ink() }))
+      })
+    })
+
+    build_v2_nav_item(nav, 0, lg::IconKind::Layers, fn() { tr("画质", "Scaling") }, fn() { "" }, fn() {
+      nav_page.set(0)
+    })
+
+    build_v2_nav_item(
+      nav,
+      1,
+      lg::IconKind::Sun,
+      fn() { tr("美颜", "Beauty") },
+      fn() {
+        let _ = profiles_ver.get()
+        let _ = selected_profile_id.get()
+        let lv = simple_beauty_level(selected_profile())
+        if lv > 0 { beauty_level_short(lv) } else { "" }
+      },
+      fn() {
+        nav_page.set(1)
+        if beauty_preview_key.untracked() == "" {
+          refresh_beauty_preview()
+        }
+      },
+    )
+
+    build_v2_nav_item(nav, 2, lg::IconKind::Eye, fn() { tr("专业", "Pro") }, fn() { "" }, fn() {
+      nav_page.set(2)
+      ensure_pro_hardware_loaded()
+      if active_tab.untracked() == 1 && fg_preview_image_key.untracked() == "" {
+        refresh_fg_preview_image()
+      } else if active_tab.untracked() == 3 && preview_image_key.untracked() == "" {
+        refresh_preview_image()
+      }
+    })
+
+    let _ = nav.box(fn(sp) { let _ = sp.grow(view::Live::Is(1.0)) })
+
+    build_v2_nav_item(nav, 3, lg::IconKind::Settings, fn() { tr("设置", "Settings") }, fn() { "" }, fn() {
+      nav_page.set(3)
+    })
+
+    let _ = nav.box(fn(foot) {
+      let _ = foot.row(view::Live::Is(true)).gap(view::Live::Is(6.0)).padding(view::Live::Is((0.0, 4.0, 0.0, 0.0)))
+
+      let _ = foot.box(fn(tb) {
+        let _ = tb
+        .grow(view::Live::Is(1.0))
+        .basis(view::Live::Is(Some(0.0)))
+        .height(view::Live::Is(Some(28.0)))
+        .radius(view::Live::Is(6.0))
+        .lines_up(view::Live::Is(Some(view::Along::Middle)))
+        .lies_along(view::Live::Is(view::Lies::Middle))
+        .presses(view::Live::Is(true))
+        .cursor(view::Live::Is(Some(view::Cursor::Hand)))
+        .says(view::Live::By(fn() { Some(view::said(view::Role::Button, label=tr("切换主题", "Toggle theme"))) }))
+        .ground(view::Live::By(fn() { if tb.pointed() { v2_sunken() } else { v2_surface() } }))
+        .edge(view::Live::By(fn() { (1.0, v2_border()) }))
+        .on_press(fn() { toggle_theme() })
+        let _ = tb.box(fn(l) {
+          let _ = l
+          .words(
+            view::Live::By(fn() { if app_dark.get() { tr("浅色", "Light") } else { tr("深色", "Dark") } }),
+            look=view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 500, line: 16.0, wrap: false },
+          )
+          .ink(view::Live::By(fn() { v2_ink2() }))
+        })
+      })
+
+      let _ = foot.box(fn(lb) {
+        let _ = lb
+        .grow(view::Live::Is(1.0))
+        .basis(view::Live::Is(Some(0.0)))
+        .height(view::Live::Is(Some(28.0)))
+        .radius(view::Live::Is(6.0))
+        .lines_up(view::Live::Is(Some(view::Along::Middle)))
+        .lies_along(view::Live::Is(view::Lies::Middle))
+        .presses(view::Live::Is(true))
+        .cursor(view::Live::Is(Some(view::Cursor::Hand)))
+        .says(view::Live::By(fn() { Some(view::said(view::Role::Button, label=tr("切换语言", "Toggle language"))) }))
+        .ground(view::Live::By(fn() { if lb.pointed() { v2_sunken() } else { v2_surface() } }))
+        .edge(view::Live::By(fn() { (1.0, v2_border()) }))
+        .on_press(fn() {
+          if app_lang.untracked() == "zh" { set_app_language("en") } else { set_app_language("zh") }
+        })
+        let _ = lb.box(fn(l) {
+          let _ = l
+          .words(
+            view::Live::By(fn() { if app_lang.get() == "zh" { "EN" } else { "中文" } }),
+            look=view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 500, line: 16.0, wrap: false },
+          )
+          .ink(view::Live::By(fn() { v2_ink2() }))
+        })
+      })
+    })
+  })
+}
+
+fn build_v2_page_header(parent : view::View, title : () -> String, subtitle : () -> String, trailing : (view::View) -> Unit) -> Unit {
+  let _ = parent.box(fn(hdr) {
+    let _ = hdr
+    .row(view::Live::Is(true))
+    .height(view::Live::Is(Some(44.0)))
+    .shrink(view::Live::Is(0.0))
+    .gap(view::Live::Is(16.0))
+    .lines_up(view::Live::Is(Some(view::Along::Middle)))
+
+    let _ = hdr.box(fn(left) {
+      let _ = left.grow(view::Live::Is(1.0)).basis(view::Live::Is(Some(0.0))).gap(view::Live::Is(2.0))
+      let _ = left.box(fn(t) {
+        let _ = t
+        .words(
+          view::Live::By(title),
+          look=view::WordsLook::{ ..view::words_plain, size: 20.0, weight: 600, line: 24.0, wrap: false },
+        )
+        .ink(view::Live::By(fn() { v2_ink() }))
+      })
+      let _ = left.box(fn(s) {
+        let _ = s
+        .words(
+          view::Live::By(subtitle),
+          look=view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 400, line: 16.0, wrap: false },
+        )
+        .ink(view::Live::By(fn() { v2_ink2() }))
+      })
+    })
+
+    trailing(hdr)
+  })
+}
+
+fn build_v2_scene_card(
+  parent : view::View,
+  idx : Int,
+  title : () -> String,
+  chip : () -> String,
+  desc : () -> String,
+) -> Unit {
+  let is_on = fn() -> Bool {
+    let _ = profiles_ver.get()
+    let _ = selected_profile_id.get()
+    active_scene_idx(selected_profile()) == idx
+  }
+  let _ = parent.box(fn(card) {
+    let _ = card
+    .grow(view::Live::Is(1.0))
+    .basis(view::Live::Is(Some(0.0)))
+    .height(view::Live::Is(Some(74.0)))
+    .padding(view::Live::Is((14.0, 12.0, 14.0, 12.0)))
+    .gap(view::Live::Is(6.0))
+    .radius(view::Live::Is(10.0))
+    .presses(view::Live::Is(true))
+    .cursor(view::Live::Is(Some(view::Cursor::Hand)))
+    .says(view::Live::By(fn() { Some(view::said(view::Role::Button, label=title())) }))
+    .ground(view::Live::By(fn() {
+      if is_on() {
+        v2_accent_soft()
+      } else if card.pointed() {
+        v2_sunken()
+      } else {
+        v2_surface()
+      }
+    }))
+    .edge(view::Live::By(fn() {
+      if is_on() { (1.5, v2_accent()) } else { (1.0, v2_border()) }
+    }))
+    .on_press(fn() { apply_scene_preset(idx) })
+
+    let _ = card.box(fn(top) {
+      let _ = top.row(view::Live::Is(true)).gap(view::Live::Is(6.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+      let _ = top.box(fn(t) {
+        let _ = t
+        .grow(view::Live::Is(1.0))
+        .words(
+          view::Live::By(title),
+          look=view::WordsLook::{ ..view::words_plain, size: 14.0, weight: 600, line: 18.0, wrap: false },
+        )
+        .ink(view::Live::By(fn() { v2_ink() }))
+      })
+      let _ = top.box(fn(c) {
+        let _ = c
+        .height(view::Live::Is(Some(18.0)))
+        .padding(view::Live::Is((6.0, 0.0, 6.0, 0.0)))
+        .radius(view::Live::Is(4.0))
+        .shrink(view::Live::Is(0.0))
+        .lines_up(view::Live::Is(Some(view::Along::Middle)))
+        .lies_along(view::Live::Is(view::Lies::Middle))
+        .ground(view::Live::By(fn() { if is_on() { v2_accent() } else { v2_sunken() } }))
+        let _ = c.box(fn(ct) {
+          let _ = ct
+          .words(
+            view::Live::By(chip),
+            look=view::WordsLook::{ ..view::words_plain, size: 10.5, weight: 600, line: 14.0, wrap: false },
+          )
+          .ink(view::Live::By(fn() { if is_on() { v2_accent_ink() } else { v2_ink2() } }))
+        })
+      })
+    })
+
+    let _ = card.box(fn(d) {
+      let _ = d
+      .words(
+        view::Live::By(desc),
+        look=view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 400, line: 16.0, wrap: false },
+      )
+      .ink(view::Live::By(fn() { v2_ink2() }))
+    })
+  })
+}
+
+fn build_v2_quality_page(parent : view::View) -> Unit {
+  let _ = parent.box(fn(col) {
+    let _ = col.fill().padding(view::Live::Is((24.0, 24.0, 24.0, 20.0))).gap(view::Live::Is(16.0))
+
+    build_v2_page_header(
+      col,
+      fn() { tr("画质与补帧", "Scaling & Frame Gen") },
+      fn() { tr("选一个场景，或者自己指定超分和补帧", "Pick a scene preset or configure upscaling and frame generation directly") },
+      fn(_) { () },
+    )
+
+    let _ = col.box(fn(row) {
+      let _ = row.row(view::Live::Is(true)).gap(view::Live::Is(12.0))
+      build_v2_scene_card(row, 0, fn() { tr("3D 游戏", "3D Games") }, fn() { "NIS" }, fn() { tr("N 卡锐化超分，低延迟", "NVIDIA sharpening, low latency") })
+      build_v2_scene_card(row, 1, fn() { tr("动漫与视频", "Anime & Video") }, fn() { "ArtCNN · 2×" }, fn() { tr("神经超分 + 2× 补帧", "Neural CNN + 2x optical flow") })
+      build_v2_scene_card(row, 2, fn() { tr("像素与复古", "Pixel & Retro") }, fn() { tr("整数倍", "Integer") }, fn() { tr("点对点放大，零模糊", "Crisp pixel-perfect scaling") })
+      build_v2_scene_card(row, 3, fn() { tr("高刷电竞", "High-Hz Esports") }, fn() { tr("NIS · 自适应", "NIS · Adaptive") }, fn() { tr("补帧跟随显示器刷新率", "Matches display refresh rate") })
+    })
+
+    let _ = col.box(fn(card) {
+      let _ = card
+      .radius(view::Live::Is(10.0))
+      .ground(view::Live::By(fn() { v2_surface() }))
+      .edge(view::Live::By(fn() { (1.0, v2_border()) }))
+
+      build_form_row_live(
+        card,
+        fn() { tr("超分方案", "Upscaler") },
+        fn() { tr("ArtCNN 画质最好，N 卡求快选 NIS，通用选 FSR", "ArtCNN for neural detail, NIS for speed, FSR for general use") },
+        false,
+        fn(right) {
+          let _ = build_flat_segmented(
+            right,
+            fn() { [tr("关", "Off"), "ArtCNN", "NIS", "FSR", tr("整数", "Int")] },
+            fn() {
+              let _ = profiles_ver.get()
+              let _ = selected_profile_id.get()
+              simple_upscaler_idx(selected_profile())
+            },
+            fn(idx) { set_simple_upscaler_idx(idx) },
+            width=336.0,
+            height=30.0,
+          )
+        },
+      )
+
+      build_form_row_live(
+        card,
+        fn() { tr("补帧", "Frame Generation") },
+        fn() { tr("NvOFA 硬件光流，自动保护血条和字幕", "Hardware optical flow with automatic static HUD & text protection") },
+        true,
+        fn(right) {
+          let _ = build_flat_segmented(
+            right,
+            fn() { [tr("关", "Off"), "2×", "3×", tr("自适应", "Adaptive")] },
+            fn() {
+              let _ = profiles_ver.get()
+              let _ = selected_profile_id.get()
+              simple_fg_level(selected_profile())
+            },
+            fn(idx) { set_simple_fg_level(idx) },
+            width=268.0,
+            height=30.0,
+          )
+        },
+      )
+
+      build_form_row_live(
+        card,
+        fn() { tr("AI 美颜", "AI Beauty") },
+        fn() {
+          let _ = profiles_ver.get()
+          let _ = selected_profile_id.get()
+          beauty_level_summary(simple_beauty_level(selected_profile()))
+        },
+        true,
+        fn(right) {
+          build_outline_btn(right, fn() { tr("去美颜工坊", "Open Beauty") }, false, false, fn() {
+            nav_page.set(1)
+            if beauty_preview_key.untracked() == "" {
+              refresh_beauty_preview()
+            }
+          })
+        },
+      )
+
+      build_form_row_live(
+        card,
+        fn() { tr("实时分屏对比", "Live A/B Split") },
+        fn() { tr("在缩放后的画面上画一条对比中线：左原图，右处理后", "Split line over scaled live output: left raw, right enhanced") },
+        true,
+        fn(right) {
+          let _ = build_flat_toggle(
+            right,
+            fn() {
+              let _ = profiles_ver.get()
+              let _ = selected_profile_id.get()
+              selected_profile().split_compare
+            },
+            fn(on) { set_live_split_compare(on, selected_profile().split_pos) },
+            fn() { tr("实时分屏对比", "Live A/B Split") },
+          )
+        },
+      )
+
+      build_form_row_live(
+        card,
+        fn() { tr("角落帧率", "FPS Counter") },
+        fn() { tr("在画面角落显示「原帧 / 输出帧」", "Shows actual / output FPS numbers in the screen corner") },
+        true,
+        fn(right) {
+          let _ = build_flat_toggle(
+            right,
+            fn() {
+              let _ = profiles_ver.get()
+              let _ = selected_profile_id.get()
+              selected_profile().draw_hud
+            },
+            fn(on) {
+              update_selected_profile(fn(p) { ScalingProfile::{ ..p, draw_hud: on } })
+              if scaling_active.untracked() {
+                if on { show_hud_window() } else { hide_hud_window() }
+              }
+            },
+            fn() { tr("角落帧率", "FPS Counter") },
+          )
+        },
+      )
+    })
+  })
+}
+
+fn build_v2_beauty_preset_card(
+  parent : view::View,
+  level : Int,
+  code : String,
+  name : () -> String,
+  tag : () -> String,
+  desc : () -> String,
+) -> Unit {
+  let is_on = fn() -> Bool {
+    let _ = profiles_ver.get()
+    let _ = selected_profile_id.get()
+    simple_beauty_level(selected_profile()) == level
+  }
+  let _ = parent.box(fn(card) {
+    let _ = card
+    .padding(view::Live::Is((13.0, 10.0, 13.0, 10.0)))
+    .gap(view::Live::Is(4.0))
+    .radius(view::Live::Is(10.0))
+    .shrink(view::Live::Is(0.0))
+    .presses(view::Live::Is(true))
+    .cursor(view::Live::Is(Some(view::Cursor::Hand)))
+    .says(view::Live::By(fn() { Some(view::said(view::Role::Button, label="\{code} \{name()}")) }))
+    .ground(view::Live::By(fn() {
+      if is_on() {
+        v2_accent_soft()
+      } else if card.pointed() {
+        v2_sunken()
+      } else {
+        v2_surface()
+      }
+    }))
+    .edge(view::Live::By(fn() {
+      if is_on() { (1.5, v2_accent()) } else { (1.0, v2_border()) }
+    }))
+    .on_press(fn() {
+      set_simple_beauty_level(level)
+      beauty_hold_raw.set(false)
+      refresh_beauty_preview()
+    })
+
+    let _ = card.box(fn(top) {
+      let _ = top.row(view::Live::Is(true)).gap(view::Live::Is(8.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+
+      let _ = top.box(fn(lv) {
+        let _ = lv
+        .height(view::Live::Is(Some(18.0)))
+        .padding(view::Live::Is((6.0, 0.0, 6.0, 0.0)))
+        .radius(view::Live::Is(4.0))
+        .shrink(view::Live::Is(0.0))
+        .lines_up(view::Live::Is(Some(view::Along::Middle)))
+        .lies_along(view::Live::Is(view::Lies::Middle))
+        .ground(view::Live::By(fn() { if is_on() { v2_accent() } else { v2_sunken() } }))
+        let _ = lv.box(fn(lt) {
+          let _ = lt
+          .words(
+            view::Live::Is(code),
+            look=view::WordsLook::{ ..view::words_plain, size: 10.5, weight: 600, line: 14.0, wrap: false },
+          )
+          .ink(view::Live::By(fn() { if is_on() { v2_accent_ink() } else { v2_ink2() } }))
+        })
+      })
+
+      let _ = top.box(fn(nt) {
+        let _ = nt
+        .grow(view::Live::Is(1.0))
+        .words(
+          view::Live::By(name),
+          look=view::WordsLook::{ ..view::words_plain, size: 13.5, weight: 600, line: 18.0, wrap: false },
+        )
+        .ink(view::Live::By(fn() { v2_ink() }))
+      })
+
+      top.show(
+        fn() { tag() != "" },
+        fn(slot) {
+          let _ = slot
+          .words(
+            view::Live::By(tag),
+            look=view::WordsLook::{ ..view::words_plain, size: 10.5, weight: 600, line: 14.0, wrap: false },
+          )
+          .ink(view::Live::By(fn() { v2_accent() }))
+        },
+      )
+    })
+
+    let _ = card.box(fn(d) {
+      let _ = d
+      .words(
+        view::Live::By(desc),
+        look=view::WordsLook::{ ..view::words_plain, size: 11.5, weight: 400, line: 16.0, wrap: true },
+      )
+      .ink(view::Live::By(fn() { v2_ink2() }))
+    })
+  })
+}
+
+fn build_v2_beauty_page(parent : view::View) -> Unit {
+  let _ = parent.box(fn(col) {
+    let _ = col.fill().padding(view::Live::Is((24.0, 24.0, 24.0, 20.0))).gap(view::Live::Is(16.0))
+
+    build_v2_page_header(
+      col,
+      fn() { tr("美颜工坊", "Beauty Studio") },
+      fn() { tr("478 点人脸与虹膜追踪 · 韩式分级预设，GPU 实时渲染", "478-pt FaceMesh + iris tracking · Korean beauty presets, real-time GPU") },
+      fn(_) { () },
+    )
+
+    let _ = col.box(fn(studio) {
+      let _ = studio.row(view::Live::Is(true)).gap(view::Live::Is(20.0)).grow(view::Live::Is(1.0))
+
+      let _ = studio.box(fn(left) {
+        let _ = left.width(view::Live::Is(Some(520.0))).shrink(view::Live::Is(0.0)).gap(view::Live::Is(12.0))
+
+        let _ = left.box(fn(stage) {
+          let _ = stage
+          .width(view::Live::Is(Some(520.0)))
+          .height(view::Live::Is(Some(390.0)))
+          .shrink(view::Live::Is(0.0))
+          .radius(view::Live::Is(10.0))
+          .clip()
+          .ground(view::Live::Is(0x16181DFFL))
+          .edge(view::Live::By(fn() { (1.0, v2_border()) }))
+          .presses(view::Live::Is(true))
+          .cursor(view::Live::Is(Some(view::Cursor::Hand)))
+          .on_drag(fn(d : view::Drag) {
+            if simple_beauty_level(selected_profile()) <= 0 { return }
+            match d.kind {
+              Down | Moved => {
+                if d.w > 10.0 {
+                  let raw = d.x / d.w
+                  let next = if raw < 0.05 { 0.05 } else if raw > 0.95 { 0.95 } else { raw }
+                  let prev = beauty_preview_split.untracked()
+                  let diff = if next > prev { next - prev } else { prev - next }
+                  if diff >= 0.012 {
+                    beauty_preview_split.set(next)
+                    refresh_beauty_preview()
+                  }
+                }
+              }
+              _ => ()
+            }
+          }, captures=true)
+
+          stage.show(
+            fn() { beauty_preview_key.get() != "" },
+            fn(slot) {
+              let _ = slot
+              .width(view::Live::Is(Some(520.0)))
+              .height(view::Live::Is(Some(390.0)))
+              .image(view::Live::By(fn() {
+                let k = beauty_preview_key.get()
+                if k == "" { None } else { Some((k, "", 880)) }
+              }))
+            },
+          )
+          stage.show(
+            fn() { beauty_preview_key.get() == "" },
+            fn(slot) {
+              let _ = slot
+              .fill()
+              .lines_up(view::Live::Is(Some(view::Along::Middle)))
+              .lies_along(view::Live::Is(view::Lies::Middle))
+              build_outline_btn(slot, fn() { tr("加载亚洲人像实时预览", "Load Asian Portrait Preview") }, true, false, fn() {
+                refresh_beauty_preview()
+              })
+            },
+          )
+        })
+
+        let _ = left.box(fn(tools) {
+          let _ = tools.row(view::Live::Is(true)).gap(view::Live::Is(8.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+
+          let _ = tools.box(fn(hold_btn) {
+            let _ = hold_btn
+            .height(view::Live::Is(Some(30.0)))
+            .padding(view::Live::Is((12.0, 0.0, 12.0, 0.0)))
+            .radius(view::Live::Is(6.0))
+            .shrink(view::Live::Is(0.0))
+            .lines_up(view::Live::Is(Some(view::Along::Middle)))
+            .lies_along(view::Live::Is(view::Lies::Middle))
+            .presses(view::Live::Is(true))
+            .cursor(view::Live::Is(Some(view::Cursor::Hand)))
+            .says(view::Live::By(fn() { Some(view::said(view::Role::Button, label=tr("按住看原图", "Hold to compare raw"))) }))
+            .ground(view::Live::By(fn() { if beauty_hold_raw.get() { v2_accent_soft() } else if hold_btn.pointed() { v2_sunken() } else { v2_surface() } }))
+            .edge(view::Live::By(fn() { if beauty_hold_raw.get() { (1.0, v2_accent()) } else { (1.0, v2_border()) } }))
+            .on_drag(fn(d : view::Drag) {
+              match d.kind {
+                Down => {
+                  beauty_hold_raw.set(true)
+                  refresh_beauty_preview()
+                }
+                Up | Off => {
+                  if beauty_hold_raw.untracked() {
+                    beauty_hold_raw.set(false)
+                    refresh_beauty_preview()
+                  }
+                }
+                _ => ()
+              }
+            }, captures=true)
+            let _ = hold_btn.box(fn(l) {
+              let _ = l
+              .words(
+                view::Live::By(fn() { tr("按住看原图", "Hold for Raw") }),
+                look=view::WordsLook::{ ..view::words_plain, size: 12.5, weight: 500, line: 16.0, wrap: false },
+              )
+              .ink(view::Live::By(fn() { if beauty_hold_raw.get() { v2_accent() } else { v2_ink() } }))
+            })
+          })
+
+          build_outline_btn(
+            tools,
+            fn() {
+              if beauty_preview_show_lm.get() {
+                tr("隐藏 478 网格", "Hide 478 Mesh")
+              } else {
+                tr("显示 478 网格", "Show 478 Mesh")
+              }
+            },
+            false,
+            false,
+            fn() {
+              beauty_preview_show_lm.set(!beauty_preview_show_lm.untracked())
+              refresh_beauty_preview()
+            },
+          )
+
+          let _ = tools.box(fn(sp) { let _ = sp.grow(view::Live::Is(1.0)) })
+
+          let _ = tools.box(fn(hint) {
+            let _ = hint
+            .words(
+              view::Live::By(fn() {
+                let _ = profiles_ver.get()
+                let _ = selected_profile_id.get()
+                let lv = simple_beauty_level(selected_profile())
+                if lv <= 0 {
+                  tr("在右侧选档位开启 A/B 对比", "Pick a level on the right to compare")
+                } else {
+                  tr("左原图 / 右 Lv.\{lv} · 拖画面滑中线 (\{(beauty_preview_split.get() * 100.0).to_int()}%)", "Left Raw / Right Lv.\{lv} · Drag photo (\{(beauty_preview_split.get() * 100.0).to_int()}%)")
+                }
+              }),
+              look=view::WordsLook::{ ..view::words_plain, size: 11.5, weight: 400, line: 16.0, wrap: false },
+            )
+            .ink(view::Live::By(fn() { v2_ink2() }))
+          })
+        })
+      })
+
+      let _ = studio.box(fn(right) {
+        let _ = right.grow(view::Live::Is(1.0)).basis(view::Live::Is(Some(0.0))).gap(view::Live::Is(8.0))
+
+        build_v2_beauty_preset_card(right, 0, "Lv.0", fn() { tr("原图", "Off") }, fn() { "" }, fn() { tr("关闭美颜，保留原始画面", "No beauty processing") })
+        build_v2_beauty_preset_card(right, 1, "Lv.1", fn() { tr("素颜", "Bare") }, fn() { "" }, fn() { tr("伪素颜去疲态，淡化黑眼圈，不动五官轮廓", "Subtle tone & under-eye refresh, natural structure") })
+        build_v2_beauty_preset_card(right, 2, "Lv.2", fn() { tr("水光", "Glow") }, fn() { tr("推荐", "Default") }, fn() { tr("韩式水光肌：通透匀净、轻收下颌、自然眼神光", "Korean glass skin, clear tone, light contour & eyes") })
+        build_v2_beauty_preset_card(right, 3, "Lv.3", fn() { tr("精修", "Seoul") }, fn() { "" }, fn() { tr("首尔写真馆：冷调粉白、小 V 脸缩鼻翼、淡化法令纹", "Seoul studio cool-porcelain, V-jaw, slim nose & smooth") })
+        build_v2_beauty_preset_card(right, 4, "Lv.4", fn() { tr("女团", "Idol") }, fn() { "" }, fn() { tr("偶像直拍：舞台通透水光、精致小脸大眼、卧蚕润唇", "Stage glow, refined V-line, bright eyes, aegyo-sal & lip") })
+      })
+    })
+  })
+}
+
+fn build_v2_pro_page(parent : view::View) -> Unit {
+  let _ = parent.box(fn(col) {
+    let _ = col.fill().padding(view::Live::Is((24.0, 24.0, 24.0, 16.0))).gap(view::Live::Is(14.0))
+
+    build_v2_page_header(
+      col,
+      fn() { tr("专业", "Pro") },
+      fn() { tr("按应用的配置档、着色器管线、捕获与基准测试", "Per-app profiles, shader pipeline, capture & GPU benchmarks") },
+      fn(right) {
+        let _ = build_flat_segmented(
+          right,
+          fn() { [tr("渲染管线", "Pipeline"), tr("插帧", "Frame Gen"), tr("捕获与显卡", "Capture & GPU"), tr("基准测试", "Benchmarks")] },
+          fn() { active_tab.get() },
+          fn(idx) {
+            active_tab.set(idx)
+            if idx == 1 && fg_preview_image_key.untracked() == "" {
+              refresh_fg_preview_image()
+            }
+            if idx == 2 {
+              ensure_pro_hardware_loaded()
+            }
+            if idx == 3 && preview_image_key.untracked() == "" {
+              refresh_preview_image()
+            }
+          },
+          width=360.0,
+          height=30.0,
+        )
+      },
+    )
+
+    let _ = col.box(fn(body) {
+      let _ = body.row(view::Live::Is(true)).grow(view::Live::Is(1.0)).basis(view::Live::Is(Some(0.0))).gap(view::Live::Is(16.0))
+
+      let _ = body.box(fn(plist_wrap) {
+        let _ = plist_wrap
+        .width(view::Live::Is(Some(200.0)))
+        .shrink(view::Live::Is(0.0))
+        .radius(view::Live::Is(10.0))
+        .ground(view::Live::By(fn() { v2_surface() }))
+        .edge(view::Live::By(fn() { (1.0, v2_border()) }))
+
+        let _ = ui::scroll_box(plist_wrap, fn(plist) {
+          let _ = plist.padding(view::Live::Is((8.0, 8.0, 8.0, 8.0))).gap(view::Live::Is(4.0))
+
+          let _ = plist.box(fn(ph) {
+            let _ = ph.row(view::Live::Is(true)).padding(view::Live::Is((6.0, 4.0, 4.0, 2.0))).lines_up(view::Live::Is(Some(view::Along::Middle)))
+            let _ = ph.box(fn(l) {
+              let _ = l.grow(view::Live::Is(1.0)).words(view::Live::By(fn() { tr("配置档", "PROFILES") }), look=view::WordsLook::{ ..view::words_plain, size: 11.0, weight: 600, line: 14.0, wrap: false }).ink(view::Live::By(fn() { v2_ink3() }))
+            })
+            build_ghost_btn(ph, fn() { "+" }, false, fn() { add_new_profile() })
+          })
+
+          plist.each(
+            fn() {
+              let _ = profiles_ver.get()
+              profiles_ref.v
+            },
+            fn(p) { p.id },
+            fn(slot, p_sig) {
+              let p = p_sig.untracked()
+              let pid = p.id
+              let _ = slot.box(fn(item) {
+                let _ = item
+                .row(view::Live::Is(true))
+                .height(view::Live::Is(Some(32.0)))
+                .padding(view::Live::Is((8.0, 0.0, 8.0, 0.0)))
+                .gap(view::Live::Is(8.0))
+                .radius(view::Live::Is(6.0))
+                .lines_up(view::Live::Is(Some(view::Along::Middle)))
+                .presses(view::Live::Is(true))
+                .cursor(view::Live::Is(Some(view::Cursor::Hand)))
+                .says(view::Live::Is(Some(view::said(view::Role::Button, label=p.name))))
+                .ground(view::Live::By(fn() {
+                  if selected_profile_id.get() == pid { v2_accent_soft() } else if item.pointed() { v2_sunken() } else { 0x00000000L }
+                }))
+                .on_press(fn() {
+                  selected_profile_id.set(pid)
+                  refresh_beauty_preview()
+                })
+                let _ = item.box(fn(dot) {
+                  let _ = dot
+                  .width(view::Live::Is(Some(6.0)))
+                  .height(view::Live::Is(Some(6.0)))
+                  .radius(view::Live::Is(3.0))
+                  .shrink(view::Live::Is(0.0))
+                  .ground(view::Live::By(fn() { if selected_profile_id.get() == pid { v2_accent() } else { v2_ink3() } }))
+                })
+                let _ = item.box(fn(t) {
+                  let _ = t
+                  .grow(view::Live::Is(1.0))
+                  .words(view::Live::Is(p.name), look=view::WordsLook::{ ..view::words_plain, size: 12.5, weight: 500, line: 16.0, wrap: false })
+                  .ink(view::Live::By(fn() { if selected_profile_id.get() == pid { v2_ink() } else { v2_ink2() } }))
+                })
+              })
+            },
+          )
+
+          let _ = plist.box(fn(wh) {
+            let _ = wh.row(view::Live::Is(true)).padding(view::Live::Is((6.0, 10.0, 4.0, 2.0))).lines_up(view::Live::Is(Some(view::Along::Middle)))
+            let _ = wh.box(fn(l) {
+              let _ = l.grow(view::Live::Is(1.0)).words(view::Live::By(fn() { tr("目标窗口", "WINDOWS") }), look=view::WordsLook::{ ..view::words_plain, size: 11.0, weight: 600, line: 14.0, wrap: false }).ink(view::Live::By(fn() { v2_ink3() }))
+            })
+            build_ghost_btn(wh, fn() { "↻" }, false, fn() { refresh_windows_only() })
+          })
+
+          plist.each(
+            fn() {
+              let _ = windows_ver.get()
+              let all = windows_ref.v
+              let out : Array[LiveWindowInfo] = []
+              let mut i = 0
+              while i < all.length() && i < 8 {
+                out.push(all[i])
+                i += 1
+              }
+              out
+            },
+            fn(w) { "\{w.handle}" },
+            fn(slot, w_sig) {
+              let w = w_sig.untracked()
+              let wh = w.handle
+              let _ = slot.box(fn(item) {
+                let _ = item
+                .row(view::Live::Is(true))
+                .height(view::Live::Is(Some(30.0)))
+                .padding(view::Live::Is((8.0, 0.0, 8.0, 0.0)))
+                .gap(view::Live::Is(8.0))
+                .radius(view::Live::Is(6.0))
+                .lines_up(view::Live::Is(Some(view::Along::Middle)))
+                .presses(view::Live::Is(true))
+                .cursor(view::Live::Is(Some(view::Cursor::Hand)))
+                .says(view::Live::Is(Some(view::said(view::Role::Button, label=w.exe_name))))
+                .ground(view::Live::By(fn() {
+                  if capture_scope.get() == "window" && selected_window_handle.get() == wh { v2_accent_soft() } else if item.pointed() { v2_sunken() } else { 0x00000000L }
+                }))
+                .on_press(fn() {
+                  selected_window_handle.set(wh)
+                  capture_scope.set("window")
+                })
+                let _ = item.box(fn(dot) {
+                  let _ = dot
+                  .width(view::Live::Is(Some(6.0)))
+                  .height(view::Live::Is(Some(6.0)))
+                  .radius(view::Live::Is(3.0))
+                  .shrink(view::Live::Is(0.0))
+                  .ground(view::Live::By(fn() { if capture_scope.get() == "window" && selected_window_handle.get() == wh { v2_accent() } else { v2_ink3() } }))
+                })
+                let _ = item.box(fn(t) {
+                  let _ = t
+                  .grow(view::Live::Is(1.0))
+                  .words(view::Live::Is(w.exe_name), look=view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 400, line: 16.0, wrap: false })
+                  .ink(view::Live::By(fn() { v2_ink2() }))
+                })
+              })
+            },
+          )
+        })
+      })
+
+      let _ = body.box(fn(pmain) {
+        let _ = pmain.grow(view::Live::Is(1.0)).basis(view::Live::Is(Some(0.0)))
+        let _ = ui::scroll_box(pmain, fn(sc) {
+          let _ = sc.padding(view::Live::Is((0.0, 0.0, 4.0, 12.0)))
+          sc.show(fn() { active_tab.get() == 0 }, fn(slot) { build_pipeline_tab(slot) })
+          sc.show(fn() { active_tab.get() == 1 }, fn(slot) { build_framegen_tab(slot) })
+          sc.show(fn() { active_tab.get() == 2 }, fn(slot) { build_capture_display_tab(slot) })
+          sc.show(fn() { active_tab.get() == 3 }, fn(slot) { build_preview_bench_tab(slot) })
+        })
+      })
+    })
+  })
+}
+
+fn build_v2_settings_page(parent : view::View) -> Unit {
+  let _ = parent.box(fn(col) {
+    let _ = col.fill().padding(view::Live::Is((24.0, 24.0, 24.0, 20.0))).gap(view::Live::Is(16.0))
+
+    build_v2_page_header(
+      col,
+      fn() { tr("设置", "Settings") },
+      fn() { tr("外观、语言、快捷键与托盘行为", "Appearance, language, hotkey & tray behavior") },
+      fn(_) { () },
+    )
+
+    let _ = col.box(fn(card) {
+      let _ = card
+      .radius(view::Live::Is(10.0))
+      .ground(view::Live::By(fn() { v2_surface() }))
+      .edge(view::Live::By(fn() { (1.0, v2_border()) }))
+
+      build_form_row_live(
+        card,
+        fn() { tr("语言", "Language") },
+        fn() { tr("界面显示语言", "Display language") },
+        false,
+        fn(right) {
+          let _ = build_flat_segmented(
+            right,
+            fn() { ["中文", "English"] },
+            fn() { if app_lang.get() == "en" { 1 } else { 0 } },
+            fn(idx) { set_app_language(if idx == 1 { "en" } else { "zh" }) },
+            width=168.0,
+            height=30.0,
+          )
+        },
+      )
+
+      build_form_row_live(
+        card,
+        fn() { tr("外观", "Appearance") },
+        fn() { tr("默认浅色扁平界面，可随时切深色", "Flat Light Mode default with Dark Mode toggle") },
+        true,
+        fn(right) {
+          let _ = build_flat_segmented(
+            right,
+            fn() { [tr("浅色", "Light"), tr("深色", "Dark")] },
+            fn() { if app_dark.get() { 1 } else { 0 } },
+            fn(idx) {
+              let want_dark = idx == 1
+              if want_dark != app_dark.untracked() { toggle_theme() }
+            },
+            width=168.0,
+            height=30.0,
+          )
+        },
+      )
+
+      build_form_row_live(
+        card,
+        fn() { tr("全局快捷键", "Global Hotkey") },
+        fn() { tr("在游戏或视频窗口内随时开关缩放", "Toggle scaling from inside games or video apps") },
+        true,
+        fn(right) {
+          let _ = right.box(fn(kb) {
+            let _ = kb
+            .height(view::Live::Is(Some(28.0)))
+            .padding(view::Live::Is((10.0, 0.0, 10.0, 0.0)))
+            .radius(view::Live::Is(6.0))
+            .lines_up(view::Live::Is(Some(view::Along::Middle)))
+            .lies_along(view::Live::Is(view::Lies::Middle))
+            .ground(view::Live::By(fn() { v2_sunken() }))
+            let _ = kb.box(fn(kt) {
+              let _ = kt
+              .words(view::Live::By(fn() { hotkey_label.get() }), look=view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 600, line: 16.0, wrap: false })
+              .ink(view::Live::By(fn() { v2_ink2() }))
+            })
+          })
+        },
+      )
+
+      build_form_row_live(
+        card,
+        fn() { tr("窗口切换倒计时", "Countdown Delay") },
+        fn() { tr("仅「当前窗口」生效：留出切到目标窗口的时间", "Only for Active Window: time to switch to the target window") },
+        true,
+        fn(right) {
+          let _ = build_flat_segmented(
+            right,
+            fn() { ["3 s", "5 s", "10 s"] },
+            fn() {
+              let s = countdown_delay_secs.get()
+              if s <= 3 { 0 } else if s >= 10 { 2 } else { 1 }
+            },
+            fn(idx) {
+              countdown_delay_secs.set(if idx == 0 { 3 } else if idx == 2 { 10 } else { 5 })
+              persist_settings()
+            },
+            width=180.0,
+            height=30.0,
+          )
+        },
+      )
+
+      build_form_row_live(
+        card,
+        fn() { tr("关闭时最小化到托盘", "Minimize to tray on close") },
+        fn() { tr("关闭主窗口后保持后台快捷键可用", "Keep global hotkey active in system tray") },
+        true,
+        fn(right) {
+          let _ = build_flat_toggle(
+            right,
+            fn() { minimize_to_tray.get() },
+            fn(on) {
+              minimize_to_tray.set(on)
+              persist_settings()
+            },
+            fn() { tr("最小化到托盘", "Minimize to tray") },
+          )
+        },
+      )
+    })
+  })
+}
+
+fn build_v2_banner(parent : view::View) -> Unit {
+  parent.show(
+    fn() { banner_text.get() != "" },
+    fn(bar) {
+      let _ = bar
+      .row(view::Live::Is(true))
+      .height(view::Live::Is(Some(36.0)))
+      .shrink(view::Live::Is(0.0))
+      .padding(view::Live::Is((24.0, 0.0, 16.0, 0.0)))
+      .gap(view::Live::Is(10.0))
+      .lines_up(view::Live::Is(Some(view::Along::Middle)))
+      .ground(view::Live::By(fn() {
+        let lv = banner_level.get()
+        if lv == "error" { v2_danger_soft() } else if lv == "warn" { v2_warn_soft() } else { v2_accent_soft() }
+      }))
+      .edge(view::Live::By(fn() {
+        let lv = banner_level.get()
+        if lv == "error" { (1.0, v2_danger_border()) } else if lv == "warn" { (1.0, v2_warn_border()) } else { (1.0, v2_border()) }
+      }))
+
+      let _ = bar.box(fn(tag) {
+        let _ = tag
+        .shrink(view::Live::Is(0.0))
+        .words(
+          view::Live::By(fn() {
+            let lv = banner_level.get()
+            if lv == "error" { tr("已停止", "Stopped") } else if lv == "warn" { tr("提示", "Notice") } else { tr("状态", "Info") }
+          }),
+          look=view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 600, line: 16.0, wrap: false },
+        )
+        .ink(view::Live::By(fn() {
+          let lv = banner_level.get()
+          if lv == "error" { v2_danger() } else if lv == "warn" { v2_warn() } else { v2_accent() }
+        }))
+      })
+
+      let _ = bar.box(fn(msg) {
+        let _ = msg
+        .grow(view::Live::Is(1.0))
+        .basis(view::Live::Is(Some(0.0)))
+        .words(
+          view::Live::By(fn() { banner_text.get() }),
+          look=view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 400, line: 16.0, wrap: false },
+        )
+        .ink(view::Live::By(fn() { v2_ink() }))
+      })
+
+      build_ghost_btn(bar, fn() { "×" }, false, fn() {
+        banner_level.set("info")
+        banner_text.set("")
+      })
     },
   )
+}
+
+fn build_v2_bottom_bar(parent : view::View) -> Unit {
+  let _ = parent.box(fn(line) {
+    let _ = line.height(view::Live::Is(Some(1.0))).shrink(view::Live::Is(0.0)).ground(view::Live::By(fn() { v2_border() }))
+  })
+  let _ = parent.box(fn(bar) {
+    let _ = bar
+    .row(view::Live::Is(true))
+    .height(view::Live::Is(Some(64.0)))
+    .shrink(view::Live::Is(0.0))
+    .padding(view::Live::Is((24.0, 0.0, 24.0, 0.0)))
+    .gap(view::Live::Is(16.0))
+    .lines_up(view::Live::Is(Some(view::Along::Middle)))
+    .ground(view::Live::By(fn() { v2_surface() }))
+
+    let _ = bar.box(fn(st_wrap) {
+      let _ = st_wrap
+      .row(view::Live::Is(true))
+      .grow(view::Live::Is(1.0))
+      .basis(view::Live::Is(Some(0.0)))
+      .gap(view::Live::Is(12.0))
+      .lines_up(view::Live::Is(Some(view::Along::Start)))
+
+      let _ = st_wrap.box(fn(dot_wrap) {
+        let _ = dot_wrap
+        .height(view::Live::Is(Some(20.0)))
+        .shrink(view::Live::Is(0.0))
+        .lines_up(view::Live::Is(Some(view::Along::Middle)))
+        .lies_along(view::Live::Is(view::Lies::Middle))
+
+        let _ = dot_wrap.box(fn(dot) {
+          let _ = dot
+          .width(view::Live::Is(Some(8.0)))
+          .height(view::Live::Is(Some(8.0)))
+          .radius(view::Live::Is(4.0))
+          .shrink(view::Live::Is(0.0))
+          .ground(view::Live::By(fn() {
+            if scaling_active.get() {
+              v2_ok()
+            } else if countdown_secs.get() > 0 {
+              v2_accent()
+            } else {
+              v2_ink3()
+            }
+          }))
+        })
+      })
+
+      let _ = st_wrap.box(fn(st) {
+        let _ = st.grow(view::Live::Is(1.0)).basis(view::Live::Is(Some(0.0))).gap(view::Live::Is(2.0))
+        let _ = st.box(fn(s1) {
+          let _ = s1
+          .words(
+            view::Live::By(fn() {
+              let _ = telemetry_ver.get()
+              let t = telemetry_ref.v
+              let c = countdown_secs.get()
+              if c > 0 {
+                tr("即将开始 · \{c} 秒后生效", "Starting in \{c}s...")
+              } else if scaling_active.get() && t.active && t.capture_fps > 0.5 {
+                tr("运行中 · \{t.capture_fps.to_int()} → \{t.output_fps.to_int()} FPS", "Running · \{t.capture_fps.to_int()} → \{t.output_fps.to_int()} FPS")
+              } else if scaling_active.get() {
+                tr("运行中", "Running")
+              } else {
+                tr("待机", "Idle")
+              }
+            }),
+            look=view::WordsLook::{ ..view::words_plain, size: 14.0, weight: 600, line: 20.0, wrap: false },
+          )
+          .ink(view::Live::By(fn() { v2_ink() }))
+        })
+        let _ = st.box(fn(s2) {
+          let _ = s2
+          .words(
+            view::Live::By(fn() {
+              let _ = profiles_ver.get()
+              let _ = selected_profile_id.get()
+              let _ = telemetry_ver.get()
+              let t = telemetry_ref.v
+              let base = active_config_summary(selected_profile())
+              if scaling_active.get() && t.vram_mb > 0.5 {
+                tr("\{base} · 显存 \{t.vram_mb.to_int()} MB", "\{base} · VRAM \{t.vram_mb.to_int()} MB")
+              } else {
+                base
+              }
+            }),
+            look=view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 400, line: 16.0, wrap: false },
+          )
+          .ink(view::Live::By(fn() { v2_ink2() }))
+        })
+      })
+    })
+
+    let _ = build_flat_segmented(
+      bar,
+      fn() { [tr("当前窗口", "Active window"), tr("整个屏幕", "Full display")] },
+      fn() { if capture_scope.get() == "display" { 1 } else { 0 } },
+      fn(idx) {
+        if scaling_active.untracked() { return }
+        if idx == 1 {
+          capture_scope.set("display")
+        } else {
+          selected_window_handle.set(0L)
+          capture_scope.set("active")
+        }
+        persist_settings()
+      },
+      width=184.0,
+      height=32.0,
+    )
+
+    let _ = bar.box(fn(hk) {
+      let _ = hk
+      .shrink(view::Live::Is(0.0))
+      .words(
+        view::Live::By(fn() { hotkey_label.get() }),
+        look=view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 400, line: 16.0, wrap: false },
+      )
+      .ink(view::Live::By(fn() { v2_ink3() }))
+    })
+
+    let _ = bar.box(fn(go) {
+      let _ = go
+      .width(view::Live::Is(Some(148.0)))
+      .height(view::Live::Is(Some(40.0)))
+      .radius(view::Live::Is(7.0))
+      .shrink(view::Live::Is(0.0))
+      .lines_up(view::Live::Is(Some(view::Along::Middle)))
+      .lies_along(view::Live::Is(view::Lies::Middle))
+      .presses(view::Live::Is(true))
+      .cursor(view::Live::Is(Some(view::Cursor::Hand)))
+      .says(view::Live::By(fn() {
+        let c = countdown_secs.get()
+        let lbl = if c > 0 { tr("取消", "Cancel") } else if scaling_active.get() { tr("停止缩放", "Stop scaling") } else { tr("开始缩放", "Start scaling") }
+        Some(view::said(view::Role::Button, label=lbl))
+      }))
+      .ground(view::Live::By(fn() {
+        if scaling_active.get() || countdown_secs.get() > 0 {
+          v2_surface()
+        } else {
+          v2_accent()
+        }
+      }))
+      .edge(view::Live::By(fn() {
+        if scaling_active.get() || countdown_secs.get() > 0 {
+          (1.5, v2_danger())
+        } else {
+          (0.0, 0x00000000L)
+        }
+      }))
+      .on_press(fn() { toggle_scaling_now(false) })
+
+      let _ = go.box(fn(gl) {
+        let _ = gl
+        .words(
+          view::Live::By(fn() {
+            let c = countdown_secs.get()
+            if c > 0 {
+              tr("取消 (\{c})", "Cancel (\{c})")
+            } else if scaling_active.get() {
+              tr("停止缩放", "Stop scaling")
+            } else {
+              tr("开始缩放", "Start scaling")
+            }
+          }),
+          look=view::WordsLook::{ ..view::words_plain, size: 14.0, weight: 600, line: 18.0, wrap: false },
+        )
+        .ink(view::Live::By(fn() {
+          if scaling_active.get() || countdown_secs.get() > 0 { v2_danger() } else { v2_accent_ink() }
+        }))
+      })
+    })
+  })
+}
+
+pub fn build_main_window(root : view::View) -> Unit {
+  let _ = root.box(fn(shell) {
+    let _ = shell.fill().ground(view::Live::By(fn() { v2_bg() }))
+
+    let _ = shell.box(fn(body) {
+      let _ = body.row(view::Live::Is(true)).grow(view::Live::Is(1.0)).basis(view::Live::Is(Some(0.0)))
+
+      build_v2_nav_rail(body)
+
+      let _ = body.box(fn(vsep) {
+        let _ = vsep.width(view::Live::Is(Some(1.0))).shrink(view::Live::Is(0.0)).ground(view::Live::By(fn() { v2_border() }))
+      })
+
+      let _ = body.box(fn(content) {
+        let _ = content.grow(view::Live::Is(1.0)).basis(view::Live::Is(Some(0.0)))
+        content.show(fn() { nav_page.get() == 0 }, fn(slot) {
+          let _ = slot.fill()
+          build_v2_quality_page(slot)
+        })
+        content.show(fn() { nav_page.get() == 1 }, fn(slot) {
+          let _ = slot.fill()
+          build_v2_beauty_page(slot)
+        })
+        content.show(fn() { nav_page.get() == 2 }, fn(slot) {
+          let _ = slot.fill()
+          build_v2_pro_page(slot)
+        })
+        content.show(fn() { nav_page.get() == 3 }, fn(slot) {
+          let _ = slot.fill()
+          build_v2_settings_page(slot)
+        })
+      })
+    })
+
+    build_v2_banner(shell)
+    build_v2_bottom_bar(shell)
+  })
 }
