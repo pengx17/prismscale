@@ -336,11 +336,11 @@ fn simple_upscaler_idx(p : ScalingProfile) -> Int {
   while i < p.stages.length() {
     let s = p.stages[i]
     if s.enabled {
-      if s.kind == "nis" { return 1 }
-      if s.kind == "fsr1" || s.kind == "metalfx" || s.kind == "sgsr" || s.kind == "bcas" { return 2 }
-      if s.kind == "anime4k" { return 3 }
+      if s.kind == "artcnn" || s.kind == "anime4k" { return 1 }
+      if s.kind == "nis" { return 2 }
+      if s.kind == "fsr1" || s.kind == "metalfx" || s.kind == "sgsr" || s.kind == "bcas" { return 3 }
       if s.kind == "integer" || s.kind == "xbr" || s.kind == "nearest" { return 4 }
-      return 1
+      return 2
     }
     i += 1
   }
@@ -359,15 +359,15 @@ fn set_simple_upscaler_idx(idx : Int) -> Unit {
       return ScalingProfile::{ ..p, stages: next }
     }
     let kind = if idx == 1 {
-      "nis"
+      "artcnn"
     } else if idx == 2 {
-      "fsr1"
+      "nis"
     } else if idx == 3 {
-      "anime4k"
+      "fsr1"
     } else {
       "integer"
     }
-    let sharp = if idx == 1 { 0.55 } else if idx == 2 { 0.65 } else if idx == 3 { 0.72 } else { 1.0 }
+    let sharp = if idx == 1 { 1.0 } else if idx == 2 { 0.55 } else if idx == 3 { 0.65 } else { 1.0 }
     let next : Array[PipelineStage] = [
       PipelineStage::{ id: "s1", kind, enabled: true, param_a: sharp, param_b: 0.0, custom_path: "" },
     ]

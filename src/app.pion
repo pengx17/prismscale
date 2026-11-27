@@ -1061,8 +1061,9 @@ fn build_pipeline_tab(parent : view::View) -> Unit {
           })
           refresh_preview_image()
         }
-        build_chip(quick, "FSR 1.0", false, fn() { set_single("fsr1", 0.65) })
+        build_chip(quick, "ArtCNN", false, fn() { set_single("artcnn", 1.0) })
         build_chip(quick, "NIS", false, fn() { set_single("nis", 0.50) })
+        build_chip(quick, "FSR 1.0", false, fn() { set_single("fsr1", 0.65) })
         build_chip(quick, "SGSR", false, fn() { set_single("sgsr", 0.55) })
         build_chip(quick, "Anime4K+CAS", false, fn() {
           update_selected_profile(fn(p) {
@@ -2505,9 +2506,9 @@ fn build_simple_home(parent : view::View) -> Unit {
         build_preset_card(
           r1,
           "anime",
-          fn() { tr("动漫与视频", "Anime & Video") },
-          fn() { "Anime4K · 2×" },
-          fn() { tr("清晰还原线条并配合 2× 补帧，看番/刷剧更顺滑", "Clean lineart restoration with smooth 2× motion") },
+          fn() { tr("动漫与视频（神经超分）", "Anime & Video (Neural)") },
+          fn() { "ArtCNN · 2×" },
+          fn() { tr("ArtCNN C4F16 轻量神经超分 + 2× 补帧，细节锐利无振铃", "ArtCNN C4F16 neural super resolution with smooth 2× motion") },
         )
       })
 
@@ -2524,8 +2525,8 @@ fn build_simple_home(parent : view::View) -> Unit {
           r2,
           "hdr-240",
           fn() { tr("240Hz 高刷电竞", "240Hz Esports") },
-          fn() { tr("NIS · 自适应", "NIS · Adaptive") },
-          fn() { tr("N 卡超分 + 自适应高刷补帧，超低输入延迟", "NVIDIA NIS + adaptive frame gen synced to 240Hz") },
+          fn() { tr("NIS · NvOFA", "NIS · NvOFA") },
+          fn() { tr("N 卡超分 + NvOFA 硬件光流自适应补帧，零抢着色器", "NVIDIA NIS + NvOFA hardware optical flow synced to 240Hz") },
         )
       })
     })
@@ -2566,19 +2567,19 @@ fn build_simple_home(parent : view::View) -> Unit {
       build_form_row_live(
         group,
         fn() { tr("超分方案", "Upscaler") },
-        fn() { tr("N 卡推荐选 NVIDIA NIS，A 卡/通用可选 AMD FSR，看番选 Anime4K", "NVIDIA NIS for RTX/GTX, AMD FSR for general use, Anime4K for animation") },
+        fn() { tr("ArtCNN 神经超分画质最强，N 卡高速选 NIS，通用选 FSR", "ArtCNN neural CNN for best detail, NVIDIA NIS for max speed, FSR for general use") },
         true,
         fn(right) {
           let _ = build_flat_segmented(
             right,
-            fn() { [tr("关", "Off"), "NIS", "FSR", "Anime4K", tr("整数", "Int")] },
+            fn() { [tr("关", "Off"), "ArtCNN", "NIS", "FSR", tr("整数", "Int")] },
             fn() {
               let _ = profiles_ver.get()
               let _ = selected_profile_id.get()
               simple_upscaler_idx(selected_profile())
             },
             fn(idx) { set_simple_upscaler_idx(idx) },
-            width=330.0,
+            width=340.0,
             height=28.0,
           )
         },
@@ -2587,7 +2588,7 @@ fn build_simple_home(parent : view::View) -> Unit {
       build_form_row_live(
         group,
         fn() { tr("补帧倍率", "Frame Generation") },
-        fn() { tr("把 60 帧补成 120 / 180 帧，自动保护游戏血条与字幕不拖影", "Boost 60 FPS to 120 / 180 FPS with automatic static HUD & text protection") },
+        fn() { tr("自动启用 N 卡 NvOFA 硬件光流，将 60 帧补至 120/180 帧并保护血条字幕", "Uses NVIDIA NvOFA hardware optical flow with automatic static HUD & text protection") },
         true,
         fn(right) {
           let _ = build_flat_segmented(

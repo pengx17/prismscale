@@ -1,5 +1,7 @@
 fn stage_kind_label(kind : String) -> String {
-  if kind == "fsr1" {
+  if kind == "artcnn" {
+    "ArtCNN C4F16 (Neural)"
+  } else if kind == "fsr1" {
     "AMD FSR 1.0"
   } else if kind == "nis" {
     "NVIDIA NIS"
@@ -27,7 +29,9 @@ fn stage_kind_label(kind : String) -> String {
 }
 
 fn stage_kind_tag(kind : String) -> String {
-  if kind == "fsr1" {
+  if kind == "artcnn" {
+    "NEURAL-CNN"
+  } else if kind == "fsr1" {
     "EASU+RCAS"
   } else if kind == "nis" {
     "6-TAP"
@@ -55,7 +59,9 @@ fn stage_kind_tag(kind : String) -> String {
 }
 
 fn stage_kind_desc(kind : String) -> String {
-  if kind == "fsr1" {
+  if kind == "artcnn" {
+    "4-layer 16-filter neural super resolution shader — razor-sharp detail with zero halo ringing"
+  } else if kind == "fsr1" {
     "Edge-Adaptive Spatial Upscaling + Robust Contrast Adaptive Sharpening"
   } else if kind == "nis" {
     "Directional 6-tap scaling with adaptive high-frequency sharpening"
@@ -85,6 +91,8 @@ fn stage_kind_desc(kind : String) -> String {
 fn stage_param_a_label(kind : String) -> String {
   if kind == "anime4k" {
     "Line Strength"
+  } else if kind == "artcnn" {
+    "Detail Blend"
   } else if kind == "integer" || kind == "nearest" || kind == "xbr" {
     "Crispness"
   } else {
@@ -93,7 +101,7 @@ fn stage_param_a_label(kind : String) -> String {
 }
 
 fn all_stage_kinds() -> Array[String] {
-  ["fsr1", "nis", "sgsr", "anime4k", "bcas", "xbr", "integer", "cas", "metalfx", "custom", "nearest"]
+  ["artcnn", "nis", "fsr1", "sgsr", "anime4k", "bcas", "xbr", "integer", "cas", "metalfx", "custom", "nearest"]
 }
 
 fn next_stage_kind(cur : String) -> String {
@@ -265,8 +273,8 @@ fn default_profiles() -> Array[ScalingProfile] {
       windowed_mode: false,
       resize_before: false,
       stages: [
-        PipelineStage::{ id: "a1", kind: "anime4k", enabled: true, param_a: 0.72, param_b: 0.0, custom_path: "" },
-        PipelineStage::{ id: "a2", kind: "cas", enabled: true, param_a: 0.25, param_b: 0.0, custom_path: "" },
+        PipelineStage::{ id: "a1", kind: "artcnn", enabled: true, param_a: 1.0, param_b: 0.0, custom_path: "" },
+        PipelineStage::{ id: "a2", kind: "cas", enabled: false, param_a: 0.20, param_b: 0.0, custom_path: "" },
       ],
       fg_engine: "auto_of",
       fg_mode: "fixed",
