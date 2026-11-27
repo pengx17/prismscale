@@ -111,3 +111,39 @@ test "floating telemetry hud has zero nested glass" {
   }, width=hud_win_w, height=hud_win_h, dark=true)
   lg::assert_no_nested_glass(t, label="prismscale-hud", allow_large_overlay=true)
 }
+
+test "settings page and zh/en localization pass apple ui audit and roundtrip json" {
+  seed_demo_hardware_if_empty()
+  apply_settings_json("{\"lang\":\"en\",\"dark\":true,\"startup_pro\":true,\"capture_scope\":\"display\",\"countdown_delay_secs\":3,\"hud_corner\":1,\"minimize_to_tray\":false}")
+  debug_assert(app_lang.untracked() == "en", "lang en")
+  debug_assert(app_dark.untracked(), "dark true")
+  debug_assert(capture_scope.untracked() == "display", "scope display")
+  debug_assert(countdown_delay_secs.untracked() == 3, "delay 3s")
+  debug_assert(hud_corner.untracked() == 1, "corner top-right")
+  debug_assert(!minimize_to_tray.untracked(), "tray false")
+
+  let encoded = settings_to_json()
+  reset_default_settings()
+  debug_assert(app_lang.untracked() == "zh" && !app_dark.untracked() && countdown_delay_secs.untracked() == 5, "reset defaults")
+  apply_settings_json(encoded)
+  debug_assert(app_lang.untracked() == "en" && countdown_delay_secs.untracked() == 3, "roundtrip restored")
+
+  let check_settings = fn(lang : String, dark : Bool, lbl : String) -> Unit {
+    app_lang.set(lang)
+    lg::set_dark(Some(dark))
+    app_dark.set(dark)
+    pro_mode.set(false)
+    settings_open.set(true)
+    let t = ui::Tester::tree(fn(root) {
+      ui::set_tree_theme(fn() { lg::ui_theme() })
+      build_main_window(root)
+    }, width=1080.0, height=720.0, dark=dark)
+    lg::assert_apple_ui(t, label=lbl)
+  }
+
+  check_settings("zh", false, "prismscale-settings-zh-light")
+  check_settings("en", false, "prismscale-settings-en-light")
+  check_settings("zh", true, "prismscale-settings-zh-dark")
+  settings_open.set(false)
+  reset_default_settings()
+}

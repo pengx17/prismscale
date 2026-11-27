@@ -221,7 +221,7 @@ fn default_profiles() -> Array[ScalingProfile] {
       windowed_mode: false,
       resize_before: false,
       stages: [
-        PipelineStage::{ id: "s1", kind: "fsr1", enabled: true, param_a: 0.65, param_b: 0.0, custom_path: "" },
+        PipelineStage::{ id: "s1", kind: "nis", enabled: true, param_a: 0.55, param_b: 0.0, custom_path: "" },
         PipelineStage::{ id: "s2", kind: "cas", enabled: false, param_a: 0.35, param_b: 0.0, custom_path: "" },
       ],
       fg_engine: "off",

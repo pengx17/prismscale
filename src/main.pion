@@ -7,17 +7,32 @@ import "ui"
 import "view"
 
 fn sync_tray_menu() -> Unit {
-  let scale_lbl = if scaling_active.untracked() { "Stop Scaling (\{hotkey_label.untracked()})" } else { "Start Scaling (\{hotkey_label.untracked()})" }
-  let hud_lbl = if hud_visible.untracked() { "Hide Telemetry HUD" } else { "Show Telemetry HUD" }
+  let hk = hotkey_label.untracked()
+  let scale_lbl = if scaling_active.untracked() {
+    tr_now("停止缩放 (\{hk})", "Stop Scaling (\{hk})")
+  } else {
+    tr_now("开始缩放 (\{hk})", "Start Scaling (\{hk})")
+  }
+  let hud_lbl = if hud_visible.untracked() {
+    tr_now("隐藏帧率角标", "Hide FPS Counter")
+  } else {
+    tr_now("显示帧率角标", "Show FPS Counter")
+  }
+  let refresh_lbl = tr_now("刷新运行中窗口", "Refresh Running Windows")
+  let open_lbl = tr_now("打开 PrismScale", "Open PrismScale")
+  let settings_lbl = tr_now("设置", "Settings")
+  let theme_lbl = tr_now("切换浅色 / 深色", "Toggle Dark / Light")
+  let quit_lbl = tr_now("退出 PrismScale", "Quit PrismScale")
   let spec = "toggle-scale\t\{scale_lbl}\n" +
     "-\n" +
     "toggle-hud\t\{hud_lbl}\n" +
-    "refresh-windows\tRefresh Running Windows\n" +
-    "show-main\tOpen PrismScale\n" +
+    "refresh-windows\t\{refresh_lbl}\n" +
+    "open-settings\t\{settings_lbl}\n" +
+    "show-main\t\{open_lbl}\n" +
     "-\n" +
-    "toggle-theme\tToggle Dark / Light\n" +
+    "toggle-theme\t\{theme_lbl}\n" +
     "-\n" +
-    "quit\tQuit PrismScale\n"
+    "quit\t\{quit_lbl}\n"
   ps_set_menu_text(spec)
 }
 
@@ -30,7 +45,7 @@ fn show_hud_window() -> Unit {
     let _ = ps_setup_floating(wid, 1, 1)
   }
   hud_visible.set(true)
-  ps_place_hud(hud_wid.v, 0, hud_win_w.to_int(), hud_win_h.to_int(), 1)
+  ps_place_hud(hud_wid.v, hud_corner.untracked(), hud_win_w.to_int(), hud_win_h.to_int(), 1)
   ps_invalidate(hud_wid.v)
   sync_tray_menu()
 }
@@ -51,8 +66,17 @@ fn toggle_theme() -> Unit {
   let next = !app_dark.untracked()
   app_dark.set(next)
   lg::set_dark(Some(next))
+  persist_settings()
   ps_invalidate(0)
   if hud_wid.v > 0 { ps_invalidate(hud_wid.v) }
+}
+
+fn set_app_language(lang : String) -> Unit {
+  let norm = if lang == "en" { "en" } else { "zh" }
+  app_lang.set(norm)
+  persist_settings()
+  sync_tray_menu()
+  ps_invalidate(0)
 }
 
 fn refresh_windows_only() -> Unit {
@@ -145,13 +169,14 @@ fn start_scaling_now(instant : Bool) -> Unit {
   } else {
     0L
   }
-  let delay_ms = if cap_mode == "active" && !instant { 5000 } else { 0 }
+  let delay_s = countdown_delay_secs.untracked()
+  let delay_ms = if cap_mode == "active" && !instant { delay_s * 1000 } else { 0 }
   let cfg = profile_to_json_with_delay(p, delay_ms)
   let ok = ps_engine_start_profile(target, cfg)
   if ok {
     if delay_ms > 0 {
-      countdown_secs.set(5)
-      banner_text.set("Switch to your game or video window — scaling starts in 5s...")
+      countdown_secs.set(delay_s)
+      banner_text.set(tr_now("请切到目标游戏或视频窗口 — \{delay_s} 秒后自动开启...", "Switch to your game or video window — scaling starts in \{delay_s}s..."))
     } else {
       countdown_secs.set(0)
       scaling_active.set(true)
@@ -160,7 +185,8 @@ fn start_scaling_now(instant : Bool) -> Unit {
       if p.draw_hud { show_hud_window() }
     }
   } else {
-    banner_text.set("No visible target window found. Switch to your app and press \{hotkey_label.untracked()}, or use Full Display mode.")
+    let hk = hotkey_label.untracked()
+    banner_text.set(tr_now("未检测到可见窗口。请切到目标应用后按 \{hk}，或切换至「整个屏幕」模式。", "No visible target window found. Switch to your app and press \{hk}, or use Full Display mode."))
   }
   sync_tray_menu()
 }
@@ -298,6 +324,10 @@ fn handle_native_message(payload : String) -> Unit {
         "toggle-scale" => toggle_scaling_now(true)
         "toggle-hud" => toggle_hud_window()
         "refresh-windows" => refresh_hardware_and_windows()
+        "open-settings" => {
+          settings_open.set(true)
+          let _ = ui::window_front_here(0)
+        }
         "show-main" => { let _ = ui::window_front_here(0) }
         "toggle-theme" => toggle_theme()
         "quit" => ps_quit()
@@ -308,7 +338,7 @@ fn handle_native_message(payload : String) -> Unit {
       let secs = jint(o, "secs", 0)
       countdown_secs.set(secs)
       if secs > 0 {
-        banner_text.set("Switch to your game or video window — scaling starts in \{secs}s...")
+        banner_text.set(tr_now("请切到目标游戏或视频窗口 — \{secs} 秒后自动开启...", "Switch to your game or video window — scaling starts in \{secs}s..."))
       } else {
         banner_text.set("")
         scaling_active.set(true)
@@ -411,17 +441,16 @@ fn run_gpu_shots(out_dir : String, prefix : String) -> Unit {
 
   lg::set_dark(Some(false))
   app_dark.set(false)
+  app_lang.set("zh")
+  settings_open.set(false)
   ensure_pro_hardware_loaded()
   refresh_windows_only()
-  test_compile_custom_shader("")
-  run_gpu_benchmark_in_app()
-  run_fg_benchmark_in_app()
   banner_text.set("")
   pro_mode.set(false)
   active_tab.set(0)
 
   ui::take_picture(
-    "console-simple",
+    "console-zh",
     1080.0,
     fn(root) {
       ui::set_tree_theme(fn() { lg::ui_theme() })
@@ -429,11 +458,10 @@ fn run_gpu_shots(out_dir : String, prefix : String) -> Unit {
       build_main_window(root)
     },
     fn(b1) {
-      save_png("console-simple", b1)
-      pro_mode.set(true)
-      active_tab.set(1)
+      save_png("console-zh", b1)
+      settings_open.set(true)
       ui::take_picture(
-        "console-fg",
+        "settings-zh",
         1080.0,
         fn(root) {
           ui::set_tree_theme(fn() { lg::ui_theme() })
@@ -441,19 +469,19 @@ fn run_gpu_shots(out_dir : String, prefix : String) -> Unit {
           build_main_window(root)
         },
         fn(b2) {
-          save_png("console-fg", b2)
-          pro_mode.set(false)
-          seed_live_demo_telemetry()
+          save_png("settings-zh", b2)
+          settings_open.set(false)
+          app_lang.set("en")
           ui::take_picture(
-            "hud-b",
-            hud_win_w,
+            "console-en",
+            1080.0,
             fn(root) {
               ui::set_tree_theme(fn() { lg::ui_theme() })
-              let _ = root.height(view::Live::Is(Some(hud_win_h))).ground(view::Live::Is(0x162032FFL))
-              build_hud_content(root)
+              let _ = root.height(view::Live::Is(Some(720.0)))
+              build_main_window(root)
             },
             fn(b3) {
-              save_png("hud-b", b3)
+              save_png("console-en", b3)
               ps_quit()
             },
             scale=2.0,
@@ -548,6 +576,7 @@ pub fn main(_world : World) -> Int {
   let snap_live_dir = if args.length() > 1 && args[0] == "--snap-live" { args[1] } else { "" }
 
   load_persisted_profiles()
+  load_persisted_settings()
   refresh_windows_only()
 
   let tray = ps_start()
@@ -590,10 +619,8 @@ pub fn main(_world : World) -> Int {
         return
       }
       if snap_live_dir != "" {
-        ensure_pro_hardware_loaded()
-        test_compile_custom_shader("")
-        run_gpu_benchmark_in_app()
-        run_fg_benchmark_in_app()
+        app_lang.set("zh")
+        settings_open.set(false)
         banner_text.set("")
         pro_mode.set(false)
         active_tab.set(0)
@@ -603,14 +630,19 @@ pub fn main(_world : World) -> Int {
     } else if snap_live_dir != "" {
       snap_step.v = snap_step.v + 1
       if snap_step.v == 14 {
-        let s0 = ps_snap_window_path(0, "\{snap_live_dir}/win-console-simple.png")
-        ps_println("snap-live-1: simple=\{s0}")
-        pro_mode.set(true)
-        active_tab.set(0)
+        let s0 = ps_snap_window_path(0, "\{snap_live_dir}/win-console-zh.png")
+        ps_println("snap-live-1: zh=\{s0}")
+        settings_open.set(true)
         ps_invalidate(0)
-      } else if snap_step.v == 34 {
-        let s1 = ps_snap_window_path(0, "\{snap_live_dir}/win-console-pro.png")
-        ps_println("snap-live-2: pro=\{s1}")
+      } else if snap_step.v == 30 {
+        let s1 = ps_snap_window_path(0, "\{snap_live_dir}/win-settings-zh.png")
+        ps_println("snap-live-2: settings=\{s1}")
+        settings_open.set(false)
+        app_lang.set("en")
+        ps_invalidate(0)
+      } else if snap_step.v == 46 {
+        let s2 = ps_snap_window_path(0, "\{snap_live_dir}/win-console-en.png")
+        ps_println("snap-live-3: en=\{s2}")
         ps_quit()
       } else {
         ps_invalidate(0)

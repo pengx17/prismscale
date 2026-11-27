@@ -11,16 +11,20 @@ fn build_hairline(parent : view::View) -> Unit {
   })
 }
 
-fn build_section_label(parent : view::View, title : String) -> Unit {
+fn build_section_label_live(parent : view::View, title : () -> String) -> Unit {
   let _ = parent.box(fn(h) {
     let _ = h
     .padding(view::Live::Is((0.0, 2.0, 0.0, 0.0)))
     .words(
-      view::Live::Is(title),
+      view::Live::By(title),
       look=view::WordsLook::{ ..view::words_plain, size: 10.5, weight: 600, line: 14.0, wrap: false },
     )
     .ink(view::Live::By(fn() { lg::surface().ink_tertiary }))
   })
+}
+
+fn build_section_label(parent : view::View, title : String) -> Unit {
+  build_section_label_live(parent, fn() { title })
 }
 
 fn build_outline_btn(
@@ -181,10 +185,10 @@ fn build_flat_segmented(
       (1.0, if lg::is_dark() { 0x2F3744FFL } else { 0xD5DCE6FFL })
     }))
 
+    let count = labels.length()
     let mut i = 0
-    while i < labels.length() {
+    while i < count {
       let idx = i
-      let text = labels[i]
       let _ = track.box(fn(seg) {
         let _ = seg
         .grow(view::Live::Is(1.0))
@@ -195,7 +199,11 @@ fn build_flat_segmented(
         .lies_along(view::Live::Is(view::Lies::Middle))
         .presses(view::Live::Is(true))
         .cursor(view::Live::Is(Some(view::Cursor::Hand)))
-        .says(view::Live::Is(Some(view::said(view::Role::Button, label=text))))
+        .says(view::Live::By(fn() {
+          let xs = items()
+          let t = if idx < xs.length() { xs[idx] } else { "" }
+          Some(view::said(view::Role::Button, label=t))
+        }))
         .ground(view::Live::By(fn() {
           if selected() == idx {
             if lg::is_dark() { 0x323A47FFL } else { 0xFFFFFFFFL }
@@ -217,7 +225,10 @@ fn build_flat_segmented(
         let _ = seg.box(fn(lbl) {
           let _ = lbl
           .words(
-            view::Live::Is(text),
+            view::Live::By(fn() {
+              let xs = items()
+              if idx < xs.length() { xs[idx] } else { "" }
+            }),
             look=view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 500, line: 15.0, wrap: false },
           )
           .ink(view::Live::By(fn() {
@@ -337,10 +348,10 @@ fn build_flat_slider(
   })
 }
 
-fn build_form_row(
+fn build_form_row_live(
   parent : view::View,
-  title : String,
-  subtitle : String,
+  title : () -> String,
+  subtitle : () -> String,
   divider : Bool,
   trailing : (view::View) -> Unit,
 ) -> Unit {
@@ -357,21 +368,19 @@ fn build_form_row(
       let _ = left.box(fn(t) {
         let _ = t
         .words(
-          view::Live::Is(title),
+          view::Live::By(title),
           look=view::WordsLook::{ ..view::words_plain, size: 13.0, weight: 500, line: 18.0, wrap: false },
         )
         .ink(view::Live::By(fn() { lg::surface().ink }))
       })
-      if subtitle != "" {
-        let _ = left.box(fn(s) {
-          let _ = s
-          .words(
-            view::Live::Is(subtitle),
-            look=view::WordsLook::{ ..view::words_plain, size: 11.5, weight: 400, line: 16.0, wrap: true },
-          )
-          .ink(view::Live::By(fn() { lg::surface().ink_secondary }))
-        })
-      }
+      let _ = left.box(fn(s) {
+        let _ = s
+        .words(
+          view::Live::By(subtitle),
+          look=view::WordsLook::{ ..view::words_plain, size: 11.5, weight: 400, line: 16.0, wrap: true },
+        )
+        .ink(view::Live::By(fn() { lg::surface().ink_secondary }))
+      })
     })
 
     let _ = row.box(fn(right) {
@@ -383,6 +392,16 @@ fn build_form_row(
       trailing(right)
     })
   })
+}
+
+fn build_form_row(
+  parent : view::View,
+  title : String,
+  subtitle : String,
+  divider : Bool,
+  trailing : (view::View) -> Unit,
+) -> Unit {
+  build_form_row_live(parent, fn() { title }, fn() { subtitle }, divider, trailing)
 }
 
 fn build_sidebar(parent : view::View) -> Unit {
@@ -487,7 +506,7 @@ fn build_sidebar(parent : view::View) -> Unit {
                 let _ = lbl
                 .grow(view::Live::Is(1.0))
                 .words(
-                  view::Live::Is("PROFILES"),
+                  view::Live::By(fn() { tr("配置方案", "PROFILES") }),
                   look=view::WordsLook::{ ..view::words_plain, size: 10.0, weight: 600, line: 13.0, wrap: false },
                 )
                 .ink(view::Live::By(fn() { lg::surface().ink_tertiary }))
@@ -595,7 +614,7 @@ fn build_sidebar(parent : view::View) -> Unit {
             let _ = lbl
             .grow(view::Live::Is(1.0))
             .words(
-              view::Live::Is("PIN WINDOW (OPT)"),
+              view::Live::By(fn() { tr("固定窗口 (可选)", "PIN WINDOW (OPT)") }),
               look=view::WordsLook::{ ..view::words_plain, size: 10.0, weight: 600, line: 13.0, wrap: false },
             )
             .ink(view::Live::By(fn() { lg::surface().ink_tertiary }))
@@ -620,7 +639,7 @@ fn build_sidebar(parent : view::View) -> Unit {
                 })
                 let _ = clr.box(fn(cl) {
                   let _ = cl
-                  .words(view::Live::Is("Auto"), look=view::WordsLook::{ ..view::words_plain, size: 10.0, weight: 600, line: 13.0, wrap: false })
+                  .words(view::Live::By(fn() { tr("自动", "Auto") }), look=view::WordsLook::{ ..view::words_plain, size: 10.0, weight: 600, line: 13.0, wrap: false })
                   .ink(view::Live::By(fn() { accent_blue() }))
                 })
               })
@@ -780,14 +799,15 @@ fn build_sidebar(parent : view::View) -> Unit {
           .words(
             view::Live::By(fn() {
               let c = countdown_secs.get()
+              let hk = hotkey_label.get()
               if c > 0 {
-                "Cancel (\{c}s)"
+                tr("取消 (\{c}秒)", "Cancel (\{c}s)")
               } else if scaling_active.get() {
-                "Stop Scaling"
+                tr("停止缩放", "Stop Scaling")
               } else if capture_scope.get() == "display" {
-                "Scale Display"
+                tr("开启整屏", "Scale Display")
               } else {
-                "Scale · \{hotkey_label.get()}"
+                tr("开启 · \{hk}", "Scale · \{hk}")
               }
             }),
             look=view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 600, line: 16.0, wrap: false },
@@ -2080,9 +2100,9 @@ fn build_preview_bench_tab(parent : view::View) -> Unit {
 fn build_preset_card(
   parent : view::View,
   pid : String,
-  title : String,
-  badge : String,
-  desc : String,
+  title : () -> String,
+  badge : () -> String,
+  desc : () -> String,
 ) -> Unit {
   let _ = parent.box(fn(card) {
     let _ = card
@@ -2093,7 +2113,7 @@ fn build_preset_card(
     .radius(view::Live::Is(12.0))
     .presses(view::Live::Is(true))
     .cursor(view::Live::Is(Some(view::Cursor::Hand)))
-    .says(view::Live::Is(Some(view::said(view::Role::Button, label=title))))
+    .says(view::Live::By(fn() { Some(view::said(view::Role::Button, label=title())) }))
     .ground(view::Live::By(fn() {
       if selected_profile_id.get() == pid {
         accent_blue_soft()
@@ -2137,7 +2157,7 @@ fn build_preset_card(
         .basis(view::Live::Is(Some(0.0)))
         .clip()
         .words(
-          view::Live::Is(title),
+          view::Live::By(title),
           look=view::WordsLook::{ ..view::words_plain, size: 13.5, weight: 600, line: 17.0, wrap: false },
         )
         .ink(view::Live::By(fn() { lg::surface().ink }))
@@ -2161,7 +2181,7 @@ fn build_preset_card(
         let _ = tag.box(fn(tl) {
           let _ = tl
           .words(
-            view::Live::Is(badge),
+            view::Live::By(badge),
             look=view::WordsLook::{ ..view::words_plain, size: 10.0, weight: 600, line: 13.0, wrap: false },
           )
           .ink(view::Live::By(fn() {
@@ -2174,7 +2194,7 @@ fn build_preset_card(
     let _ = card.box(fn(d) {
       let _ = d
       .words(
-        view::Live::Is(desc),
+        view::Live::By(desc),
         look=view::WordsLook::{ ..view::words_plain, size: 11.5, weight: 400, line: 16.0, wrap: true },
       )
       .ink(view::Live::By(fn() { lg::surface().ink_secondary }))
@@ -2182,29 +2202,11 @@ fn build_preset_card(
   })
 }
 
-fn build_simple_home(parent : view::View) -> Unit {
+fn build_settings_view(parent : view::View) -> Unit {
   let _ = parent.box(fn(col) {
     let _ = col.gap(view::Live::Is(16.0))
 
-    build_section_label(col, "SCENE PRESET")
-
-    let _ = col.box(fn(grid) {
-      let _ = grid.gap(view::Live::Is(10.0))
-
-      let _ = grid.box(fn(r1) {
-        let _ = r1.row(view::Live::Is(true)).gap(view::Live::Is(10.0))
-        build_preset_card(r1, "default", "3D Games", "FSR 1.0", "Sharp edge-adaptive upscaling for modern 3D titles")
-        build_preset_card(r1, "anime", "Anime & Video", "Anime4K · 2×", "Clean lineart restoration with smooth 2× motion")
-      })
-
-      let _ = grid.box(fn(r2) {
-        let _ = r2.row(view::Live::Is(true)).gap(view::Live::Is(10.0))
-        build_preset_card(r2, "pixel", "Pixel & Retro", "Integer", "Exact pixel-perfect scaling with zero blur")
-        build_preset_card(r2, "hdr-240", "240Hz Esports", "Adaptive", "Lowest input lag synced smoothly to display refresh")
-      })
-    })
-
-    build_section_label(col, "ESSENTIALS")
+    build_section_label_live(col, fn() { tr("常规", "GENERAL") })
 
     let _ = col.box(fn(group) {
       let _ = group
@@ -2212,15 +2214,84 @@ fn build_simple_home(parent : view::View) -> Unit {
       .ground(view::Live::By(fn() { lg::surface().card }))
       .edge(view::Live::By(fn() { (lg::hairline_w, lg::surface().separator) }))
 
-      build_form_row(
+      build_form_row_live(
         group,
-        "Capture Target",
-        "Auto-lock the active foreground window or scale your entire display directly",
+        fn() { tr("界面语言", "Language") },
+        fn() { tr("切换应用界面与系统托盘菜单语言（实时生效）", "Switch app UI and system tray menu language immediately") },
         false,
         fn(right) {
           let _ = build_flat_segmented(
             right,
-            fn() { ["Active Window", "Full Display"] },
+            fn() { ["中文", "English"] },
+            fn() { if app_lang.get() == "en" { 1 } else { 0 } },
+            fn(idx) { set_app_language(if idx == 1 { "en" } else { "zh" }) },
+            width=212.0,
+            height=28.0,
+          )
+        },
+      )
+
+      build_form_row_live(
+        group,
+        fn() { tr("外观主题", "Appearance") },
+        fn() { tr("选择白天浅色或深色界面主题", "Choose Light or Dark flat interface theme") },
+        true,
+        fn(right) {
+          let _ = build_flat_segmented(
+            right,
+            fn() { [tr("浅色", "Light"), tr("深色", "Dark")] },
+            fn() { if app_dark.get() { 1 } else { 0 } },
+            fn(idx) {
+              let dark = idx == 1
+              app_dark.set(dark)
+              lg::set_dark(Some(dark))
+              persist_settings()
+              ps_invalidate(0)
+            },
+            width=212.0,
+            height=28.0,
+          )
+        },
+      )
+
+      build_form_row_live(
+        group,
+        fn() { tr("默认启动视图", "Startup View") },
+        fn() { tr("决定下次打开 PrismScale 时进入简洁模式或高级模式", "Choose Simple or Advanced layout on app launch") },
+        true,
+        fn(right) {
+          let _ = build_flat_segmented(
+            right,
+            fn() { [tr("简洁模式", "Simple"), tr("高级模式", "Advanced")] },
+            fn() { if startup_pro_mode.get() { 1 } else { 0 } },
+            fn(idx) {
+              startup_pro_mode.set(idx == 1)
+              persist_settings()
+            },
+            width=212.0,
+            height=28.0,
+          )
+        },
+      )
+    })
+
+    build_section_label_live(col, fn() { tr("捕获与快捷键", "CAPTURE & HOTKEY") })
+
+    let _ = col.box(fn(group) {
+      let _ = group
+      .radius(view::Live::Is(12.0))
+      .ground(view::Live::By(fn() { lg::surface().card }))
+      .edge(view::Live::By(fn() { (lg::hairline_w, lg::surface().separator) }))
+
+      build_form_row_live(
+        group,
+        fn() { tr("默认捕获目标", "Default Capture Target") },
+        fn() { tr("自动锁定前台窗口，或直接捕获整个显示器", "Auto-lock active foreground window or capture entire monitor") },
+        false,
+        fn(right) {
+          let _ = build_flat_segmented(
+            right,
+            fn() { [tr("当前前台", "Active Window"), tr("整个屏幕", "Full Display")] },
             fn() { if capture_scope.get() == "display" { 1 } else { 0 } },
             fn(idx) {
               if idx == 1 {
@@ -2229,43 +2300,299 @@ fn build_simple_home(parent : view::View) -> Unit {
                 selected_window_handle.set(0L)
                 capture_scope.set("active")
               }
+              persist_settings()
             },
-            width=268.0,
+            width=244.0,
             height=28.0,
           )
         },
       )
 
-      build_form_row(
+      build_form_row_live(
         group,
-        "Super Resolution",
-        "Upscale low-res games and videos cleanly to your display",
+        fn() { tr("前台锁焦倒计时", "Countdown Delay") },
+        fn() { tr("点击「开始」后等待切换到目标窗口的延迟时间（快捷键随时立即触发）", "Delay after clicking Start so you can focus your target app (hotkey is always instant)") },
         true,
         fn(right) {
           let _ = build_flat_segmented(
             right,
-            fn() { ["Off", "Balanced", "Sharp"] },
+            fn() { ["3s", "5s", "10s"] },
+            fn() {
+              let d = countdown_delay_secs.get()
+              if d == 3 { 0 } else if d == 10 { 2 } else { 1 }
+            },
+            fn(idx) {
+              let d = if idx == 0 { 3 } else if idx == 2 { 10 } else { 5 }
+              countdown_delay_secs.set(d)
+              persist_settings()
+            },
+            width=212.0,
+            height=28.0,
+          )
+        },
+      )
+
+      build_form_row_live(
+        group,
+        fn() { tr("全局启停快捷键", "Global Toggle Hotkey") },
+        fn() { tr("在任意游戏或视频窗口中按下即可立刻开启或关闭缩放", "Press inside any game or video window to toggle scaling instantly") },
+        true,
+        fn(right) {
+          let _ = right.box(fn(kcap) {
+            let _ = kcap
+            .height(view::Live::Is(Some(26.0)))
+            .padding(view::Live::Is((10.0, 0.0, 10.0, 0.0)))
+            .radius(view::Live::Is(6.0))
+            .lines_up(view::Live::Is(Some(view::Along::Middle)))
+            .lies_along(view::Live::Is(view::Lies::Middle))
+            .ground(view::Live::By(fn() { lg::surface().card_secondary }))
+            .edge(view::Live::By(fn() { (1.0, lg::surface().separator) }))
+            let _ = kcap.box(fn(kl) {
+              let _ = kl
+              .words(
+                view::Live::By(fn() { hotkey_label.get() }),
+                look=view::WordsLook::{ ..view::words_plain, size: 11.5, weight: 600, line: 15.0, wrap: false },
+              )
+              .ink(view::Live::By(fn() { lg::surface().ink }))
+            })
+          })
+        },
+      )
+    })
+
+    build_section_label_live(col, fn() { tr("帧率角标与托盘", "FPS COUNTER & TRAY") })
+
+    let _ = col.box(fn(group) {
+      let _ = group
+      .radius(view::Live::Is(12.0))
+      .ground(view::Live::By(fn() { lg::surface().card }))
+      .edge(view::Live::By(fn() { (lg::hairline_w, lg::surface().separator) }))
+
+      build_form_row_live(
+        group,
+        fn() { tr("开启时显示极简帧率角标", "Show FPS Corner Counter") },
+        fn() { tr("纯透明无底框，仅在屏幕角落显示「原帧 / 输出帧」与绿点", "Transparent zero-box corner numbers showing actual / output FPS") },
+        false,
+        fn(right) {
+          let _ = build_flat_toggle(
+            right,
             fn() {
               let _ = profiles_ver.get()
               let _ = selected_profile_id.get()
-              simple_upscale_level(selected_profile())
+              selected_profile().draw_hud
             },
-            fn(idx) { set_simple_upscale_level(idx) },
+            fn(on) {
+              update_selected_profile(fn(p) { ScalingProfile::{ ..p, draw_hud: on } })
+              if scaling_active.untracked() {
+                if on { show_hud_window() } else { hide_hud_window() }
+              }
+            },
+            fn() { tr("帧率角标", "FPS Counter") },
+          )
+        },
+      )
+
+      build_form_row_live(
+        group,
+        fn() { tr("角标默认位置", "Corner Position") },
+        fn() { tr("开启后帧率数字停靠在屏幕左上角或右上角（仍可自由拖动）", "Default screen corner for the FPS numbers (still freely draggable)") },
+        true,
+        fn(right) {
+          let _ = build_flat_segmented(
+            right,
+            fn() { [tr("左上角", "Top-Left"), tr("右上角", "Top-Right")] },
+            fn() { if hud_corner.get() == 1 { 1 } else { 0 } },
+            fn(idx) {
+              hud_corner.set(idx)
+              persist_settings()
+              if hud_wid.v > 0 && hud_visible.untracked() {
+                ps_place_hud(hud_wid.v, idx, hud_win_w.to_int(), hud_win_h.to_int(), 1)
+              }
+            },
+            width=212.0,
+            height=28.0,
+          )
+        },
+      )
+
+      build_form_row_live(
+        group,
+        fn() { tr("关闭时最小化到系统托盘", "Minimize to System Tray") },
+        fn() { tr("保持后台低内存待机，随时通过快捷键开启", "Stay lightweight in the tray so global hotkeys remain active") },
+        true,
+        fn(right) {
+          let _ = build_flat_toggle(
+            right,
+            fn() { minimize_to_tray.get() },
+            fn(on) {
+              minimize_to_tray.set(on)
+              persist_settings()
+            },
+            fn() { tr("最小化到托盘", "Minimize to Tray") },
+          )
+        },
+      )
+    })
+
+    build_section_label_live(col, fn() { tr("关于", "ABOUT") })
+
+    let _ = col.box(fn(about) {
+      let _ = about
+      .row(view::Live::Is(true))
+      .padding(view::Live::Is((16.0, 14.0, 16.0, 14.0)))
+      .gap(view::Live::Is(14.0))
+      .radius(view::Live::Is(12.0))
+      .lines_up(view::Live::Is(Some(view::Along::Middle)))
+      .ground(view::Live::By(fn() { lg::surface().card }))
+      .edge(view::Live::By(fn() { (lg::hairline_w, lg::surface().separator) }))
+
+      let _ = about.box(fn(info) {
+        let _ = info.grow(view::Live::Is(1.0)).basis(view::Live::Is(Some(0.0))).gap(view::Live::Is(2.0))
+        let _ = info.box(fn(t) {
+          let _ = t
+          .words(
+            view::Live::By(fn() { "PrismScale v\{app_version}" }),
+            look=view::WordsLook::{ ..view::words_plain, size: 13.0, weight: 600, line: 17.0, wrap: false },
+          )
+          .ink(view::Live::By(fn() { lg::surface().ink }))
+        })
+        let _ = info.box(fn(s) {
+          let _ = s
+          .words(
+            view::Live::By(fn() {
+              let bk = gpu_backend_label.get()
+              tr("图形后端：\{bk} · 空闲 0 MB 管线显存", "GPU Backend: \{bk} · 0 MB idle pipeline VRAM")
+            }),
+            look=view::WordsLook::{ ..view::words_plain, size: 11.5, weight: 400, line: 16.0, wrap: true },
+          )
+          .ink(view::Live::By(fn() { lg::surface().ink_secondary }))
+        })
+      })
+
+      build_outline_btn(
+        about,
+        fn() { tr("恢复默认", "Reset Defaults") },
+        false,
+        false,
+        fn() {
+          reset_default_settings()
+          sync_tray_menu()
+          ps_invalidate(0)
+        },
+      )
+    })
+  })
+}
+
+fn build_simple_home(parent : view::View) -> Unit {
+  let _ = parent.box(fn(col) {
+    let _ = col.gap(view::Live::Is(16.0))
+
+    build_section_label_live(col, fn() { tr("① 选择使用场景", "1. CHOOSE A SCENE PRESET") })
+
+    let _ = col.box(fn(grid) {
+      let _ = grid.gap(view::Live::Is(10.0))
+
+      let _ = grid.box(fn(r1) {
+        let _ = r1.row(view::Live::Is(true)).gap(view::Live::Is(10.0))
+        build_preset_card(
+          r1,
+          "default",
+          fn() { tr("3D 游戏（N卡推荐）", "3D Games (NVIDIA)") },
+          fn() { "NVIDIA NIS" },
+          fn() { tr("NVIDIA 图像锐化超分，画质通透、RTX 显卡原生低延迟", "NVIDIA Image Scaling — crisp upscaling tuned for RTX GPUs") },
+        )
+        build_preset_card(
+          r1,
+          "anime",
+          fn() { tr("动漫与视频", "Anime & Video") },
+          fn() { "Anime4K · 2×" },
+          fn() { tr("清晰还原线条并配合 2× 补帧，看番/刷剧更顺滑", "Clean lineart restoration with smooth 2× motion") },
+        )
+      })
+
+      let _ = grid.box(fn(r2) {
+        let _ = r2.row(view::Live::Is(true)).gap(view::Live::Is(10.0))
+        build_preset_card(
+          r2,
+          "pixel",
+          fn() { tr("像素与复古游戏", "Pixel & Retro") },
+          fn() { tr("整数倍", "Integer") },
+          fn() { tr("像素点对点精准放大，零模糊零变形", "Exact pixel-perfect scaling with zero blur") },
+        )
+        build_preset_card(
+          r2,
+          "hdr-240",
+          fn() { tr("240Hz 高刷电竞", "240Hz Esports") },
+          fn() { tr("NIS · 自适应", "NIS · Adaptive") },
+          fn() { tr("N 卡超分 + 自适应高刷补帧，超低输入延迟", "NVIDIA NIS + adaptive frame gen synced to 240Hz") },
+        )
+      })
+    })
+
+    build_section_label_live(col, fn() { tr("② 调整画质与补帧", "2. SCALE & FRAME GEN") })
+
+    let _ = col.box(fn(group) {
+      let _ = group
+      .radius(view::Live::Is(12.0))
+      .ground(view::Live::By(fn() { lg::surface().card }))
+      .edge(view::Live::By(fn() { (lg::hairline_w, lg::surface().separator) }))
+
+      build_form_row_live(
+        group,
+        fn() { tr("作用范围", "Capture Target") },
+        fn() { tr("「当前窗口」适合窗口化/无边框游戏；「整个屏幕」直接对全屏生效", "Active Window for windowed/borderless games; Full Display scales the whole screen") },
+        false,
+        fn(right) {
+          let _ = build_flat_segmented(
+            right,
+            fn() { [tr("当前窗口", "Active Window"), tr("整个屏幕", "Full Display")] },
+            fn() { if capture_scope.get() == "display" { 1 } else { 0 } },
+            fn(idx) {
+              if idx == 1 {
+                capture_scope.set("display")
+              } else {
+                selected_window_handle.set(0L)
+                capture_scope.set("active")
+              }
+              persist_settings()
+            },
             width=268.0,
             height=28.0,
           )
         },
       )
 
-      build_form_row(
+      build_form_row_live(
         group,
-        "Frame Generation",
-        "Smooth motion with automatic static HUD & text protection",
+        fn() { tr("超分方案", "Upscaler") },
+        fn() { tr("N 卡推荐选 NVIDIA NIS，A 卡/通用可选 AMD FSR，看番选 Anime4K", "NVIDIA NIS for RTX/GTX, AMD FSR for general use, Anime4K for animation") },
         true,
         fn(right) {
           let _ = build_flat_segmented(
             right,
-            fn() { ["Off", "2×", "3×", "Adaptive"] },
+            fn() { [tr("关", "Off"), "NIS", "FSR", "Anime4K", tr("整数", "Int")] },
+            fn() {
+              let _ = profiles_ver.get()
+              let _ = selected_profile_id.get()
+              simple_upscaler_idx(selected_profile())
+            },
+            fn(idx) { set_simple_upscaler_idx(idx) },
+            width=330.0,
+            height=28.0,
+          )
+        },
+      )
+
+      build_form_row_live(
+        group,
+        fn() { tr("补帧倍率", "Frame Generation") },
+        fn() { tr("把 60 帧补成 120 / 180 帧，自动保护游戏血条与字幕不拖影", "Boost 60 FPS to 120 / 180 FPS with automatic static HUD & text protection") },
+        true,
+        fn(right) {
+          let _ = build_flat_segmented(
+            right,
+            fn() { [tr("关", "Off"), "2×", "3×", tr("自适应", "Adaptive")] },
             fn() {
               let _ = profiles_ver.get()
               let _ = selected_profile_id.get()
@@ -2278,10 +2605,10 @@ fn build_simple_home(parent : view::View) -> Unit {
         },
       )
 
-      build_form_row(
+      build_form_row_live(
         group,
-        "FPS Corner Counter",
-        "Minimal floating actual / output FPS numbers with zero background box",
+        fn() { tr("角落帧率数字", "FPS Corner Counter") },
+        fn() { tr("开启后在角落显示纯数字「原帧 / 输出帧」（透明无底框，可拖动）", "Minimal transparent actual / output FPS numbers in the corner") },
         true,
         fn(right) {
           let _ = build_flat_toggle(
@@ -2297,11 +2624,13 @@ fn build_simple_home(parent : view::View) -> Unit {
                 if on { show_hud_window() } else { hide_hud_window() }
               }
             },
-            fn() { "FPS Corner Counter" },
+            fn() { tr("角落帧率数字", "FPS Corner Counter") },
           )
         },
       )
     })
+
+    build_section_label_live(col, fn() { tr("③ 一键开启", "3. START SCALING") })
 
     let _ = col.box(fn(ready) {
       let _ = ready
@@ -2337,17 +2666,17 @@ fn build_simple_home(parent : view::View) -> Unit {
               view::Live::By(fn() {
                 let c = countdown_secs.get()
                 if c > 0 {
-                  return "Switch to target window · starting in \{c}s"
+                  return tr("请在 \{c} 秒内切到你的游戏或视频窗口...", "Switch to your game or video window in \{c}s...")
                 }
                 let _ = profiles_ver.get()
                 let _ = selected_profile_id.get()
                 let p = selected_profile()
                 let fg_tag = if p.fg_engine == "off" {
-                  "FG Off"
+                  tr("补帧关", "FG Off")
                 } else if p.fg_mode == "adaptive" {
-                  "FG Adaptive"
+                  tr("自适应补帧", "FG Adaptive")
                 } else {
-                  "FG \{p.fg_multiplier}×"
+                  tr("\{p.fg_multiplier}× 补帧", "FG \{p.fg_multiplier}×")
                 }
                 "\{active_stage_summary(p)} · \{fg_tag}"
               }),
@@ -2359,16 +2688,17 @@ fn build_simple_home(parent : view::View) -> Unit {
 
         let _ = info.box(fn(sub) {
           let _ = sub
-          .clip()
           .words(
             view::Live::By(fn() {
+              let hk = hotkey_label.get()
+              let d = countdown_delay_secs.get()
               if capture_scope.get() == "display" {
-                "Full Display Zero-Copy FP16 HDR · Press \{hotkey_label.get()} anytime to toggle"
+                tr("用法：点右侧「立即开启整屏」直接生效；随时按 \{hk} 关闭", "How to use: click Start Full Display to begin; press \{hk} anytime to stop")
               } else {
-                "Press \{hotkey_label.get()} while focused on your app, or click Start for 5s countdown"
+                tr("用法：点右侧按钮后 \{d} 秒内切回游戏窗口即可生效（或在游戏内直接按 \{hk} 开/关）", "How to use: click Start then switch to your game within \{d}s (or press \{hk} in-game)")
               }
             }),
-            look=view::WordsLook::{ ..view::words_plain, size: 11.0, weight: 400, line: 15.0, wrap: false },
+            look=view::WordsLook::{ ..view::words_plain, size: 11.0, weight: 400, line: 15.0, wrap: true },
           )
           .ink(view::Live::By(fn() { lg::surface().ink_tertiary }))
         })
@@ -2378,14 +2708,15 @@ fn build_simple_home(parent : view::View) -> Unit {
         ready,
         fn() {
           let c = countdown_secs.get()
+          let d = countdown_delay_secs.get()
           if c > 0 {
-            "Cancel (\{c}s)"
+            tr("取消 (\{c}秒)", "Cancel (\{c}s)")
           } else if scaling_active.get() {
-            "Stop Scaling"
+            tr("停止缩放", "Stop Scaling")
           } else if capture_scope.get() == "display" {
-            "Start Full Display"
+            tr("立即开启整屏", "Start Full Display")
           } else {
-            "Start (5s Delay)"
+            tr("开始缩放 (\{d}秒后锁定)", "Start (\{d}s Delay)")
           }
         },
         true,
@@ -2439,6 +2770,9 @@ fn build_main_pane(parent : view::View) -> Unit {
               .clip()
               .words(
                 view::Live::By(fn() {
+                  if settings_open.get() {
+                    return tr("设置", "Settings")
+                  }
                   let _ = profiles_ver.get()
                   let _ = selected_profile_id.get()
                   if pro_mode.get() { selected_profile().name } else { "PrismScale" }
@@ -2452,11 +2786,18 @@ fn build_main_pane(parent : view::View) -> Unit {
               .clip()
               .words(
                 view::Live::By(fn() {
+                  if settings_open.get() {
+                    return tr("语言、主题、捕获偏好与悬浮角标设置", "Language, appearance, capture defaults & corner HUD")
+                  }
                   if pro_mode.get() {
                     let _ = profiles_ver.get()
                     let _ = selected_profile_id.get()
                     let p = selected_profile()
-                    let exe = if p.match_exe != "" { "Match: \{p.match_exe} · " } else { "Global fallback · " }
+                    let exe = if p.match_exe != "" {
+                      tr("匹配：\{p.match_exe} · ", "Match: \{p.match_exe} · ")
+                    } else {
+                      tr("全局默认 · ", "Global fallback · ")
+                    }
                     "\{exe}\{gpu_backend_label.get()}"
                   } else {
                     target_summary_text()
@@ -2485,7 +2826,7 @@ fn build_main_pane(parent : view::View) -> Unit {
                 .lies_along(view::Live::Is(view::Lies::Middle))
                 .presses(view::Live::Is(true))
                 .cursor(view::Live::Is(Some(view::Cursor::Hand)))
-                .says(view::Live::Is(Some(view::said(view::Role::Button, label="Toggle Dark or Light"))))
+                .says(view::Live::By(fn() { Some(view::said(view::Role::Button, label=tr("切换浅色或深色主题", "Toggle Dark or Light"))) }))
                 .ground(view::Live::By(fn() { if theme_btn.pointed() { lg::surface().row_hover } else { lg::surface().card_secondary } }))
                 .edge(view::Live::By(fn() { (lg::hairline_w, lg::surface().separator) }))
                 .on_press(fn() { toggle_theme() })
@@ -2493,6 +2834,35 @@ fn build_main_pane(parent : view::View) -> Unit {
               })
             },
           )
+
+          let _ = acts.box(fn(set_btn) {
+            let _ = set_btn
+            .width(view::Live::Is(Some(28.0)))
+            .height(view::Live::Is(Some(28.0)))
+            .radius(view::Live::Is(7.0))
+            .shrink(view::Live::Is(0.0))
+            .lines_up(view::Live::Is(Some(view::Along::Middle)))
+            .lies_along(view::Live::Is(view::Lies::Middle))
+            .presses(view::Live::Is(true))
+            .cursor(view::Live::Is(Some(view::Cursor::Hand)))
+            .says(view::Live::By(fn() { Some(view::said(view::Role::Button, label=tr("打开设置", "Settings"))) }))
+            .ground(view::Live::By(fn() {
+              if settings_open.get() {
+                accent_blue_soft()
+              } else if set_btn.pointed() {
+                lg::surface().row_hover
+              } else {
+                lg::surface().card_secondary
+              }
+            }))
+            .edge(view::Live::By(fn() {
+              if settings_open.get() { (lg::hairline_w, accent_blue()) } else { (lg::hairline_w, lg::surface().separator) }
+            }))
+            .on_press(fn() { settings_open.set(!settings_open.untracked()) })
+            let _ = lg::icon_node(set_btn, lg::IconKind::Settings, size=13.0, ink=fn() {
+              if settings_open.get() { accent_blue() } else { lg::surface().ink_secondary }
+            })
+          })
 
           let _ = acts.box(fn(pill) {
             let _ = pill
@@ -2513,9 +2883,9 @@ fn build_main_pane(parent : view::View) -> Unit {
                   let _ = telemetry_ver.get()
                   let t = telemetry_ref.v
                   if t.active {
-                    "LIVE · \{t.output_fps.to_int()} FPS"
+                    tr("运行中 · \{t.output_fps.to_int()} FPS", "LIVE · \{t.output_fps.to_int()} FPS")
                   } else {
-                    "IDLE · 0 MB"
+                    tr("待机 · 0 MB", "IDLE · 0 MB")
                   }
                 }),
                 look=view::WordsLook::{ ..view::words_plain, size: 10.5, weight: 600, line: 14.0, wrap: false },
@@ -2526,43 +2896,61 @@ fn build_main_pane(parent : view::View) -> Unit {
             })
           })
 
-          build_outline_btn(
-            acts,
-            fn() { if pro_mode.get() { "Simple Mode" } else { "Advanced" } },
-            false,
-            false,
-            fn() {
-              let next = !pro_mode.untracked()
-              pro_mode.set(next)
-              if next {
-                ensure_pro_hardware_loaded()
-                if active_tab.untracked() == 1 && fg_preview_image_key.untracked() == "" {
-                  refresh_fg_preview_image()
-                } else if active_tab.untracked() == 3 && preview_image_key.untracked() == "" {
-                  refresh_preview_image()
-                }
-              } else {
-                release_preview_images()
-              }
+          acts.show(
+            fn() { settings_open.get() },
+            fn(slot) {
+              build_outline_btn(
+                slot,
+                fn() { tr("返回", "Back") },
+                true,
+                false,
+                fn() { settings_open.set(false) },
+              )
             },
           )
 
           acts.show(
-            fn() { pro_mode.get() && selected_profile_id.get() != "default" },
-            fn(slot) { build_ghost_btn(slot, fn() { "Delete" }, true, fn() { delete_selected_profile() }) },
+            fn() { !settings_open.get() },
+            fn(slot) {
+              build_outline_btn(
+                slot,
+                fn() { if pro_mode.get() { tr("简洁模式", "Simple Mode") } else { tr("高级", "Advanced") } },
+                false,
+                false,
+                fn() {
+                  let next = !pro_mode.untracked()
+                  pro_mode.set(next)
+                  if next {
+                    ensure_pro_hardware_loaded()
+                    if active_tab.untracked() == 1 && fg_preview_image_key.untracked() == "" {
+                      refresh_fg_preview_image()
+                    } else if active_tab.untracked() == 3 && preview_image_key.untracked() == "" {
+                      refresh_preview_image()
+                    }
+                  } else {
+                    release_preview_images()
+                  }
+                },
+              )
+            },
+          )
+
+          acts.show(
+            fn() { !settings_open.get() && pro_mode.get() && selected_profile_id.get() != "default" },
+            fn(slot) { build_ghost_btn(slot, fn() { tr("删除", "Delete") }, true, fn() { delete_selected_profile() }) },
           )
           acts.show(
-            fn() { pro_mode.get() },
+            fn() { !settings_open.get() && pro_mode.get() },
             fn(slot) {
               let _ = slot.row(view::Live::Is(true)).gap(view::Live::Is(6.0))
-              build_outline_btn(slot, fn() { if hud_visible.get() { "Hide HUD" } else { "Show HUD" } }, false, false, fn() {
+              build_outline_btn(slot, fn() { if hud_visible.get() { tr("隐藏角标", "Hide HUD") } else { tr("显示角标", "Show HUD") } }, false, false, fn() {
                 toggle_hud_window()
               })
               build_outline_btn(
                 slot,
                 fn() {
                   let c = countdown_secs.get()
-                  if c > 0 { "Cancel (\{c}s)" } else if scaling_active.get() { "Stop" } else { "Scale" }
+                  if c > 0 { tr("取消 (\{c}秒)", "Cancel (\{c}s)") } else if scaling_active.get() { tr("停止", "Stop") } else { tr("开启", "Scale") }
                 },
                 true,
                 false,
@@ -2574,7 +2962,7 @@ fn build_main_pane(parent : view::View) -> Unit {
       })
 
       hdr.show(
-        fn() { pro_mode.get() },
+        fn() { !settings_open.get() && pro_mode.get() },
         fn(nav_slot) {
           let _ = nav_slot.box(fn(nav_row) {
             let _ = nav_row
@@ -2584,7 +2972,7 @@ fn build_main_pane(parent : view::View) -> Unit {
 
             let _ = build_flat_segmented(
               nav_row,
-              fn() { ["Pipeline", "Frame Gen", "Capture & GPU", "A/B Preview"] },
+              fn() { [tr("渲染管线", "Pipeline"), tr("插帧", "Frame Gen"), tr("捕获与显卡", "Capture & GPU"), tr("对比预览", "A/B Preview")] },
               fn() { active_tab.get() },
               fn(idx) {
                 active_tab.set(idx)
@@ -2627,11 +3015,12 @@ fn build_main_pane(parent : view::View) -> Unit {
       let _ = scroll_wrap.grow(view::Live::Is(1.0)).basis(view::Live::Is(Some(0.0)))
       let _ = ui::scroll_box(scroll_wrap, fn(body) {
         let _ = body.padding(view::Live::Is((24.0, 18.0, 24.0, 28.0)))
-        body.show(fn() { !pro_mode.get() }, fn(slot) { build_simple_home(slot) })
-        body.show(fn() { pro_mode.get() && active_tab.get() == 0 }, fn(slot) { build_pipeline_tab(slot) })
-        body.show(fn() { pro_mode.get() && active_tab.get() == 1 }, fn(slot) { build_framegen_tab(slot) })
-        body.show(fn() { pro_mode.get() && active_tab.get() == 2 }, fn(slot) { build_capture_display_tab(slot) })
-        body.show(fn() { pro_mode.get() && active_tab.get() == 3 }, fn(slot) { build_preview_bench_tab(slot) })
+        body.show(fn() { settings_open.get() }, fn(slot) { build_settings_view(slot) })
+        body.show(fn() { !settings_open.get() && !pro_mode.get() }, fn(slot) { build_simple_home(slot) })
+        body.show(fn() { !settings_open.get() && pro_mode.get() && active_tab.get() == 0 }, fn(slot) { build_pipeline_tab(slot) })
+        body.show(fn() { !settings_open.get() && pro_mode.get() && active_tab.get() == 1 }, fn(slot) { build_framegen_tab(slot) })
+        body.show(fn() { !settings_open.get() && pro_mode.get() && active_tab.get() == 2 }, fn(slot) { build_capture_display_tab(slot) })
+        body.show(fn() { !settings_open.get() && pro_mode.get() && active_tab.get() == 3 }, fn(slot) { build_preview_bench_tab(slot) })
       })
     })
   })

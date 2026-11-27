@@ -6,6 +6,11 @@ import "view"
 let app_version : String = "0.2.0"
 
 let app_dark : signals::Signal[Bool] = signals::signal(false)
+let app_lang : signals::Signal[String] = signals::signal("zh")
+let settings_open : signals::Signal[Bool] = signals::signal(false)
+let startup_pro_mode : signals::Signal[Bool] = signals::signal(false)
+let countdown_delay_secs : signals::Signal[Int] = signals::signal(5)
+let hud_corner : signals::Signal[Int] = signals::signal(0)
 let tray_ready : signals::Signal[Bool] = signals::signal(false)
 let platform_os : signals::Signal[String] = signals::signal("Desktop")
 let platform_arch : signals::Signal[String] = signals::signal("native")
@@ -326,6 +331,55 @@ fn set_simple_upscale_level(level : Int) -> Unit {
   })
 }
 
+fn simple_upscaler_idx(p : ScalingProfile) -> Int {
+  let mut i = 0
+  while i < p.stages.length() {
+    let s = p.stages[i]
+    if s.enabled {
+      if s.kind == "nis" { return 1 }
+      if s.kind == "fsr1" || s.kind == "metalfx" || s.kind == "sgsr" || s.kind == "bcas" { return 2 }
+      if s.kind == "anime4k" { return 3 }
+      if s.kind == "integer" || s.kind == "xbr" || s.kind == "nearest" { return 4 }
+      return 1
+    }
+    i += 1
+  }
+  0
+}
+
+fn set_simple_upscaler_idx(idx : Int) -> Unit {
+  update_selected_profile(fn(p) {
+    if idx == 0 {
+      let next : Array[PipelineStage] = []
+      let mut i = 0
+      while i < p.stages.length() {
+        next.push(PipelineStage::{ ..p.stages[i], enabled: false })
+        i += 1
+      }
+      return ScalingProfile::{ ..p, stages: next }
+    }
+    let kind = if idx == 1 {
+      "nis"
+    } else if idx == 2 {
+      "fsr1"
+    } else if idx == 3 {
+      "anime4k"
+    } else {
+      "integer"
+    }
+    let sharp = if idx == 1 { 0.55 } else if idx == 2 { 0.65 } else if idx == 3 { 0.72 } else { 1.0 }
+    let next : Array[PipelineStage] = [
+      PipelineStage::{ id: "s1", kind, enabled: true, param_a: sharp, param_b: 0.0, custom_path: "" },
+    ]
+    let mut i = 1
+    while i < p.stages.length() {
+      next.push(p.stages[i])
+      i += 1
+    }
+    ScalingProfile::{ ..p, stages: next }
+  })
+}
+
 fn simple_fg_level(p : ScalingProfile) -> Int {
   if p.fg_engine == "off" {
     0
@@ -367,14 +421,25 @@ fn selected_window_summary() -> String {
   "Active foreground window"
 }
 
+fn tr(zh : String, en : String) -> String {
+  if app_lang.get() == "zh" { zh } else { en }
+}
+
+fn tr_now(zh : String, en : String) -> String {
+  if app_lang.untracked() == "zh" { zh } else { en }
+}
+
 fn target_summary_text() -> String {
   let cap_mode = capture_scope.get()
+  let d = countdown_delay_secs.get()
+  let hk = hotkey_label.get()
   if cap_mode == "display" {
-    "Full Display · Captures entire monitor directly"
+    tr("整屏模式 · 直接零拷贝捕获整个显示器", "Full Display · Captures entire monitor directly")
   } else if cap_mode == "window" && selected_window_handle.get() > 0L {
-    "Pinned window: \{selected_window_summary()}"
+    let win_s = selected_window_summary()
+    tr("固定窗口：\{win_s}", "Pinned window: \{win_s}")
   } else {
-    "Active Window · Press \{hotkey_label.get()} in any app, or Start (5s delay)"
+    tr("当前前台窗口 · 切到应用按 \{hk}，或点开始（\{d}秒倒计时）", "Active Window · Press \{hk} in any app, or Start (\{d}s delay)")
   }
 }
 
@@ -502,4 +567,63 @@ fn load_persisted_profiles() -> Unit {
     selected_profile_id.set(loaded[0].id)
     profiles_ver.set(profiles_ver.untracked() + 1)
   }
+}
+
+fn settings_to_json() -> String {
+  "{\"lang\":\"\{json_esc(app_lang.untracked())}\",\"dark\":\{app_dark.untracked()},\"startup_pro\":\{startup_pro_mode.untracked()},\"capture_scope\":\"\{json_esc(capture_scope.untracked())}\",\"countdown_delay_secs\":\{countdown_delay_secs.untracked()},\"hud_corner\":\{hud_corner.untracked()},\"minimize_to_tray\":\{minimize_to_tray.untracked()}}"
+}
+
+fn apply_settings_json(raw : String) -> Unit {
+  match json_of(raw) {
+    Some(json::Json::Object(o)) => {
+      let lang = jstr(o, "lang", "zh")
+      app_lang.set(if lang == "en" { "en" } else { "zh" })
+      let dark = jbool(o, "dark", false)
+      app_dark.set(dark)
+      lg::set_dark(Some(dark))
+      let sp = jbool(o, "startup_pro", false)
+      startup_pro_mode.set(sp)
+      pro_mode.set(sp)
+      let cs = jstr(o, "capture_scope", "active")
+      if cs == "display" || cs == "active" {
+        capture_scope.set(cs)
+      }
+      let d = jint(o, "countdown_delay_secs", 5)
+      if d == 3 || d == 5 || d == 10 {
+        countdown_delay_secs.set(d)
+      }
+      let c = jint(o, "hud_corner", 0)
+      hud_corner.set(if c == 1 { 1 } else { 0 })
+      minimize_to_tray.set(jbool(o, "minimize_to_tray", true))
+    }
+    _ => ()
+  }
+}
+
+fn persist_settings() -> Unit {
+  let dir = ps_data_dir_text()
+  if dir == "" { return }
+  let _ = ps_write_file_text("\{dir}/settings.json", settings_to_json())
+}
+
+fn load_persisted_settings() -> Unit {
+  let dir = ps_data_dir_text()
+  if dir == "" { return }
+  let raw = ps_read_file_text("\{dir}/settings.json")
+  if raw != "" {
+    apply_settings_json(raw)
+  }
+}
+
+fn reset_default_settings() -> Unit {
+  app_lang.set("zh")
+  app_dark.set(false)
+  lg::set_dark(Some(false))
+  startup_pro_mode.set(false)
+  capture_scope.set("active")
+  selected_window_handle.set(0L)
+  countdown_delay_secs.set(5)
+  hud_corner.set(0)
+  minimize_to_tray.set(true)
+  persist_settings()
 }
