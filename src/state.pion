@@ -5,7 +5,7 @@ import "view"
 
 let app_version : String = "0.2.0"
 
-let app_dark : signals::Signal[Bool] = signals::signal(true)
+let app_dark : signals::Signal[Bool] = signals::signal(false)
 let tray_ready : signals::Signal[Bool] = signals::signal(false)
 let platform_os : signals::Signal[String] = signals::signal("Desktop")
 let platform_arch : signals::Signal[String] = signals::signal("native")

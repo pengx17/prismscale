@@ -14,7 +14,7 @@ fn build_hairline(parent : view::View) -> Unit {
 fn build_section_label(parent : view::View, title : String) -> Unit {
   let _ = parent.box(fn(h) {
     let _ = h
-    .padding(view::Live::Is((4.0, 2.0, 4.0, 2.0)))
+    .padding(view::Live::Is((0.0, 2.0, 0.0, 0.0)))
     .words(
       view::Live::Is(title),
       look=view::WordsLook::{ ..view::words_plain, size: 10.5, weight: 600, line: 14.0, wrap: false },
@@ -280,7 +280,7 @@ fn build_sidebar(parent : view::View) -> Unit {
       let _ = lg::liquid_text_field_node(
         search_wrap,
         profile_search_field,
-        placeholder="Filter profiles or windows",
+        placeholder="Filter windows",
         show_label=false,
         clearable=true,
       )
@@ -298,7 +298,7 @@ fn build_sidebar(parent : view::View) -> Unit {
             let _ = pbox.box(fn(ph) {
               let _ = ph
               .row(view::Live::Is(true))
-              .padding(view::Live::Is((6.0, 6.0, 2.0, 2.0)))
+              .padding(view::Live::Is((4.0, 6.0, 2.0, 2.0)))
               .lines_up(view::Live::Is(Some(view::Along::Middle)))
               let _ = ph.box(fn(lbl) {
                 let _ = lbl
@@ -405,7 +405,7 @@ fn build_sidebar(parent : view::View) -> Unit {
         let _ = list.box(fn(wh) {
           let _ = wh
           .row(view::Live::Is(true))
-          .padding(view::Live::Is((6.0, 4.0, 2.0, 2.0)))
+          .padding(view::Live::Is((4.0, 4.0, 2.0, 2.0)))
           .lines_up(view::Live::Is(Some(view::Along::Middle)))
           let _ = wh.box(fn(lbl) {
             let _ = lbl
@@ -439,7 +439,8 @@ fn build_sidebar(parent : view::View) -> Unit {
             let all = windows_ref.v
             let out : Array[LiveWindowInfo] = []
             let mut i = 0
-            while i < all.length() && out.length() < 8 {
+            let max_wins = if pro_mode.get() { 8 } else { 12 }
+            while i < all.length() && out.length() < max_wins {
               let w = all[i]
               if q == "" || str_contains_ci(w.title, q) || str_contains_ci(w.exe_name, q) {
                 out.push(w)
@@ -683,6 +684,7 @@ fn build_pipeline_tab(parent : view::View) -> Unit {
                     .padding(view::Live::Is((6.0, 0.0, 6.0, 0.0)))
                     .radius(view::Live::Is(5.0))
                     .lines_up(view::Live::Is(Some(view::Along::Middle)))
+                    .lies_along(view::Live::Is(view::Lies::Middle))
                     .ground(view::Live::By(fn() { accent_blue_soft() }))
                     let _ = tag.box(fn(tt) {
                       let _ = tt
@@ -1892,11 +1894,12 @@ fn build_preset_card(
 
       let _ = top.box(fn(tag) {
         let _ = tag
-        .height(view::Live::Is(Some(19.0)))
+        .height(view::Live::Is(Some(20.0)))
         .padding(view::Live::Is((7.0, 0.0, 7.0, 0.0)))
         .radius(view::Live::Is(5.0))
         .shrink(view::Live::Is(0.0))
         .lines_up(view::Live::Is(Some(view::Along::Middle)))
+        .lies_along(view::Live::Is(view::Lies::Middle))
         .ground(view::Live::By(fn() {
           if selected_profile_id.get() == pid {
             if lg::is_dark() { 0x38BDF830L } else { 0x0284C722L }
@@ -1973,7 +1976,7 @@ fn build_simple_home(parent : view::View) -> Unit {
               simple_upscale_level(selected_profile())
             },
             fn(idx) { set_simple_upscale_level(idx) },
-            width=222.0,
+            width=268.0,
             height=28.0,
           )
         },
@@ -2161,6 +2164,7 @@ fn build_main_pane(parent : view::View) -> Unit {
             .radius(view::Live::Is(12.0))
             .shrink(view::Live::Is(0.0))
             .lines_up(view::Live::Is(Some(view::Along::Middle)))
+            .lies_along(view::Live::Is(view::Lies::Middle))
             .ground(view::Live::By(fn() {
               if scaling_active.get() { accent_emerald_soft() } else { accent_blue_soft() }
             }))
@@ -2194,8 +2198,14 @@ fn build_main_pane(parent : view::View) -> Unit {
               let next = !pro_mode.untracked()
               pro_mode.set(next)
               if next {
-                if preview_image_key.untracked() == "" { refresh_preview_image() }
-                if fg_preview_image_key.untracked() == "" { refresh_fg_preview_image() }
+                ensure_pro_hardware_loaded()
+                if active_tab.untracked() == 1 && fg_preview_image_key.untracked() == "" {
+                  refresh_fg_preview_image()
+                } else if active_tab.untracked() == 3 && preview_image_key.untracked() == "" {
+                  refresh_preview_image()
+                }
+              } else {
+                release_preview_images()
               }
             },
           )
@@ -2240,6 +2250,9 @@ fn build_main_pane(parent : view::View) -> Unit {
                 active_tab.set(idx)
                 if idx == 1 && fg_preview_image_key.untracked() == "" {
                   refresh_fg_preview_image()
+                }
+                if idx == 2 {
+                  ensure_pro_hardware_loaded()
                 }
                 if idx == 3 && preview_image_key.untracked() == "" {
                   refresh_preview_image()

@@ -898,15 +898,17 @@ static std::string json_escape(const std::string &s) {
 }
 
 static bool probe_nvofa_dll(std::string &detail) {
-  HMODULE mod = LoadLibraryW(L"nvOFAPI64.dll");
-  if (!mod) {
+  wchar_t sysdir[MAX_PATH] = {};
+  UINT n = GetSystemDirectoryW(sysdir, MAX_PATH);
+  if (n == 0 || n >= MAX_PATH - 20) {
     detail = "nvOFAPI64.dll not present";
     return false;
   }
-  void *fn = (void *)GetProcAddress(mod, "NvOFAPICreateInstanceD3D11");
-  FreeLibrary(mod);
-  if (!fn) {
-    detail = "nvOFAPI64.dll loaded (no D3D11 entry)";
+  std::wstring full(sysdir, n);
+  full += L"\\nvOFAPI64.dll";
+  DWORD attr = GetFileAttributesW(full.c_str());
+  if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_DIRECTORY)) {
+    detail = "nvOFAPI64.dll not present";
     return false;
   }
   detail = "NVIDIA NVOFA HW (nvOFAPI64.dll)";

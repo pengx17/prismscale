@@ -113,6 +113,7 @@ pub fn build_hud_content(root : view::View) -> Unit {
             .radius(view::Live::Is(6.0))
             .shrink(view::Live::Is(0.0))
             .lines_up(view::Live::Is(Some(view::Along::Middle)))
+            .lies_along(view::Live::Is(view::Lies::Middle))
             .ground(view::Live::By(fn() {
               let _ = telemetry_ver.get()
               if telemetry_ref.v.hdr_active { accent_amber_soft() } else { accent_blue_soft() }

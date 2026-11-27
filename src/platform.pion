@@ -13,6 +13,7 @@ extern "C" fn ps_invalidate(wid : Int) -> Unit = "ps_invalidate"
 extern "C" fn ps_now_ms() -> Double = "ps_now_ms"
 extern "C" fn ps_engine_stop() -> Unit = "ps_engine_stop"
 extern "C" fn ps_engine_toggle_split(on : Int, pos : Double) -> Unit = "ps_engine_toggle_split"
+extern "C" fn ps_trim_memory() -> Unit = "ps_trim_memory"
 
 extern "C" fn c_ps_args() -> Ptr = "ps_args"
 extern "C" fn c_ps_platform_info() -> Ptr = "ps_platform_info"

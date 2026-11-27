@@ -55,7 +55,7 @@ fn toggle_theme() -> Unit {
   if hud_wid.v > 0 { ps_invalidate(hud_wid.v) }
 }
 
-fn refresh_hardware_and_windows() -> Unit {
+fn refresh_windows_only() -> Unit {
   let w_raw = ps_list_windows_text()
   let wins = parse_windows_json(w_raw)
   if wins.length() > 0 {
@@ -65,19 +65,50 @@ fn refresh_hardware_and_windows() -> Unit {
     }
     windows_ver.set(windows_ver.untracked() + 1)
   }
-  let g_raw = ps_list_gpus_text()
-  let gpus = parse_gpus_json(g_raw)
-  if gpus.length() > 0 {
-    gpus_ref.v = gpus
-    gpus_ver.set(gpus_ver.untracked() + 1)
+}
+
+let hw_loaded : signals::Ref[Bool] = signals::ref_new(false)
+
+fn ensure_pro_hardware_loaded() -> Unit {
+  if !hw_loaded.v {
+    hw_loaded.v = true
+    load_capabilities()
+    let g_raw = ps_list_gpus_text()
+    let gpus = parse_gpus_json(g_raw)
+    if gpus.length() > 0 {
+      gpus_ref.v = gpus
+      gpus_ver.set(gpus_ver.untracked() + 1)
+    }
+    let d_raw = ps_list_displays_text()
+    let disps = parse_displays_json(d_raw)
+    if disps.length() > 0 {
+      displays_ref.v = disps
+      displays_ver.set(displays_ver.untracked() + 1)
+    }
+    seed_demo_hardware_if_empty()
   }
-  let d_raw = ps_list_displays_text()
-  let disps = parse_displays_json(d_raw)
-  if disps.length() > 0 {
-    displays_ref.v = disps
-    displays_ver.set(displays_ver.untracked() + 1)
+}
+
+fn release_preview_images() -> Unit {
+  let p = preview_image_key.untracked()
+  if p != "" {
+    preview_image_key.set("")
+    ui::forget_image(p)
   }
-  seed_demo_hardware_if_empty()
+  let f = fg_preview_image_key.untracked()
+  if f != "" {
+    fg_preview_image_key.set("")
+    ui::forget_image(f)
+  }
+  ps_trim_memory()
+}
+
+fn refresh_hardware_and_windows() -> Unit {
+  refresh_windows_only()
+  if pro_mode.untracked() {
+    hw_loaded.v = false
+    ensure_pro_hardware_loaded()
+  }
 }
 
 fn refresh_preview_image() -> Unit {
@@ -129,6 +160,11 @@ fn stop_scaling_now() -> Unit {
   ps_set_tray_active(0)
   telemetry_ref.v = empty_telemetry()
   telemetry_ver.set(telemetry_ver.untracked() + 1)
+  if !pro_mode.untracked() {
+    release_preview_images()
+  } else {
+    ps_trim_memory()
+  }
   sync_tray_menu()
 }
 
@@ -337,10 +373,10 @@ fn run_gpu_shots(out_dir : String, prefix : String) -> Unit {
     ps_println("shot \{prefix}-\{name}: \{ok}")
   }
 
-  lg::set_dark(Some(true))
-  app_dark.set(true)
-  load_capabilities()
-  refresh_hardware_and_windows()
+  lg::set_dark(Some(false))
+  app_dark.set(false)
+  ensure_pro_hardware_loaded()
+  refresh_windows_only()
   test_compile_custom_shader("")
   run_gpu_benchmark_in_app()
   run_fg_benchmark_in_app()
@@ -383,7 +419,8 @@ fn run_gpu_shots(out_dir : String, prefix : String) -> Unit {
 pub fn main(_world : World) -> Int {
   host::install()
   load_platform_info()
-  lg::set_dark(Some(true))
+  lg::set_dark(Some(false))
+  app_dark.set(false)
 
   let args = ps_args_text().split("\n")
   if args.length() > 0 && args[0] == "--list-gpus" {
@@ -434,9 +471,8 @@ pub fn main(_world : World) -> Int {
   let snap_gpu_prefix = if args.length() > 2 && args[0] == "--snap-gpu" { args[2] } else { "shot" }
   let snap_live_dir = if args.length() > 1 && args[0] == "--snap-live" { args[1] } else { "" }
 
-  load_capabilities()
   load_persisted_profiles()
-  refresh_hardware_and_windows()
+  refresh_windows_only()
 
   let tray = ps_start()
   tray_ready.set(tray != 0)
@@ -477,14 +513,16 @@ pub fn main(_world : World) -> Int {
         run_gpu_shots(snap_gpu_dir, snap_gpu_prefix)
         return
       }
-      refresh_preview_image()
       if snap_live_dir != "" {
+        ensure_pro_hardware_loaded()
         test_compile_custom_shader("")
         run_gpu_benchmark_in_app()
         run_fg_benchmark_in_app()
         banner_text.set("")
         pro_mode.set(false)
         active_tab.set(0)
+      } else {
+        ps_trim_memory()
       }
     } else if snap_live_dir != "" {
       snap_step.v = snap_step.v + 1

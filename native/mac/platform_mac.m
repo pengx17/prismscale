@@ -3,6 +3,7 @@
 #import <Metal/Metal.h>
 #import <MetalFX/MetalFX.h>
 #import <QuartzCore/QuartzCore.h>
+#include <malloc/malloc.h>
 #include "../moonbit.h"
 
 extern void mb_post(const char *channel, const char *json, size_t len, const uint8_t *bytes, size_t blen);
@@ -312,4 +313,8 @@ moonbit_bytes_t ps_list_displays(void) {
   }
   NSData *d = [NSJSONSerialization dataWithJSONObject:arr options:0 error:nil];
   return d ? ps_data(d) : ps_string(@"[]");
+}
+
+void ps_trim_memory(void) {
+  malloc_zone_pressure_relief(NULL, 0);
 }

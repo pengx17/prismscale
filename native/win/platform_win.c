@@ -473,6 +473,7 @@ static BOOL CALLBACK enum_win_cb(HWND h, LPARAM lp) {
     }
     CloseHandle(proc);
   }
+  if (_stricmp(exe, "prismscale.exe") == 0) return TRUE;
   UINT dpi = GetDpiForWindow(h);
   if (dpi < 96) dpi = 96;
 
@@ -609,4 +610,8 @@ moonbit_bytes_t ps_list_displays(void) {
   moonbit_bytes_t res = ps_bytes(buf, len);
   free(buf);
   return res;
+}
+
+void ps_trim_memory(void) {
+  SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1);
 }
