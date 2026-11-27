@@ -158,3 +158,26 @@ test "settings page and zh/en localization pass apple ui audit and roundtrip jso
   nav_page.set(0)
   reset_default_settings()
 }
+
+test "vram budget estimation scales with frame gen, artcnn, beauty, and hdr" {
+  let base = default_profiles()[0]
+  let base_mb = estimate_profile_vram_mb(base, 3840, 2160, false)
+  let fg2 = ScalingProfile::{ ..base, fg_engine: "auto_of", fg_mode: "fixed", fg_multiplier: 2, fg_flow_scale: 75 }
+  let fg2_mb = estimate_profile_vram_mb(fg2, 3840, 2160, false)
+  let fg3 = ScalingProfile::{ ..fg2, fg_multiplier: 3 }
+  let fg3_mb = estimate_profile_vram_mb(fg3, 3840, 2160, false)
+  let artcnn_fg = ScalingProfile::{
+    ..fg2,
+    stages: [PipelineStage::{ id: "a1", kind: "artcnn", enabled: true, param_a: 1.0, param_b: 0.0, custom_path: "" }],
+    beauty_mode: "lv2",
+  }
+  let heavy_mb = estimate_profile_vram_mb(artcnn_fg, 3840, 2160, false)
+  let heavy_hdr_mb = estimate_profile_vram_mb(artcnn_fg, 3840, 2160, true)
+  debug_assert(base_mb > 100 && fg2_mb > base_mb + 200, "2x FG adds significant VRAM budget")
+  debug_assert(fg3_mb > fg2_mb, "3x FG adds extra pacing buffer")
+  debug_assert(heavy_mb > fg2_mb + 350, "ArtCNN + Beauty adds neural/DML VRAM budget")
+  debug_assert(heavy_hdr_mb > heavy_mb, "HDR FP16 increases VRAM budget")
+  let (fzh, fen) = describe_heavy_features(artcnn_fg)
+  debug_assert(fzh.contains("ArtCNN") && fzh.contains("补帧") && fzh.contains("美颜"), "zh feature summary")
+  debug_assert(fen.contains("ArtCNN") && fen.contains("FG") && fen.contains("Beauty"), "en feature summary")
+}

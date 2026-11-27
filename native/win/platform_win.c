@@ -646,3 +646,12 @@ moonbit_bytes_t ps_list_displays(void) {
 void ps_trim_memory(void) {
   SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1);
 }
+
+void ps_set_window_dark(int32_t wid, int32_t dark) {
+  HWND h = (HWND)mb_app_hwnd_of(wid);
+  if (!h) return;
+  BOOL v = dark ? TRUE : FALSE;
+  if (FAILED(DwmSetWindowAttribute(h, 20, &v, sizeof v))) {
+    DwmSetWindowAttribute(h, 19, &v, sizeof v);
+  }
+}

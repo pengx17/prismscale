@@ -555,6 +555,131 @@ fn active_config_summary(p : ScalingProfile) -> String {
   "\{up_txt}\{fg_txt}\{bt_txt}"
 }
 
+fn upscaler_pill_short(p : ScalingProfile) -> (Bool, String) {
+  let u = simple_upscaler_idx(p)
+  if u == 1 {
+    (true, "ArtCNN")
+  } else if u == 2 {
+    (true, "NIS")
+  } else if u == 3 {
+    (true, "FSR")
+  } else if u == 4 {
+    (true, tr("整数", "Int"))
+  } else {
+    (false, tr("关", "Off"))
+  }
+}
+
+fn fg_pill_short(p : ScalingProfile) -> (Bool, String) {
+  let fg = simple_fg_level(p)
+  if fg == 1 {
+    (true, "2×")
+  } else if fg == 2 {
+    (true, "3×")
+  } else if fg == 3 {
+    (true, tr("自适应", "Auto"))
+  } else {
+    (false, tr("关", "Off"))
+  }
+}
+
+fn quality_nav_badge(p : ScalingProfile) -> String {
+  let (u_on, u_s) = upscaler_pill_short(p)
+  let (f_on, f_s) = fg_pill_short(p)
+  if u_on && f_on {
+    "\{u_s}·\{f_s}"
+  } else if u_on {
+    u_s
+  } else if f_on {
+    f_s
+  } else {
+    ""
+  }
+}
+
+let vram_headroom_mb : Int = 384
+
+fn estimate_profile_vram_mb(p : ScalingProfile, dst_w : Int, dst_h : Int, hdr : Bool) -> Int {
+  let w = if dst_w >= 640 { dst_w } else { 3840 }
+  let h = if dst_h >= 360 { dst_h } else { 2160 }
+  let bpp = if hdr { 8L } else { 4L }
+  let px = w.to_int64() * h.to_int64()
+  let mut bytes = px * bpp * 6L
+  let mut has_artcnn = false
+  let mut i = 0
+  while i < p.stages.length() {
+    if p.stages[i].enabled && p.stages[i].kind == "artcnn" {
+      has_artcnn = true
+    }
+    i += 1
+  }
+  if has_artcnn {
+    let sw = if w >= 2560 { w / 2 } else { w }
+    let sh = if h >= 1440 { h / 2 } else { h }
+    let spx = sw.to_int64() * sh.to_int64()
+    bytes += spx * 20L + (spx * 4L) * 16L
+  }
+  if p.fg_engine != "off" {
+    bytes += px * bpp * 3L
+    let fscale = if p.fg_flow_scale < 35 { 35 } else if p.fg_flow_scale > 100 { 100 } else { p.fg_flow_scale }
+    let of_px = (px * fscale.to_int64() * fscale.to_int64()) / 10000L
+    bytes += of_px * 28L + 128L * 1024L * 1024L
+    if p.fg_multiplier >= 3 {
+      bytes += 64L * 1024L * 1024L
+    }
+  }
+  if simple_beauty_level(p) > 0 {
+    bytes += 220L * 1024L * 1024L
+  }
+  ((bytes + 1048575L) / 1048576L).to_int()
+}
+
+fn describe_heavy_features(p : ScalingProfile) -> (String, String) {
+  let zh : Array[String] = []
+  let en : Array[String] = []
+  let mut has_artcnn = false
+  let mut i = 0
+  while i < p.stages.length() {
+    if p.stages[i].enabled && p.stages[i].kind == "artcnn" { has_artcnn = true }
+    i += 1
+  }
+  if has_artcnn {
+    zh.push("ArtCNN 神经超分")
+    en.push("ArtCNN")
+  }
+  if p.fg_engine != "off" {
+    if p.fg_mode == "adaptive" {
+      zh.push("自适应补帧")
+      en.push("Adaptive FG")
+    } else if p.fg_multiplier >= 4 {
+      zh.push("4× 补帧")
+      en.push("4x FG")
+    } else if p.fg_multiplier == 3 {
+      zh.push("3× 补帧")
+      en.push("3x FG")
+    } else {
+      zh.push("2× 补帧")
+      en.push("2x FG")
+    }
+  }
+  if simple_beauty_level(p) > 0 {
+    zh.push("AI 美颜")
+    en.push("AI Beauty")
+  }
+  let join = fn(xs : Array[String], fallback : String) -> String {
+    if xs.length() == 0 { return fallback }
+    let sb = StringBuilder::new()
+    let mut k = 0
+    while k < xs.length() {
+      if k > 0 { sb.write_string(" + ") }
+      sb.write_string(xs[k])
+      k += 1
+    }
+    sb.to_string()
+  }
+  (join(zh, "画面增强管线"), join(en, "GPU enhancement pipeline"))
+}
+
 fn selected_window_summary() -> String {
   let _ = windows_ver.get()
   let h = selected_window_handle.get()

@@ -1585,3 +1585,22 @@ moonbit_bytes_t ps_engine_bench(moonbit_bytes_t out_dir_mb, int32_t src_w, int32
     return json ? mac_mb_bytes(json.bytes, json.length) : mac_mb_bytes("{\"ok\":false}", 12);
   }
 }
+
+moonbit_bytes_t ps_engine_vram_info(void) {
+  @autoreleasepool {
+    id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
+    uint64_t total_mb = dev ? (dev.recommendedMaxWorkingSetSize / (1024ULL * 1024ULL)) : 0ULL;
+    uint64_t used_mb = dev ? (dev.currentAllocatedSize / (1024ULL * 1024ULL)) : 0ULL;
+    uint64_t free_mb = total_mb > used_mb ? (total_mb - used_mb) : 0ULL;
+    NSDictionary *payload = @{
+      @"ok": @(dev != nil),
+      @"free_mb": @(free_mb),
+      @"budget_mb": @(total_mb),
+      @"usage_mb": @(used_mb),
+      @"total_mb": @(total_mb),
+      @"gpu": dev.name ?: @"Apple GPU",
+    };
+    NSData *json = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];
+    return json ? mac_mb_bytes(json.bytes, json.length) : mac_mb_bytes("{\"ok\":false}", 12);
+  }
+}

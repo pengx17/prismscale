@@ -14,6 +14,7 @@ extern "C" fn ps_now_ms() -> Double = "ps_now_ms"
 extern "C" fn ps_engine_stop() -> Unit = "ps_engine_stop"
 extern "C" fn ps_engine_toggle_split(on : Int, pos : Double) -> Unit = "ps_engine_toggle_split"
 extern "C" fn ps_trim_memory() -> Unit = "ps_trim_memory"
+extern "C" fn ps_set_window_dark(wid : Int, dark : Int) -> Unit = "ps_set_window_dark"
 
 extern "C" fn c_ps_args() -> Ptr = "ps_args"
 extern "C" fn c_ps_platform_info() -> Ptr = "ps_platform_info"
@@ -23,6 +24,7 @@ extern "C" fn c_ps_list_gpus() -> Ptr = "ps_list_gpus"
 extern "C" fn c_ps_list_displays() -> Ptr = "ps_list_displays"
 extern "C" fn c_ps_engine_telemetry() -> Ptr = "ps_engine_telemetry"
 extern "C" fn c_ps_engine_capabilities() -> Ptr = "ps_engine_capabilities"
+extern "C" fn c_ps_engine_vram_info() -> Ptr = "ps_engine_vram_info"
 extern "C" fn c_ps_set_menu(s : Ptr, sl : Int64) -> Unit = "pion_ps_set_menu"
 extern "C" fn c_ps_snap_window(wid : Int, p : Ptr, pl : Int64) -> Int = "pion_ps_snap_window"
 extern "C" fn c_ps_write_file(p : Ptr, pl : Int64, d : Ptr, dl : Int64) -> Int = "pion_ps_write_file"
@@ -105,6 +107,7 @@ fn ps_list_gpus_text() -> String { text_of(take_mb_bytes(c_ps_list_gpus())) }
 fn ps_list_displays_text() -> String { text_of(take_mb_bytes(c_ps_list_displays())) }
 fn ps_engine_telemetry_text() -> String { text_of(take_mb_bytes(c_ps_engine_telemetry())) }
 fn ps_engine_capabilities_text() -> String { text_of(take_mb_bytes(c_ps_engine_capabilities())) }
+fn ps_engine_vram_info_text() -> String { text_of(take_mb_bytes(c_ps_engine_vram_info())) }
 
 fn ps_set_menu_text(spec : String) -> Unit {
   let b = spec.to_bytes()

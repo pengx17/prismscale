@@ -1586,6 +1586,11 @@ static std::string json_escape(const std::string &s) {
 }
 
 static uint64_t query_free_vram_mb(ID3D11Device *dev) {
+  const char *sim = getenv("PRISMSCALE_SIMULATE_FREE_VRAM_MB");
+  if (sim && sim[0]) {
+    long long v = atoll(sim);
+    if (v >= 0) return (uint64_t)v;
+  }
   if (!dev) return UINT64_MAX;
   ComPtr<IDXGIDevice> ddev;
   ComPtr<IDXGIAdapter> adap;
@@ -1597,6 +1602,61 @@ static uint64_t query_free_vram_mb(ID3D11Device *dev) {
   if (FAILED(adap3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &vmi))) return UINT64_MAX;
   if (vmi.Budget <= vmi.CurrentUsage) return 0ull;
   return (vmi.Budget - vmi.CurrentUsage) / (1024ull * 1024ull);
+}
+
+static uint64_t estimate_pipeline_vram_mb(
+  uint32_t src_w, uint32_t src_h, uint32_t dst_w, uint32_t dst_h,
+  bool use_hdr, bool wants_artcnn, bool fg_enabled, int fg_flow_scale, int fg_multiplier,
+  bool beauty_enabled
+) {
+  uint64_t bpp = use_hdr ? 8ull : 4ull;
+  uint64_t dst_px = (uint64_t)dst_w * (uint64_t)dst_h;
+  uint64_t src_px = (uint64_t)src_w * (uint64_t)src_h;
+  uint64_t bytes = dst_px * bpp * 6ull;
+  if (wants_artcnn) {
+    bytes += src_px * 20ull + (src_px * 4ull) * 16ull;
+  }
+  if (fg_enabled) {
+    bytes += dst_px * bpp * 3ull;
+    uint64_t fscale = (uint64_t)max(35, min(100, fg_flow_scale));
+    uint64_t of_px = (dst_px * fscale * fscale) / 10000ull;
+    bytes += of_px * 28ull + 128ull * 1024ull * 1024ull;
+    if (fg_multiplier >= 3) bytes += 64ull * 1024ull * 1024ull;
+  }
+  if (beauty_enabled) {
+    bytes += 220ull * 1024ull * 1024ull;
+  }
+  return (bytes + 1024ull * 1024ull - 1ull) / (1024ull * 1024ull);
+}
+
+static std::string describe_vram_features_zh(bool wants_artcnn, bool fg_enabled, int fg_mult, const std::string &fg_mode, bool beauty_enabled, bool use_hdr) {
+  std::string s;
+  auto add = [&](const char *p) { if (!s.empty()) s += " + "; s += p; };
+  if (wants_artcnn) add("ArtCNN 神经超分");
+  if (fg_enabled) {
+    if (fg_mode == "adaptive") add("自适应补帧");
+    else if (fg_mult >= 4) add("4× 补帧");
+    else if (fg_mult == 3) add("3× 补帧");
+    else add("2× 补帧");
+  }
+  if (beauty_enabled) add("AI 美颜");
+  if (use_hdr) add("FP16 HDR");
+  return s.empty() ? "画面增强管线" : s;
+}
+
+static std::string describe_vram_features_en(bool wants_artcnn, bool fg_enabled, int fg_mult, const std::string &fg_mode, bool beauty_enabled, bool use_hdr) {
+  std::string s;
+  auto add = [&](const char *p) { if (!s.empty()) s += " + "; s += p; };
+  if (wants_artcnn) add("ArtCNN");
+  if (fg_enabled) {
+    if (fg_mode == "adaptive") add("Adaptive FG");
+    else if (fg_mult >= 4) add("4x FG");
+    else if (fg_mult == 3) add("3x FG");
+    else add("2x FG");
+  }
+  if (beauty_enabled) add("AI Beauty");
+  if (use_hdr) add("FP16 HDR");
+  return s.empty() ? "GPU scaling pipeline" : s;
 }
 
 static void emit_engine_notice(const char *level, const std::string &msg_zh, const std::string &msg_en) {
@@ -2555,6 +2615,85 @@ struct LiveEngine {
 
 static LiveEngine g_engine;
 
+static bool load_or_compile_core_shaders(
+  ID3D11Device *dev,
+  ComPtr<ID3D11ComputeShader> &cs,
+  ComPtr<ID3D11ComputeShader> &cs_hdr
+) {
+  static std::mutex mu;
+  static std::vector<uint8_t> mem_up, mem_hdr;
+  std::vector<uint8_t> b_up, b_hdr;
+  auto cache_path = []() -> std::wstring {
+    wchar_t base[MAX_PATH] = {};
+    DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", base, MAX_PATH);
+    if (n == 0 || n >= MAX_PATH) return L"";
+    std::wstring dir = std::wstring(base) + L"\\PrismScale";
+    CreateDirectoryW(dir.c_str(), nullptr);
+    return dir + L"\\upscale_core_v1.cso";
+  };
+  {
+    std::lock_guard<std::mutex> lk(mu);
+    if (!mem_up.empty() && !mem_hdr.empty()) {
+      b_up = mem_up;
+      b_hdr = mem_hdr;
+    } else {
+      std::wstring p = cache_path();
+      if (!p.empty()) {
+        FILE *f = _wfopen(p.c_str(), L"rb");
+        if (f) {
+          uint32_t magic = 0, s1 = 0, s2 = 0;
+          bool ok = (fread(&magic, 4, 1, f) == 1 && magic == 0x31505553u &&
+                     fread(&s1, 4, 1, f) == 1 && s1 > 0 && s1 < 4u * 1024u * 1024u &&
+                     fread(&s2, 4, 1, f) == 1 && s2 > 0 && s2 < 4u * 1024u * 1024u);
+          if (ok) {
+            b_up.resize(s1);
+            b_hdr.resize(s2);
+            ok = (fread(b_up.data(), 1, s1, f) == s1 && fread(b_hdr.data(), 1, s2, f) == s2);
+          }
+          fclose(f);
+          if (ok) {
+            mem_up = b_up;
+            mem_hdr = b_hdr;
+          } else {
+            b_up.clear();
+            b_hdr.clear();
+          }
+        }
+      }
+    }
+  }
+  if (b_up.empty() || b_hdr.empty()) {
+    ComPtr<ID3DBlob> blob, err;
+    if (FAILED(D3DCompile(kHlslUpscaleSource, strlen(kHlslUpscaleSource), "prismscale.hlsl", nullptr, nullptr, "main", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &blob, &err))) return false;
+    b_up.assign((const uint8_t *)blob->GetBufferPointer(), (const uint8_t *)blob->GetBufferPointer() + blob->GetBufferSize());
+    blob.Reset(); err.Reset();
+    if (FAILED(D3DCompile(kHlslHdrNormalizeSource, strlen(kHlslHdrNormalizeSource), "hdrnorm.hlsl", nullptr, nullptr, "CSHdrNorm", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &blob, &err))) return false;
+    b_hdr.assign((const uint8_t *)blob->GetBufferPointer(), (const uint8_t *)blob->GetBufferPointer() + blob->GetBufferSize());
+    std::lock_guard<std::mutex> lk(mu);
+    mem_up = b_up;
+    mem_hdr = b_hdr;
+    std::wstring p = cache_path();
+    if (!p.empty()) {
+      std::wstring tmp = p + L".tmp";
+      FILE *f = _wfopen(tmp.c_str(), L"wb");
+      if (f) {
+        uint32_t magic = 0x31505553u;
+        uint32_t s1 = (uint32_t)b_up.size(), s2 = (uint32_t)b_hdr.size();
+        fwrite(&magic, 4, 1, f);
+        fwrite(&s1, 4, 1, f);
+        fwrite(&s2, 4, 1, f);
+        fwrite(b_up.data(), 1, s1, f);
+        fwrite(b_hdr.data(), 1, s2, f);
+        fclose(f);
+        MoveFileExW(tmp.c_str(), p.c_str(), MOVEFILE_REPLACE_EXISTING);
+      }
+    }
+  }
+  if (FAILED(dev->CreateComputeShader(b_up.data(), b_up.size(), nullptr, &cs))) return false;
+  if (FAILED(dev->CreateComputeShader(b_hdr.data(), b_hdr.size(), nullptr, &cs_hdr))) return false;
+  return true;
+}
+
 static bool create_d3d11_compute(
   ComPtr<ID3D11Device> &dev,
   ComPtr<ID3D11DeviceContext> &ctx,
@@ -2584,13 +2723,7 @@ static bool create_d3d11_compute(
     }
   }
 
-  ComPtr<ID3DBlob> blob, err;
-  if (FAILED(D3DCompile(kHlslUpscaleSource, strlen(kHlslUpscaleSource), "prismscale.hlsl", nullptr, nullptr, "main", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &blob, &err))) return false;
-  if (FAILED(dev->CreateComputeShader(blob->GetBufferPointer(), blob->GetBufferSize(), nullptr, &cs))) return false;
-
-  blob.Reset(); err.Reset();
-  if (FAILED(D3DCompile(kHlslHdrNormalizeSource, strlen(kHlslHdrNormalizeSource), "hdrnorm.hlsl", nullptr, nullptr, "CSHdrNorm", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &blob, &err))) return false;
-  if (FAILED(dev->CreateComputeShader(blob->GetBufferPointer(), blob->GetBufferSize(), nullptr, &cs_hdr))) return false;
+  if (!load_or_compile_core_shaders(dev.Get(), cs, cs_hdr)) return false;
 
   auto mk_cb = [&](UINT sz, ComPtr<ID3D11Buffer> &out_b) -> bool {
     D3D11_BUFFER_DESC bd = {};
@@ -2804,6 +2937,49 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
     return;
   }
 
+  MONITORINFO mi = { sizeof(mi) };
+  GetMonitorInfoW(mon, &mi);
+  uint32_t dst_w = (uint32_t)(mi.rcMonitor.right - mi.rcMonitor.left);
+  uint32_t dst_h = (uint32_t)(mi.rcMonitor.bottom - mi.rcMonitor.top);
+  if (dst_w < 320) dst_w = 1920;
+  if (dst_h < 240) dst_h = 1080;
+
+  uint32_t est_src_w = dst_w, est_src_h = dst_h;
+  if (!monitor_mode && target && IsWindow(target)) {
+    RECT tr = {};
+    if (GetClientRect(target, &tr) && (tr.right - tr.left) >= 64 && (tr.bottom - tr.top) >= 64) {
+      est_src_w = (uint32_t)(tr.right - tr.left);
+      est_src_h = (uint32_t)(tr.bottom - tr.top);
+    }
+  }
+  bool wants_artcnn_pre = false;
+  for (const auto &st : cfg.stages) {
+    if (st.kind == "artcnn") wants_artcnn_pre = true;
+  }
+  bool fg_want = (cfg.fg_engine != "off");
+  bool beauty_want = cfg.beauty.enabled();
+  uint64_t pre_needed_mb = estimate_pipeline_vram_mb(
+    est_src_w, est_src_h, dst_w, dst_h, use_hdr,
+    wants_artcnn_pre, fg_want, cfg.fg_flow_scale, cfg.fg_multiplier, beauty_want
+  );
+  uint64_t pre_avail_mb = query_free_vram_mb(dev.Get());
+  const uint64_t kVramHeadroomMb = 384ull;
+  if (pre_avail_mb != UINT64_MAX && pre_avail_mb < pre_needed_mb + kVramHeadroomMb) {
+    std::string fzh = describe_vram_features_zh(wants_artcnn_pre, fg_want, cfg.fg_multiplier, cfg.fg_mode, beauty_want, use_hdr);
+    std::string fen = describe_vram_features_en(wants_artcnn_pre, fg_want, cfg.fg_multiplier, cfg.fg_mode, beauty_want, use_hdr);
+    char zh[512], en[512];
+    snprintf(zh, sizeof zh,
+      "显存不足，已阻止强开：%s（%ux%u）预计需约 %llu MB 显存，当前仅余 %llu MB（需预留 %llu MB 缓冲）。请先关闭补帧、降低光流比例或改用 NIS / FSR。",
+      fzh.c_str(), dst_w, dst_h, (unsigned long long)pre_needed_mb, (unsigned long long)pre_avail_mb, (unsigned long long)kVramHeadroomMb);
+    snprintf(en, sizeof en,
+      "Insufficient VRAM (blocked): %s (%ux%u) needs ~%llu MB, only %llu MB free (+%llu MB headroom). Disable Frame Gen, lower flow scale, or switch to NIS / FSR.",
+      fen.c_str(), dst_w, dst_h, (unsigned long long)pre_needed_mb, (unsigned long long)pre_avail_mb, (unsigned long long)kVramHeadroomMb);
+    emit_engine_notice("error", zh, en);
+    g_engine.running = false;
+    ps_tell_json("{\"do\":\"engine_stopped\"}");
+    return;
+  }
+
   ArtCnnPipeline artcnn_pipe;
   bool wants_artcnn = false;
   for (const auto &st : cfg.stages) {
@@ -2832,9 +3008,9 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
   NvOfaD3D11Pipeline nvofa_pipe;
   ps_beauty::BeautyGpuPipeline beauty_pipe;
   ps_beauty::AsyncFaceTracker face_tracker;
-  bool fg_enabled = (cfg.fg_engine != "off");
+  bool fg_enabled = fg_want;
   bool use_nvofa = false;
-  bool beauty_enabled = cfg.beauty.enabled();
+  bool beauty_enabled = beauty_want;
   if (beauty_enabled) {
     beauty_enabled = beauty_pipe.init(dev.Get(), &g_engine.running);
     if (beauty_enabled) {
@@ -2855,13 +3031,6 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
     }
   }
   if (!g_engine.running.load()) { face_tracker.stop(); ps_tell_json("{\"do\":\"engine_stopped\"}"); return; }
-
-  MONITORINFO mi = { sizeof(mi) };
-  GetMonitorInfoW(mon, &mi);
-  uint32_t dst_w = (uint32_t)(mi.rcMonitor.right - mi.rcMonitor.left);
-  uint32_t dst_h = (uint32_t)(mi.rcMonitor.bottom - mi.rcMonitor.top);
-  if (dst_w < 320) dst_w = 1920;
-  if (dst_h < 240) dst_h = 1080;
 
   WNDCLASSW wc = {};
   wc.lpfnWndProc = overlay_wnd_proc;
@@ -2936,27 +3105,27 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
   }
 
   auto mk_rw_tex = [&](uint32_t tw, uint32_t th, DXGI_FORMAT fmt, ComPtr<ID3D11Texture2D> &t,
-                       ComPtr<ID3D11ShaderResourceView> &s, ComPtr<ID3D11UnorderedAccessView> &u) {
+                       ComPtr<ID3D11ShaderResourceView> &s, ComPtr<ID3D11UnorderedAccessView> &u) -> bool {
     D3D11_TEXTURE2D_DESC td = {};
     td.Width = tw; td.Height = th; td.MipLevels = 1; td.ArraySize = 1;
     td.Format = fmt; td.SampleDesc.Count = 1; td.Usage = D3D11_USAGE_DEFAULT;
     td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
-    if (SUCCEEDED(dev->CreateTexture2D(&td, nullptr, &t))) {
-      dev->CreateShaderResourceView(t.Get(), nullptr, &s);
-      dev->CreateUnorderedAccessView(t.Get(), nullptr, &u);
-    }
+    if (FAILED(dev->CreateTexture2D(&td, nullptr, &t))) return false;
+    if (FAILED(dev->CreateShaderResourceView(t.Get(), nullptr, &s))) return false;
+    if (FAILED(dev->CreateUnorderedAccessView(t.Get(), nullptr, &u))) return false;
+    return true;
   };
   DXGI_FORMAT work_fmt = use_hdr ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_R8G8B8A8_UNORM;
   ComPtr<ID3D11Texture2D> ping_tex, pong_tex, prev_tex, curr_tex, present_tex;
   ComPtr<ID3D11ShaderResourceView> ping_srv, pong_srv, prev_srv, curr_srv, present_srv;
   ComPtr<ID3D11UnorderedAccessView> ping_uav, pong_uav, prev_uav, curr_uav, present_uav;
-  mk_rw_tex(dst_w, dst_h, work_fmt, ping_tex, ping_srv, ping_uav);
-  mk_rw_tex(dst_w, dst_h, work_fmt, pong_tex, pong_srv, pong_uav);
-  mk_rw_tex(dst_w, dst_h, sc_fmt, present_tex, present_srv, present_uav);
-  if (fg_enabled) {
-    mk_rw_tex(dst_w, dst_h, work_fmt, prev_tex, prev_srv, prev_uav);
-    mk_rw_tex(dst_w, dst_h, work_fmt, curr_tex, curr_srv, curr_uav);
-    if (cfg.fg_engine == "auto_of" || cfg.fg_engine == "nofa") {
+  bool alloc_ok = mk_rw_tex(dst_w, dst_h, work_fmt, ping_tex, ping_srv, ping_uav) &&
+                  mk_rw_tex(dst_w, dst_h, work_fmt, pong_tex, pong_srv, pong_uav) &&
+                  mk_rw_tex(dst_w, dst_h, sc_fmt, present_tex, present_srv, present_uav);
+  if (alloc_ok && fg_enabled) {
+    bool fg_tex_ok = mk_rw_tex(dst_w, dst_h, work_fmt, prev_tex, prev_srv, prev_uav) &&
+                     mk_rw_tex(dst_w, dst_h, work_fmt, curr_tex, curr_srv, curr_uav);
+    if (fg_tex_ok && (cfg.fg_engine == "auto_of" || cfg.fg_engine == "nofa")) {
       int fscale = max(35, min(100, cfg.fg_flow_scale));
       uint32_t ofw = min(dst_w, max(640u, (dst_w * (uint32_t)fscale) / 100u));
       uint32_t ofh = min(dst_h, max(360u, (dst_h * (uint32_t)fscale) / 100u));
@@ -2965,8 +3134,25 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
       NV_OF_PERF_LEVEL pl = (cfg.fg_quality == "quality") ? NV_OF_PERF_LEVEL_MEDIUM : NV_OF_PERF_LEVEL_FAST;
       use_nvofa = nvofa_pipe.init(dev.Get(), ctx.Get(), ofw, ofh, pl, true);
     }
-    fg_enabled = flow_pipe.init_shaders(dev.Get(), &g_engine.running, use_nvofa);
-    if (fg_enabled) flow_pipe.ensure_size(dev.Get(), dst_w, dst_h, work_fmt, true, !use_nvofa);
+    bool fg_sh_ok = fg_tex_ok && flow_pipe.init_shaders(dev.Get(), &g_engine.running, use_nvofa);
+    bool fg_sz_ok = fg_sh_ok && flow_pipe.ensure_size(dev.Get(), dst_w, dst_h, work_fmt, true, !use_nvofa);
+    if (!fg_sz_ok && g_engine.running.load()) {
+      uint64_t free_now = query_free_vram_mb(dev.Get());
+      char zh[384], en[384];
+      snprintf(zh, sizeof zh, "补帧显存分配失败（%ux%u，当前剩余显存 %llu MB），已停止缩放，请关闭补帧或降低光流分辨率。",
+               dst_w, dst_h, (unsigned long long)(free_now == UINT64_MAX ? 0ull : free_now));
+      snprintf(en, sizeof en, "Frame Generation VRAM allocation failed (%ux%u, %llu MB free); scaling stopped. Disable FG or lower flow scale.",
+               dst_w, dst_h, (unsigned long long)(free_now == UINT64_MAX ? 0ull : free_now));
+      emit_engine_notice("error", zh, en);
+      g_engine.running = false;
+    }
+  } else if (!alloc_ok && g_engine.running.load()) {
+    emit_engine_notice(
+      "error",
+      "GPU 渲染缓冲显存分配失败，当前显存不足，已停止缩放。",
+      "GPU render buffer VRAM allocation failed due to insufficient memory; scaling stopped."
+    );
+    g_engine.running = false;
   }
   if (!g_engine.running.load()) {
     if (wait_obj) CloseHandle(wait_obj);
@@ -3000,6 +3186,8 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
 
   double last_report = ps_now_ms();
   double last_cap_ts = last_report;
+  double last_vram_check = last_report;
+  bool vram_low_warned = false;
   double afg_next_present = last_report;
   double ema_cap_dt = 16.6;
   int cap_frames = 0, out_frames = 0;
@@ -3366,6 +3554,17 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
         cap_frames = 0; out_frames = 0;
         last_report = now;
       }
+      if (!vram_low_warned && now - last_vram_check >= 2000.0) {
+        last_vram_check = now;
+        uint64_t cur_free = query_free_vram_mb(dev.Get());
+        if (cur_free != UINT64_MAX && cur_free < 256ull) {
+          vram_low_warned = true;
+          char zh[320], en[320];
+          snprintf(zh, sizeof zh, "运行中剩余显存偏低（仅余 %llu MB），如遇掉帧或卡顿建议关闭补帧或降低光流比例。", (unsigned long long)cur_free);
+          snprintf(en, sizeof en, "Low free VRAM during scaling (%llu MB left); disable Frame Gen or lower flow scale if frame drops occur.", (unsigned long long)cur_free);
+          emit_engine_notice("warn", zh, en);
+        }
+      }
     }
   }
 
@@ -3409,6 +3608,58 @@ extern "C" void ps_engine_toggle_split(int32_t on, double pos) {
 extern "C" moonbit_bytes_t ps_engine_telemetry(void) {
   std::lock_guard<std::mutex> lk(g_engine.telemetry_mu);
   return make_mb_bytes(g_engine.telemetry_json.data(), g_engine.telemetry_json.size());
+}
+
+extern "C" moonbit_bytes_t ps_engine_vram_info(void) {
+  uint64_t free_mb = 0, budget_mb = 0, usage_mb = 0, total_mb = 0;
+  std::string gname = "GPU";
+  bool ok = false;
+  ComPtr<IDXGIFactory6> fac;
+  if (SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&fac)))) {
+    ComPtr<IDXGIAdapter1> ad;
+    for (UINT i = 0; fac->EnumAdapters1(i, &ad) != DXGI_ERROR_NOT_FOUND; i++) {
+      DXGI_ADAPTER_DESC1 desc = {};
+      if (SUCCEEDED(ad->GetDesc1(&desc)) && !(desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)) {
+        char nb[256] = {};
+        WideCharToMultiByte(CP_UTF8, 0, desc.Description, -1, nb, sizeof nb, nullptr, nullptr);
+        gname = nb;
+        total_mb = (uint64_t)desc.DedicatedVideoMemory / (1024ull * 1024ull);
+        ComPtr<IDXGIAdapter3> ad3;
+        if (SUCCEEDED(ad.As(&ad3))) {
+          DXGI_QUERY_VIDEO_MEMORY_INFO vmi = {};
+          if (SUCCEEDED(ad3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &vmi))) {
+            budget_mb = vmi.Budget / (1024ull * 1024ull);
+            usage_mb = vmi.CurrentUsage / (1024ull * 1024ull);
+            free_mb = (vmi.Budget > vmi.CurrentUsage) ? ((vmi.Budget - vmi.CurrentUsage) / (1024ull * 1024ull)) : 0ull;
+            ok = true;
+          }
+        }
+        break;
+      }
+      ad.Reset();
+    }
+  }
+  const char *sim = getenv("PRISMSCALE_SIMULATE_FREE_VRAM_MB");
+  if (sim && sim[0]) {
+    long long v = atoll(sim);
+    if (v >= 0) {
+      free_mb = (uint64_t)v;
+      if (budget_mb == 0) budget_mb = max((uint64_t)v, 4096ull);
+      if (total_mb == 0) total_mb = budget_mb;
+      usage_mb = (budget_mb > free_mb) ? (budget_mb - free_mb) : 0ull;
+      ok = true;
+    }
+  }
+  char buf[512];
+  snprintf(buf, sizeof buf,
+           "{\"ok\":%s,\"free_mb\":%llu,\"budget_mb\":%llu,\"usage_mb\":%llu,\"total_mb\":%llu,\"gpu\":\"%s\"}",
+           ok ? "true" : "false",
+           (unsigned long long)free_mb,
+           (unsigned long long)budget_mb,
+           (unsigned long long)usage_mb,
+           (unsigned long long)total_mb,
+           json_escape(gname).c_str());
+  return make_mb_bytes(buf, strlen(buf));
 }
 
 extern "C" moonbit_bytes_t ps_engine_capabilities(void) {
@@ -4105,7 +4356,7 @@ extern "C" moonbit_bytes_t ps_engine_preview_png(moonbit_bytes_t algo_mb, double
   }
   ComPtr<IDXGIDevice3> dxgi3;
   if (SUCCEEDED(dev.As(&dxgi3))) dxgi3->Trim();
-  if (!ok || !encode_rgba_png(out_rgba.data(), dw, dh, png)) return make_mb_bytes("", 0);
+  if (!ok || !encode_rgba_jpeg(out_rgba.data(), dw, dh, png)) return make_mb_bytes("", 0);
   return make_mb_bytes(png.data(), png.size());
 }
 
@@ -4114,11 +4365,10 @@ extern "C" moonbit_bytes_t ps_engine_fg_preview_png(moonbit_bytes_t mode_mb, int
   uint32_t w = 960, h = 540;
   ComPtr<ID3D11Device> dev;
   ComPtr<ID3D11DeviceContext> ctx;
-  ComPtr<ID3D11ComputeShader> cs, cs_hdr;
-  ComPtr<ID3D11Buffer> cb, cb_c, cb_h;
-  ComPtr<ID3D11SamplerState> samp;
-  std::string gpu_name;
-  if (!create_d3d11_compute(dev, ctx, cs, cs_hdr, cb, cb_c, cb_h, samp, gpu_name)) return make_mb_bytes("", 0);
+  D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
+  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, &fl, 1, D3D11_SDK_VERSION, &dev, nullptr, &ctx))) {
+    return make_mb_bytes("", 0);
+  }
 
   FlowGpuPipeline fp;
   if (!fp.init_shaders(dev.Get()) || !fp.ensure_size(dev.Get(), w, h)) return make_mb_bytes("", 0);
@@ -4165,7 +4415,7 @@ extern "C" moonbit_bytes_t ps_engine_fg_preview_png(moonbit_bytes_t mode_mb, int
   bool ok = fp.readback_rgba(ctx.Get(), fp.vis_tex.Get(), out_rgba);
   ComPtr<IDXGIDevice3> dxgi3;
   if (SUCCEEDED(dev.As(&dxgi3))) dxgi3->Trim();
-  if (!ok || !encode_rgba_png(out_rgba.data(), w, h, png)) return make_mb_bytes("", 0);
+  if (!ok || !encode_rgba_jpeg(out_rgba.data(), w, h, png)) return make_mb_bytes("", 0);
   return make_mb_bytes(png.data(), png.size());
 }
 

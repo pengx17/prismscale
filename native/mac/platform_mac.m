@@ -318,3 +318,8 @@ moonbit_bytes_t ps_list_displays(void) {
 void ps_trim_memory(void) {
   malloc_zone_pressure_relief(NULL, 0);
 }
+
+void ps_set_window_dark(int32_t wid, int32_t dark) {
+  (void)wid;
+  (void)dark;
+}

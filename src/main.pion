@@ -9,9 +9,9 @@ import "view"
 fn sync_tray_menu() -> Unit {
   let hk = hotkey_label.untracked()
   let scale_lbl = if scaling_active.untracked() {
-    tr_now("停止缩放 (\{hk})", "Stop Scaling (\{hk})")
+    tr_now("停止增强 (\{hk})", "Stop Enhance (\{hk})")
   } else {
-    tr_now("开始缩放 (\{hk})", "Start Scaling (\{hk})")
+    tr_now("开启增强 (\{hk})", "Start Enhance (\{hk})")
   }
   let hud_lbl = if hud_visible.untracked() {
     tr_now("隐藏帧率角标", "Hide FPS Counter")
@@ -66,6 +66,7 @@ fn toggle_theme() -> Unit {
   let next = !app_dark.untracked()
   app_dark.set(next)
   lg::set_dark(Some(next))
+  ps_set_window_dark(0, if next { 1 } else { 0 })
   persist_settings()
   ps_invalidate(0)
   if hud_wid.v > 0 { ps_invalidate(hud_wid.v) }
@@ -155,6 +156,7 @@ fn refresh_preview_image() -> Unit {
     if old != "" && old != next_key {
       ui::forget_image(old)
     }
+    ps_invalidate(0)
   }
 }
 
@@ -253,8 +255,62 @@ fn set_live_split_compare(on : Bool, pos : Double) -> Unit {
   }
 }
 
+fn query_vram_free_mb() -> Int {
+  let raw = ps_engine_vram_info_text()
+  match json_of(raw) {
+    Some(json::Json::Object(o)) =>
+      if jbool(o, "ok", false) { jint(o, "free_mb", -1) } else { -1 }
+    _ => -1
+  }
+}
+
+fn check_vram_advisory(blocking : Bool) -> Bool {
+  let p = selected_profile()
+  let mut dw = 3840
+  let mut dh = 2160
+  let mut hdr = p.hdr_mode == "force_hdr"
+  if displays_ref.v.length() > 0 {
+    let d0 = displays_ref.v[0]
+    if d0.width >= 640 && d0.height >= 360 {
+      dw = d0.width
+      dh = d0.height
+    }
+    if p.hdr_mode == "auto" && d0.hdr_active {
+      hdr = true
+    }
+  }
+  let est = estimate_profile_vram_mb(p, dw, dh, hdr)
+  let free_mb = query_vram_free_mb()
+  if free_mb >= 0 && free_mb < est + vram_headroom_mb {
+    let (fzh, fen) = describe_heavy_features(p)
+    banner_level.set(if blocking { "error" } else { "warn" })
+    if blocking {
+      banner_text.set(tr_now(
+        "显存不足，已阻止强开：\{fzh} 预计需约 \{est} MB 显存，当前仅余 \{free_mb} MB（需预留 \{vram_headroom_mb} MB 缓冲）。请先关闭补帧、降低光流比例或改用 NIS / FSR。",
+        "Insufficient VRAM (blocked): \{fen} needs ~\{est} MB, only \{free_mb} MB free (+\{vram_headroom_mb} MB headroom). Disable Frame Gen, lower flow scale, or switch to NIS / FSR.",
+      ))
+    } else {
+      banner_text.set(tr_now(
+        "显存预警：当前配置（\{fzh}）预计需约 \{est} MB 显存，当前可用仅 \{free_mb} MB，开启增强前建议关闭补帧或改用 NIS。",
+        "Low VRAM warning: \{fen} needs ~\{est} MB, only \{free_mb} MB free. Consider disabling Frame Gen or switching to NIS before enabling.",
+      ))
+    }
+    ps_invalidate(0)
+    return false
+  }
+  if !blocking && banner_level.untracked() == "warn" {
+    let cur = banner_text.untracked()
+    if cur.contains("显存") || cur.contains("VRAM") {
+      banner_level.set("info")
+      banner_text.set("")
+    }
+  }
+  true
+}
+
 fn start_scaling_now(instant : Bool) -> Unit {
   if scaling_active.untracked() || countdown_secs.untracked() > 0 { return }
+  if !check_vram_advisory(true) { return }
   let p = selected_profile()
   let cap_mode = capture_scope.untracked()
   let target = if cap_mode == "display" {
@@ -353,6 +409,7 @@ fn refresh_fg_preview_image() -> Unit {
     if old != "" && old != next_key {
       ui::forget_image(old)
     }
+    ps_invalidate(0)
   }
 }
 
@@ -753,8 +810,10 @@ pub fn main(_world : World) -> Int {
         refresh_beauty_preview()
         ps_invalidate(0)
       } else {
+        ps_set_window_dark(0, if app_dark.untracked() { 1 } else { 0 })
         ps_trim_memory()
         refresh_beauty_preview()
+        let _ = check_vram_advisory(false)
       }
     } else if snap_live_dir != "" {
       snap_step.v = snap_step.v + 1
