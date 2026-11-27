@@ -291,110 +291,116 @@ fn build_sidebar(parent : view::View) -> Unit {
       let _ = ui::scroll_box(scroll_wrap, fn(list) {
         let _ = list.gap(view::Live::Is(4.0))
 
-        let _ = list.box(fn(ph) {
-          let _ = ph
-          .row(view::Live::Is(true))
-          .padding(view::Live::Is((6.0, 6.0, 2.0, 2.0)))
-          .lines_up(view::Live::Is(Some(view::Along::Middle)))
-          let _ = ph.box(fn(lbl) {
-            let _ = lbl
-            .grow(view::Live::Is(1.0))
-            .words(
-              view::Live::Is("PROFILES"),
-              look=view::WordsLook::{ ..view::words_plain, size: 10.0, weight: 600, line: 13.0, wrap: false },
-            )
-            .ink(view::Live::By(fn() { lg::surface().ink_tertiary }))
-          })
-          let _ = ph.box(fn(add_btn) {
-            let _ = add_btn
-            .width(view::Live::Is(Some(22.0)))
-            .height(view::Live::Is(Some(22.0)))
-            .radius(view::Live::Is(6.0))
-            .lines_up(view::Live::Is(Some(view::Along::Middle)))
-            .lies_along(view::Live::Is(view::Lies::Middle))
-            .presses(view::Live::Is(true))
-            .cursor(view::Live::Is(Some(view::Cursor::Hand)))
-            .says(view::Live::Is(Some(view::said(view::Role::Button, label="New Profile"))))
-            .ground(view::Live::By(fn() { if add_btn.pointed() { lg::surface().row_hover } else { 0x00000000L } }))
-            .on_press(fn() { add_new_profile() })
-            let _ = lg::icon_node(add_btn, lg::IconKind::Plus, size=12.0, ink=fn() { lg::surface().ink_secondary })
-          })
-        })
-
-        list.each(
-          fn() {
-            let _ = profiles_ver.get()
-            let q = profile_search_field.text().trim()
-            let all = profiles_ref.v
-            let out : Array[ScalingProfile] = []
-            let mut i = 0
-            while i < all.length() {
-              let p = all[i]
-              if q == "" || str_contains_ci(p.name, q) || str_contains_ci(p.match_exe, q) {
-                out.push(p)
-              }
-              i += 1
-            }
-            out
-          },
-          fn(p) { "\{p.id}:\{p.name}:\{p.stages.length()}" },
-          fn(slot, p_sig) {
-            let p = p_sig.untracked()
-            let pid = p.id
-            let _ = slot.box(fn(row) {
-              let _ = row
+        list.show(
+          fn() { pro_mode.get() },
+          fn(pbox) {
+            let _ = pbox.gap(view::Live::Is(4.0))
+            let _ = pbox.box(fn(ph) {
+              let _ = ph
               .row(view::Live::Is(true))
-              .height(view::Live::Is(Some(32.0)))
-              .padding(view::Live::Is((8.0, 0.0, 8.0, 0.0)))
-              .gap(view::Live::Is(8.0))
-              .radius(view::Live::Is(8.0))
+              .padding(view::Live::Is((6.0, 6.0, 2.0, 2.0)))
               .lines_up(view::Live::Is(Some(view::Along::Middle)))
-              .presses(view::Live::Is(true))
-              .cursor(view::Live::Is(Some(view::Cursor::Hand)))
-              .says(view::Live::Is(Some(view::said(view::Role::Button, label=p.name))))
-              .ground(view::Live::By(fn() {
-                if selected_profile_id.get() == pid {
-                  if lg::is_dark() { 0xFFFFFF16L } else { 0x00000010L }
-                } else if row.pointed() {
-                  lg::surface().row_hover
-                } else {
-                  0x00000000L
-                }
-              }))
-              .on_press(fn() {
-                selected_profile_id.set(pid)
-                refresh_preview_image()
-              })
-
-              let _ = row.box(fn(dot) {
-                let _ = dot
-                .width(view::Live::Is(Some(6.0)))
-                .height(view::Live::Is(Some(6.0)))
-                .radius(view::Live::Is(3.0))
-                .shrink(view::Live::Is(0.0))
-                .ground(view::Live::By(fn() {
-                  if selected_profile_id.get() == pid { accent_blue() } else { lg::surface().ink_tertiary }
-                }))
-              })
-
-              let _ = row.box(fn(t) {
-                let _ = t
+              let _ = ph.box(fn(lbl) {
+                let _ = lbl
                 .grow(view::Live::Is(1.0))
-                .basis(view::Live::Is(Some(0.0)))
-                .clip()
                 .words(
-                  view::Live::Is(p.name),
-                  look=view::WordsLook::{ ..view::words_plain, size: 12.5, weight: 500, line: 16.0, wrap: false },
+                  view::Live::Is("PROFILES"),
+                  look=view::WordsLook::{ ..view::words_plain, size: 10.0, weight: 600, line: 13.0, wrap: false },
                 )
-                .ink(view::Live::By(fn() {
-                  if selected_profile_id.get() == pid { lg::surface().ink } else { lg::surface().ink_secondary }
-                }))
+                .ink(view::Live::By(fn() { lg::surface().ink_tertiary }))
+              })
+              let _ = ph.box(fn(add_btn) {
+                let _ = add_btn
+                .width(view::Live::Is(Some(22.0)))
+                .height(view::Live::Is(Some(22.0)))
+                .radius(view::Live::Is(6.0))
+                .lines_up(view::Live::Is(Some(view::Along::Middle)))
+                .lies_along(view::Live::Is(view::Lies::Middle))
+                .presses(view::Live::Is(true))
+                .cursor(view::Live::Is(Some(view::Cursor::Hand)))
+                .says(view::Live::Is(Some(view::said(view::Role::Button, label="New Profile"))))
+                .ground(view::Live::By(fn() { if add_btn.pointed() { lg::surface().row_hover } else { 0x00000000L } }))
+                .on_press(fn() { add_new_profile() })
+                let _ = lg::icon_node(add_btn, lg::IconKind::Plus, size=12.0, ink=fn() { lg::surface().ink_secondary })
               })
             })
+
+            pbox.each(
+              fn() {
+                let _ = profiles_ver.get()
+                let q = profile_search_field.text().trim()
+                let all = profiles_ref.v
+                let out : Array[ScalingProfile] = []
+                let mut i = 0
+                while i < all.length() {
+                  let p = all[i]
+                  if q == "" || str_contains_ci(p.name, q) || str_contains_ci(p.match_exe, q) {
+                    out.push(p)
+                  }
+                  i += 1
+                }
+                out
+              },
+              fn(p) { "\{p.id}:\{p.name}:\{p.stages.length()}" },
+              fn(slot, p_sig) {
+                let p = p_sig.untracked()
+                let pid = p.id
+                let _ = slot.box(fn(row) {
+                  let _ = row
+                  .row(view::Live::Is(true))
+                  .height(view::Live::Is(Some(32.0)))
+                  .padding(view::Live::Is((8.0, 0.0, 8.0, 0.0)))
+                  .gap(view::Live::Is(8.0))
+                  .radius(view::Live::Is(8.0))
+                  .lines_up(view::Live::Is(Some(view::Along::Middle)))
+                  .presses(view::Live::Is(true))
+                  .cursor(view::Live::Is(Some(view::Cursor::Hand)))
+                  .says(view::Live::Is(Some(view::said(view::Role::Button, label=p.name))))
+                  .ground(view::Live::By(fn() {
+                    if selected_profile_id.get() == pid {
+                      if lg::is_dark() { 0xFFFFFF16L } else { 0x00000010L }
+                    } else if row.pointed() {
+                      lg::surface().row_hover
+                    } else {
+                      0x00000000L
+                    }
+                  }))
+                  .on_press(fn() {
+                    selected_profile_id.set(pid)
+                    refresh_preview_image()
+                  })
+
+                  let _ = row.box(fn(dot) {
+                    let _ = dot
+                    .width(view::Live::Is(Some(6.0)))
+                    .height(view::Live::Is(Some(6.0)))
+                    .radius(view::Live::Is(3.0))
+                    .shrink(view::Live::Is(0.0))
+                    .ground(view::Live::By(fn() {
+                      if selected_profile_id.get() == pid { accent_blue() } else { lg::surface().ink_tertiary }
+                    }))
+                  })
+
+                  let _ = row.box(fn(t) {
+                    let _ = t
+                    .grow(view::Live::Is(1.0))
+                    .basis(view::Live::Is(Some(0.0)))
+                    .clip()
+                    .words(
+                      view::Live::Is(p.name),
+                      look=view::WordsLook::{ ..view::words_plain, size: 12.5, weight: 500, line: 16.0, wrap: false },
+                    )
+                    .ink(view::Live::By(fn() {
+                      if selected_profile_id.get() == pid { lg::surface().ink } else { lg::surface().ink_secondary }
+                    }))
+                  })
+                })
+              },
+            )
+
+            let _ = pbox.box(fn(sp) { let _ = sp.height(view::Live::Is(Some(8.0))) })
           },
         )
-
-        let _ = list.box(fn(sp) { let _ = sp.height(view::Live::Is(Some(8.0))) })
 
         let _ = list.box(fn(wh) {
           let _ = wh
@@ -1818,6 +1824,281 @@ fn build_preview_bench_tab(parent : view::View) -> Unit {
   })
 }
 
+fn build_preset_card(
+  parent : view::View,
+  pid : String,
+  title : String,
+  badge : String,
+  desc : String,
+) -> Unit {
+  let _ = parent.box(fn(card) {
+    let _ = card
+    .grow(view::Live::Is(1.0))
+    .basis(view::Live::Is(Some(0.0)))
+    .padding(view::Live::Is((14.0, 12.0, 14.0, 12.0)))
+    .gap(view::Live::Is(6.0))
+    .radius(view::Live::Is(12.0))
+    .presses(view::Live::Is(true))
+    .cursor(view::Live::Is(Some(view::Cursor::Hand)))
+    .says(view::Live::Is(Some(view::said(view::Role::Button, label=title))))
+    .ground(view::Live::By(fn() {
+      if selected_profile_id.get() == pid {
+        accent_blue_soft()
+      } else if card.pointed() {
+        lg::surface().row_hover
+      } else {
+        lg::surface().card
+      }
+    }))
+    .edge(view::Live::By(fn() {
+      if selected_profile_id.get() == pid {
+        (1.0, accent_blue())
+      } else {
+        (lg::hairline_w, lg::surface().separator)
+      }
+    }))
+    .on_press(fn() {
+      selected_profile_id.set(pid)
+    })
+
+    let _ = card.box(fn(top) {
+      let _ = top
+      .row(view::Live::Is(true))
+      .gap(view::Live::Is(8.0))
+      .lines_up(view::Live::Is(Some(view::Along::Middle)))
+
+      let _ = top.box(fn(dot) {
+        let _ = dot
+        .width(view::Live::Is(Some(7.0)))
+        .height(view::Live::Is(Some(7.0)))
+        .radius(view::Live::Is(3.5))
+        .shrink(view::Live::Is(0.0))
+        .ground(view::Live::By(fn() {
+          if selected_profile_id.get() == pid { accent_blue() } else { lg::surface().ink_tertiary }
+        }))
+      })
+
+      let _ = top.box(fn(t) {
+        let _ = t
+        .grow(view::Live::Is(1.0))
+        .basis(view::Live::Is(Some(0.0)))
+        .clip()
+        .words(
+          view::Live::Is(title),
+          look=view::WordsLook::{ ..view::words_plain, size: 13.5, weight: 600, line: 17.0, wrap: false },
+        )
+        .ink(view::Live::By(fn() { lg::surface().ink }))
+      })
+
+      let _ = top.box(fn(tag) {
+        let _ = tag
+        .height(view::Live::Is(Some(19.0)))
+        .padding(view::Live::Is((7.0, 0.0, 7.0, 0.0)))
+        .radius(view::Live::Is(5.0))
+        .shrink(view::Live::Is(0.0))
+        .lines_up(view::Live::Is(Some(view::Along::Middle)))
+        .ground(view::Live::By(fn() {
+          if selected_profile_id.get() == pid {
+            if lg::is_dark() { 0x38BDF830L } else { 0x0284C722L }
+          } else {
+            lg::surface().card_secondary
+          }
+        }))
+        let _ = tag.box(fn(tl) {
+          let _ = tl
+          .words(
+            view::Live::Is(badge),
+            look=view::WordsLook::{ ..view::words_plain, size: 10.0, weight: 600, line: 13.0, wrap: false },
+          )
+          .ink(view::Live::By(fn() {
+            if selected_profile_id.get() == pid { accent_blue() } else { lg::surface().ink_secondary }
+          }))
+        })
+      })
+    })
+
+    let _ = card.box(fn(d) {
+      let _ = d
+      .words(
+        view::Live::Is(desc),
+        look=view::WordsLook::{ ..view::words_plain, size: 11.5, weight: 400, line: 16.0, wrap: true },
+      )
+      .ink(view::Live::By(fn() { lg::surface().ink_secondary }))
+    })
+  })
+}
+
+fn build_simple_home(parent : view::View) -> Unit {
+  let _ = parent.box(fn(col) {
+    let _ = col.gap(view::Live::Is(16.0))
+
+    build_section_label(col, "SCENE PRESET")
+
+    let _ = col.box(fn(grid) {
+      let _ = grid.gap(view::Live::Is(10.0))
+
+      let _ = grid.box(fn(r1) {
+        let _ = r1.row(view::Live::Is(true)).gap(view::Live::Is(10.0))
+        build_preset_card(r1, "default", "3D Games", "FSR 1.0", "Sharp edge-adaptive upscaling for modern 3D titles")
+        build_preset_card(r1, "anime", "Anime & Video", "Anime4K · 2×", "Clean lineart restoration with smooth 2× motion")
+      })
+
+      let _ = grid.box(fn(r2) {
+        let _ = r2.row(view::Live::Is(true)).gap(view::Live::Is(10.0))
+        build_preset_card(r2, "pixel", "Pixel & Retro", "Integer", "Exact pixel-perfect scaling with zero blur")
+        build_preset_card(r2, "hdr-240", "240Hz Esports", "Adaptive", "Lowest input lag synced smoothly to display refresh")
+      })
+    })
+
+    build_section_label(col, "ESSENTIALS")
+
+    let _ = col.box(fn(group) {
+      let _ = group
+      .radius(view::Live::Is(12.0))
+      .ground(view::Live::By(fn() { lg::surface().card }))
+      .edge(view::Live::By(fn() { (lg::hairline_w, lg::surface().separator) }))
+
+      build_form_row(
+        group,
+        "Super Resolution",
+        "Upscale low-res games and videos cleanly to your display",
+        false,
+        fn(right) {
+          let _ = lg::liquid_segmented_node(
+            right,
+            fn() { ["Off", "Balanced", "Sharp"] },
+            fn() {
+              let _ = profiles_ver.get()
+              let _ = selected_profile_id.get()
+              simple_upscale_level(selected_profile())
+            },
+            fn(idx) { set_simple_upscale_level(idx) },
+            width=222.0,
+            height=28.0,
+          )
+        },
+      )
+
+      build_form_row(
+        group,
+        "Frame Generation",
+        "Smooth motion with automatic static HUD & text protection",
+        true,
+        fn(right) {
+          let _ = lg::liquid_segmented_node(
+            right,
+            fn() { ["Off", "2×", "3×", "Adaptive"] },
+            fn() {
+              let _ = profiles_ver.get()
+              let _ = selected_profile_id.get()
+              simple_fg_level(selected_profile())
+            },
+            fn(idx) { set_simple_fg_level(idx) },
+            width=268.0,
+            height=28.0,
+          )
+        },
+      )
+
+      build_form_row(
+        group,
+        "Performance HUD",
+        "Show compact floating FPS and frame-time overlay while scaling",
+        true,
+        fn(right) {
+          let _ = lg::liquid_toggle_node(
+            right,
+            fn() {
+              let _ = profiles_ver.get()
+              let _ = selected_profile_id.get()
+              selected_profile().draw_hud
+            },
+            fn(on) {
+              update_selected_profile(fn(p) { ScalingProfile::{ ..p, draw_hud: on } })
+              if scaling_active.untracked() {
+                if on { show_hud_window() } else { hide_hud_window() }
+              }
+            },
+            fn() { "Performance HUD" },
+          )
+        },
+      )
+    })
+
+    let _ = col.box(fn(ready) {
+      let _ = ready
+      .row(view::Live::Is(true))
+      .padding(view::Live::Is((16.0, 14.0, 16.0, 14.0)))
+      .gap(view::Live::Is(14.0))
+      .radius(view::Live::Is(12.0))
+      .lines_up(view::Live::Is(Some(view::Along::Middle)))
+      .ground(view::Live::By(fn() { lg::surface().card }))
+      .edge(view::Live::By(fn() { (lg::hairline_w, lg::surface().separator) }))
+
+      let _ = ready.box(fn(info) {
+        let _ = info.grow(view::Live::Is(1.0)).basis(view::Live::Is(Some(0.0))).gap(view::Live::Is(3.0))
+
+        let _ = info.box(fn(top) {
+          let _ = top.row(view::Live::Is(true)).gap(view::Live::Is(7.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+          let _ = top.box(fn(dot) {
+            let _ = dot
+            .width(view::Live::Is(Some(7.0)))
+            .height(view::Live::Is(Some(7.0)))
+            .radius(view::Live::Is(3.5))
+            .shrink(view::Live::Is(0.0))
+            .ground(view::Live::By(fn() { if scaling_active.get() { accent_emerald() } else { accent_blue() } }))
+          })
+          let _ = top.box(fn(lbl) {
+            let _ = lbl
+            .grow(view::Live::Is(1.0))
+            .basis(view::Live::Is(Some(0.0)))
+            .clip()
+            .words(
+              view::Live::By(fn() {
+                let _ = profiles_ver.get()
+                let _ = selected_profile_id.get()
+                let p = selected_profile()
+                let fg_tag = if p.fg_engine == "off" {
+                  "FG Off"
+                } else if p.fg_mode == "adaptive" {
+                  "FG Adaptive"
+                } else {
+                  "FG \{p.fg_multiplier}×"
+                }
+                "\{active_stage_summary(p)} · \{fg_tag}"
+              }),
+              look=view::WordsLook::{ ..view::words_plain, size: 12.5, weight: 600, line: 16.0, wrap: false },
+            )
+            .ink(view::Live::By(fn() { lg::surface().ink }))
+          })
+        })
+
+        let _ = info.box(fn(sub) {
+          let _ = sub
+          .clip()
+          .words(
+            view::Live::By(fn() {
+              let _ = capabilities_ver.get()
+              let c = capabilities_ref.v
+              "Auto: \{c.capture_label} · HDR · HUD Protection"
+            }),
+            look=view::WordsLook::{ ..view::words_plain, size: 11.0, weight: 400, line: 15.0, wrap: false },
+          )
+          .ink(view::Live::By(fn() { lg::surface().ink_tertiary }))
+        })
+      })
+
+      build_outline_btn(
+        ready,
+        fn() { if scaling_active.get() { "Stop Scaling" } else { "Start Scaling · \{hotkey_label.get()}" } },
+        true,
+        false,
+        fn() { toggle_scaling_now() },
+      )
+    })
+  })
+}
+
 fn build_main_pane(parent : view::View) -> Unit {
   let _ = parent.box(fn(pane) {
     let _ = pane.fill().ground(view::Live::By(fn() { lg::surface().canvas }))
@@ -1843,7 +2124,7 @@ fn build_main_pane(parent : view::View) -> Unit {
               view::Live::By(fn() {
                 let _ = profiles_ver.get()
                 let _ = selected_profile_id.get()
-                selected_profile().name
+                if pro_mode.get() { selected_profile().name } else { "Quick Scale" }
               }),
               look=view::WordsLook::{ ..view::words_plain, size: 20.0, weight: 600, line: 26.0, wrap: false },
             )
@@ -1854,11 +2135,15 @@ fn build_main_pane(parent : view::View) -> Unit {
             .clip()
             .words(
               view::Live::By(fn() {
-                let _ = profiles_ver.get()
-                let _ = selected_profile_id.get()
-                let p = selected_profile()
-                let exe = if p.match_exe != "" { "Match: \{p.match_exe} · " } else { "Global fallback · " }
-                "\{exe}\{gpu_backend_label.get()}"
+                if pro_mode.get() {
+                  let _ = profiles_ver.get()
+                  let _ = selected_profile_id.get()
+                  let p = selected_profile()
+                  let exe = if p.match_exe != "" { "Match: \{p.match_exe} · " } else { "Global fallback · " }
+                  "\{exe}\{gpu_backend_label.get()}"
+                } else {
+                  "Target: \{selected_window_summary()}"
+                }
               }),
               look=view::WordsLook::{ ..view::words_plain, size: 11.5, weight: 400, line: 15.0, wrap: false },
             )
@@ -1867,77 +2152,105 @@ fn build_main_pane(parent : view::View) -> Unit {
         })
 
         let _ = title_row.box(fn(acts) {
-          let _ = acts.row(view::Live::Is(true)).gap(view::Live::Is(6.0)).shrink(view::Live::Is(0.0))
-          acts.show(
-            fn() { selected_profile_id.get() != "default" },
-            fn(slot) { build_ghost_btn(slot, fn() { "Delete" }, true, fn() { delete_selected_profile() }) },
-          )
-          build_outline_btn(acts, fn() { if hud_visible.get() { "Hide HUD" } else { "Show HUD" } }, false, false, fn() {
-            toggle_hud_window()
+          let _ = acts.row(view::Live::Is(true)).gap(view::Live::Is(8.0)).shrink(view::Live::Is(0.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+
+          let _ = acts.box(fn(pill) {
+            let _ = pill
+            .height(view::Live::Is(Some(24.0)))
+            .padding(view::Live::Is((9.0, 0.0, 9.0, 0.0)))
+            .radius(view::Live::Is(12.0))
+            .shrink(view::Live::Is(0.0))
+            .lines_up(view::Live::Is(Some(view::Along::Middle)))
+            .ground(view::Live::By(fn() {
+              if scaling_active.get() { accent_emerald_soft() } else { accent_blue_soft() }
+            }))
+
+            let _ = pill.box(fn(lbl) {
+              let _ = lbl
+              .words(
+                view::Live::By(fn() {
+                  let _ = telemetry_ver.get()
+                  let t = telemetry_ref.v
+                  if t.active {
+                    "LIVE · \{t.output_fps.to_int()} FPS"
+                  } else {
+                    "IDLE · 0 MB"
+                  }
+                }),
+                look=view::WordsLook::{ ..view::words_plain, size: 10.5, weight: 600, line: 14.0, wrap: false },
+              )
+              .ink(view::Live::By(fn() {
+                if scaling_active.get() { accent_emerald() } else { accent_blue() }
+              }))
+            })
           })
+
           build_outline_btn(
             acts,
-            fn() { if scaling_active.get() { "Stop" } else { "Scale" } },
-            true,
+            fn() { if pro_mode.get() { "Simple Mode" } else { "Advanced" } },
             false,
-            fn() { toggle_scaling_now() },
+            false,
+            fn() {
+              let next = !pro_mode.untracked()
+              pro_mode.set(next)
+              if next {
+                if preview_image_key.untracked() == "" { refresh_preview_image() }
+                if fg_preview_image_key.untracked() == "" { refresh_fg_preview_image() }
+              }
+            },
+          )
+
+          acts.show(
+            fn() { pro_mode.get() && selected_profile_id.get() != "default" },
+            fn(slot) { build_ghost_btn(slot, fn() { "Delete" }, true, fn() { delete_selected_profile() }) },
+          )
+          acts.show(
+            fn() { pro_mode.get() },
+            fn(slot) {
+              let _ = slot.row(view::Live::Is(true)).gap(view::Live::Is(6.0))
+              build_outline_btn(slot, fn() { if hud_visible.get() { "Hide HUD" } else { "Show HUD" } }, false, false, fn() {
+                toggle_hud_window()
+              })
+              build_outline_btn(
+                slot,
+                fn() { if scaling_active.get() { "Stop" } else { "Scale" } },
+                true,
+                false,
+                fn() { toggle_scaling_now() },
+              )
+            },
           )
         })
       })
 
-      let _ = hdr.box(fn(nav_row) {
-        let _ = nav_row
-        .row(view::Live::Is(true))
-        .gap(view::Live::Is(12.0))
-        .lines_up(view::Live::Is(Some(view::Along::Middle)))
+      hdr.show(
+        fn() { pro_mode.get() },
+        fn(nav_slot) {
+          let _ = nav_slot.box(fn(nav_row) {
+            let _ = nav_row
+            .row(view::Live::Is(true))
+            .gap(view::Live::Is(12.0))
+            .lines_up(view::Live::Is(Some(view::Along::Middle)))
 
-        let _ = lg::liquid_segmented_node(
-          nav_row,
-          fn() { ["Pipeline", "Frame Gen", "Capture & GPU", "A/B Preview"] },
-          fn() { active_tab.get() },
-          fn(idx) {
-            active_tab.set(idx)
-            if idx == 3 && preview_image_key.untracked() == "" {
-              refresh_preview_image()
-            }
-          },
-          width=468.0,
-          height=28.0,
-        )
-
-        let _ = nav_row.box(fn(sp) { let _ = sp.grow(view::Live::Is(1.0)) })
-
-        let _ = nav_row.box(fn(pill) {
-          let _ = pill
-          .height(view::Live::Is(Some(22.0)))
-          .padding(view::Live::Is((9.0, 0.0, 9.0, 0.0)))
-          .radius(view::Live::Is(11.0))
-          .shrink(view::Live::Is(0.0))
-          .lines_up(view::Live::Is(Some(view::Along::Middle)))
-          .ground(view::Live::By(fn() {
-            if scaling_active.get() { accent_emerald_soft() } else { accent_blue_soft() }
-          }))
-
-          let _ = pill.box(fn(lbl) {
-            let _ = lbl
-            .words(
-              view::Live::By(fn() {
-                let _ = telemetry_ver.get()
-                let t = telemetry_ref.v
-                if t.active {
-                  "LIVE · \{t.output_fps.to_int()} FPS"
-                } else {
-                  "IDLE · 0 MB VRAM"
+            let _ = lg::liquid_segmented_node(
+              nav_row,
+              fn() { ["Pipeline", "Frame Gen", "Capture & GPU", "A/B Preview"] },
+              fn() { active_tab.get() },
+              fn(idx) {
+                active_tab.set(idx)
+                if idx == 1 && fg_preview_image_key.untracked() == "" {
+                  refresh_fg_preview_image()
                 }
-              }),
-              look=view::WordsLook::{ ..view::words_plain, size: 10.5, weight: 600, line: 14.0, wrap: false },
+                if idx == 3 && preview_image_key.untracked() == "" {
+                  refresh_preview_image()
+                }
+              },
+              width=468.0,
+              height=28.0,
             )
-            .ink(view::Live::By(fn() {
-              if scaling_active.get() { accent_emerald() } else { accent_blue() }
-            }))
           })
-        })
-      })
+        },
+      )
 
       hdr.show(
         fn() { banner_text.get() != "" },
@@ -1961,10 +2274,11 @@ fn build_main_pane(parent : view::View) -> Unit {
       let _ = scroll_wrap.grow(view::Live::Is(1.0)).basis(view::Live::Is(Some(0.0)))
       let _ = ui::scroll_box(scroll_wrap, fn(body) {
         let _ = body.padding(view::Live::Is((24.0, 18.0, 24.0, 28.0)))
-        body.show(fn() { active_tab.get() == 0 }, fn(slot) { build_pipeline_tab(slot) })
-        body.show(fn() { active_tab.get() == 1 }, fn(slot) { build_framegen_tab(slot) })
-        body.show(fn() { active_tab.get() == 2 }, fn(slot) { build_capture_display_tab(slot) })
-        body.show(fn() { active_tab.get() == 3 }, fn(slot) { build_preview_bench_tab(slot) })
+        body.show(fn() { !pro_mode.get() }, fn(slot) { build_simple_home(slot) })
+        body.show(fn() { pro_mode.get() && active_tab.get() == 0 }, fn(slot) { build_pipeline_tab(slot) })
+        body.show(fn() { pro_mode.get() && active_tab.get() == 1 }, fn(slot) { build_framegen_tab(slot) })
+        body.show(fn() { pro_mode.get() && active_tab.get() == 2 }, fn(slot) { build_capture_display_tab(slot) })
+        body.show(fn() { pro_mode.get() && active_tab.get() == 3 }, fn(slot) { build_preview_bench_tab(slot) })
       })
     })
   })

@@ -345,10 +345,11 @@ fn run_gpu_shots(out_dir : String, prefix : String) -> Unit {
   run_gpu_benchmark_in_app()
   run_fg_benchmark_in_app()
   banner_text.set("")
+  pro_mode.set(false)
   active_tab.set(0)
 
   ui::take_picture(
-    "console-pipeline",
+    "console-simple",
     1080.0,
     fn(root) {
       ui::set_tree_theme(fn() { lg::ui_theme() })
@@ -356,7 +357,8 @@ fn run_gpu_shots(out_dir : String, prefix : String) -> Unit {
       build_main_window(root)
     },
     fn(b1) {
-      save_png("console-pipeline", b1)
+      save_png("console-simple", b1)
+      pro_mode.set(true)
       active_tab.set(1)
       ui::take_picture(
         "console-fg",
@@ -368,35 +370,8 @@ fn run_gpu_shots(out_dir : String, prefix : String) -> Unit {
         },
         fn(b2) {
           save_png("console-fg", b2)
-          active_tab.set(3)
-          ui::take_picture(
-            "console-preview",
-            1080.0,
-            fn(root) {
-              ui::set_tree_theme(fn() { lg::ui_theme() })
-              let _ = root.height(view::Live::Is(Some(720.0)))
-              build_main_window(root)
-            },
-            fn(b3) {
-              save_png("console-preview", b3)
-              seed_live_demo_telemetry()
-              ui::take_picture(
-                "hud",
-                hud_win_w,
-                fn(root) {
-                  ui::set_tree_theme(fn() { lg::ui_theme() })
-                  let _ = root.height(view::Live::Is(Some(hud_win_h))).ground(view::Live::Is(0x0D1117FFL))
-                  build_hud_content(root)
-                },
-                fn(b4) {
-                  save_png("hud", b4)
-                  ps_quit()
-                },
-                scale=2.0,
-              )
-            },
-            scale=2.0,
-          )
+          pro_mode.set(false)
+          ps_quit()
         },
         scale=2.0,
       )
@@ -508,30 +483,23 @@ pub fn main(_world : World) -> Int {
         run_gpu_benchmark_in_app()
         run_fg_benchmark_in_app()
         banner_text.set("")
-        seed_live_demo_telemetry()
-        show_hud_window()
+        pro_mode.set(false)
         active_tab.set(0)
       }
     } else if snap_live_dir != "" {
       snap_step.v = snap_step.v + 1
       if snap_step.v == 14 {
-        let s0 = ps_snap_window_path(0, "\{snap_live_dir}/win-console-pipeline.png")
-        let s1 = if hud_wid.v > 0 { ps_snap_window_path(hud_wid.v, "\{snap_live_dir}/win-hud.png") } else { false }
-        ps_println("snap-live-1: pipeline=\{s0} hud=\{s1}")
-        active_tab.set(1)
+        let s0 = ps_snap_window_path(0, "\{snap_live_dir}/win-console-simple.png")
+        ps_println("snap-live-1: simple=\{s0}")
+        pro_mode.set(true)
+        active_tab.set(0)
         ps_invalidate(0)
       } else if snap_step.v == 34 {
-        let s_fg = ps_snap_window_path(0, "\{snap_live_dir}/win-console-fg.png")
-        ps_println("snap-live-2: fg=\{s_fg}")
-        active_tab.set(3)
-        ps_invalidate(0)
-      } else if snap_step.v == 54 {
-        let s2 = ps_snap_window_path(0, "\{snap_live_dir}/win-console-preview.png")
-        ps_println("snap-live-3: preview=\{s2}")
+        let s1 = ps_snap_window_path(0, "\{snap_live_dir}/win-console-pro.png")
+        ps_println("snap-live-2: pro=\{s1}")
         ps_quit()
       } else {
         ps_invalidate(0)
-        if hud_wid.v > 0 { ps_invalidate(hud_wid.v) }
       }
     }
   })

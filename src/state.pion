@@ -16,7 +16,8 @@ let profiles_ver : signals::Signal[Int] = signals::signal(0)
 let selected_profile_id : signals::Signal[String] = signals::signal("default")
 let profile_search_field : ui::Field = ui::Field::new()
 
-// Main pane tabs: 0=Pipeline & Scaling, 1=Frame Gen & Sync, 2=Capture & Display, 3=A/B Preview & Bench
+// Main pane mode & tabs: pro_mode=false shows Simple Mode; pro_mode=true shows 4 tabs
+let pro_mode : signals::Signal[Bool] = signals::signal(false)
 let active_tab : signals::Signal[Int] = signals::signal(0)
 let banner_text : signals::Signal[String] = signals::signal("")
 
@@ -269,6 +270,105 @@ fn remove_pipeline_stage(idx : Int) -> Unit {
     }
     ScalingProfile::{ ..p, stages: next }
   })
+}
+
+fn simple_upscale_level(p : ScalingProfile) -> Int {
+  let mut has_on = false
+  let mut sharp = 0.0
+  let mut cas_on = false
+  let mut i = 0
+  while i < p.stages.length() {
+    let s = p.stages[i]
+    if s.enabled {
+      has_on = true
+      if s.kind == "cas" { cas_on = true }
+      if s.param_a > sharp { sharp = s.param_a }
+    }
+    i += 1
+  }
+  if !has_on {
+    0
+  } else if cas_on || sharp >= 0.72 {
+    2
+  } else {
+    1
+  }
+}
+
+fn set_simple_upscale_level(level : Int) -> Unit {
+  update_selected_profile(fn(p) {
+    let next : Array[PipelineStage] = []
+    let mut i = 0
+    while i < p.stages.length() {
+      let s = p.stages[i]
+      if level == 0 {
+        next.push(PipelineStage::{ ..s, enabled: false })
+      } else if level == 1 {
+        if i == 0 {
+          next.push(PipelineStage::{ ..s, enabled: true, param_a: 0.55 })
+        } else {
+          next.push(PipelineStage::{ ..s, enabled: false })
+        }
+      } else {
+        if i == 0 {
+          next.push(PipelineStage::{ ..s, enabled: true, param_a: 0.80 })
+        } else {
+          next.push(PipelineStage::{ ..s, enabled: true })
+        }
+      }
+      i += 1
+    }
+    if next.length() == 0 && level > 0 {
+      next.push(PipelineStage::{ id: "s1", kind: "fsr1", enabled: true, param_a: if level == 2 { 0.80 } else { 0.55 }, param_b: 0.0, custom_path: "" })
+    }
+    ScalingProfile::{ ..p, stages: next }
+  })
+}
+
+fn simple_fg_level(p : ScalingProfile) -> Int {
+  if p.fg_engine == "off" {
+    0
+  } else if p.fg_mode == "adaptive" {
+    3
+  } else if p.fg_multiplier >= 3 {
+    2
+  } else {
+    1
+  }
+}
+
+fn set_simple_fg_level(level : Int) -> Unit {
+  update_selected_profile(fn(p) {
+    if level == 0 {
+      ScalingProfile::{ ..p, fg_engine: "off" }
+    } else if level == 1 {
+      ScalingProfile::{ ..p, fg_engine: "auto_of", fg_mode: "fixed", fg_multiplier: 2, fg_hud_protect: true }
+    } else if level == 2 {
+      ScalingProfile::{ ..p, fg_engine: "auto_of", fg_mode: "fixed", fg_multiplier: 3, fg_hud_protect: true }
+    } else {
+      ScalingProfile::{ ..p, fg_engine: "auto_of", fg_mode: "adaptive", fg_multiplier: 2, fg_hud_protect: true }
+    }
+  })
+}
+
+fn selected_window_summary() -> String {
+  let _ = windows_ver.get()
+  let h = selected_window_handle.get()
+  let all = windows_ref.v
+  let mut i = 0
+  while i < all.length() {
+    if all[i].handle == h {
+      let w = all[i]
+      return "\{w.title} (\{w.width}×\{w.height})"
+    }
+    i += 1
+  }
+  if all.length() > 0 {
+    let w = all[0]
+    "\{w.title} (\{w.width}×\{w.height})"
+  } else {
+    "Active window on hotkey"
+  }
 }
 
 fn push_frametime_sample(ms : Double) -> Unit {

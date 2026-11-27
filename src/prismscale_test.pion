@@ -36,12 +36,13 @@ test "output rect geometry for aspect, fullscreen, integer, and custom scale" {
   debug_assert(w3 == 2560 && h3 == 1440 && x3 == 640 && y3 == 360, "custom 2x centered")
 }
 
-test "main console passes apple ui audit across all tabs in dark and light" {
+test "main console passes apple ui audit in simple mode and all pro tabs" {
   seed_demo_hardware_if_empty()
 
-  let check_tab = fn(tab : Int, dark : Bool, lbl : String) -> Unit {
+  let check_view = fn(pro : Bool, tab : Int, dark : Bool, lbl : String) -> Unit {
     lg::set_dark(Some(dark))
     app_dark.set(dark)
+    pro_mode.set(pro)
     active_tab.set(tab)
     let t = ui::Tester::tree(fn(root) {
       ui::set_tree_theme(fn() { lg::ui_theme() })
@@ -50,13 +51,36 @@ test "main console passes apple ui audit across all tabs in dark and light" {
     lg::assert_apple_ui(t, label=lbl)
   }
 
-  check_tab(0, true, "prismscale-pipeline-dark")
-  check_tab(1, true, "prismscale-fg-dark")
-  check_tab(2, true, "prismscale-capture-dark")
-  check_tab(3, true, "prismscale-preview-dark")
-  check_tab(0, false, "prismscale-pipeline-light")
-  check_tab(1, false, "prismscale-fg-light")
-  check_tab(3, false, "prismscale-preview-light")
+  check_view(false, 0, true, "prismscale-simple-dark")
+  check_view(false, 0, false, "prismscale-simple-light")
+  check_view(true, 0, true, "prismscale-pipeline-dark")
+  check_view(true, 1, true, "prismscale-fg-dark")
+  check_view(true, 2, true, "prismscale-capture-dark")
+  check_view(true, 3, true, "prismscale-preview-dark")
+  check_view(true, 0, false, "prismscale-pipeline-light")
+  check_view(true, 1, false, "prismscale-fg-light")
+  check_view(true, 3, false, "prismscale-preview-light")
+  pro_mode.set(false)
+}
+
+test "simple mode controls mutate active profile cleanly" {
+  selected_profile_id.set("default")
+  set_simple_upscale_level(0)
+  debug_assert(simple_upscale_level(selected_profile()) == 0, "upscale off")
+  set_simple_upscale_level(2)
+  debug_assert(simple_upscale_level(selected_profile()) == 2, "upscale sharp")
+  set_simple_upscale_level(1)
+  debug_assert(simple_upscale_level(selected_profile()) == 1, "upscale balanced")
+
+  set_simple_fg_level(0)
+  debug_assert(simple_fg_level(selected_profile()) == 0, "fg off")
+  set_simple_fg_level(1)
+  debug_assert(simple_fg_level(selected_profile()) == 1 && selected_profile().fg_hud_protect, "fg 2x + hud protect")
+  set_simple_fg_level(2)
+  debug_assert(simple_fg_level(selected_profile()) == 2 && selected_profile().fg_multiplier == 3, "fg 3x")
+  set_simple_fg_level(3)
+  debug_assert(simple_fg_level(selected_profile()) == 3 && selected_profile().fg_mode == "adaptive", "fg adaptive")
+  set_simple_fg_level(0)
 }
 
 test "phase 2 capabilities, fg benchmark json, and custom shader stage roundtrip" {
