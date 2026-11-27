@@ -508,6 +508,12 @@ fn handle_native_message(payload : String) -> Unit {
       let wid = jint(o, "wid", -1)
       if wid == hud_wid.v { hide_hud_window() }
     }
+    "overlay_shown" => {
+      if selected_profile().draw_hud {
+        show_hud_window()
+        if hud_wid.v > 0 { ps_raise_hud(hud_wid.v) }
+      }
+    }
     "telemetry" => {
       let t = parse_telemetry_obj(o)
       telemetry_ref.v = t
@@ -517,7 +523,10 @@ fn handle_native_message(payload : String) -> Unit {
       if t.frame_time_ms > 0.0 {
         push_frametime_sample(t.frame_time_ms)
       }
-      if hud_wid.v > 0 { ps_invalidate(hud_wid.v) }
+      if hud_wid.v > 0 {
+        if hud_visible.untracked() { ps_raise_hud(hud_wid.v) }
+        ps_invalidate(hud_wid.v)
+      }
     }
     "beauty_ready" => {
       handle_beauty_ready(jstr(o, "key", ""))
@@ -664,6 +673,40 @@ fn run_gpu_shots(out_dir : String, prefix : String) -> Unit {
   )
 }
 
+fn parse_int64_str(s : String) -> Int64 {
+  let b = s.to_bytes()
+  if b.length() == 0 { return 0L }
+  let mut i = 0
+  let mut neg = false
+  if b[0].to_int() == 45 {
+    neg = true
+    i = 1
+  }
+  let mut v = 0L
+  while i < b.length() {
+    let c = b[i].to_int()
+    if c >= 48 && c <= 57 {
+      v = v * 10L + (c - 48).to_int64()
+    } else {
+      break
+    }
+    i += 1
+  }
+  if neg { -v } else { v }
+}
+
+fn strip_leading_at(s : String) -> String {
+  let b = s.to_bytes()
+  if b.length() <= 1 || b[0].to_int() != 64 { return s }
+  let out = Bytes::new(b.length() - 1)
+  let mut i = 1
+  while i < b.length() {
+    out[i - 1] = b[i]
+    i += 1
+  }
+  text_of(out)
+}
+
 pub fn main(_world : World) -> Int {
   host::install()
   load_platform_info()
@@ -707,7 +750,11 @@ pub fn main(_world : World) -> Int {
   }
   if args.length() > 0 && args[0] == "--bench-gpu" {
     let out_dir = if args.length() > 1 { args[1] } else { "" }
-    let res = ps_engine_bench_run(out_dir, 960, 540, 1920, 1080)
+    let sw = if args.length() > 2 { parse_int64_str(args[2]).to_int() } else { 960 }
+    let sh = if args.length() > 3 { parse_int64_str(args[3]).to_int() } else { 540 }
+    let dw = if args.length() > 4 { parse_int64_str(args[4]).to_int() } else { 1920 }
+    let dh = if args.length() > 5 { parse_int64_str(args[5]).to_int() } else { 1080 }
+    let res = ps_engine_bench_run(out_dir, sw, sh, dw, dh)
     ps_println(res)
     match json_of(res) {
       Some(json::Json::Object(o)) => return if jbool(o, "ok", false) { 0 } else { 1 }
@@ -715,20 +762,38 @@ pub fn main(_world : World) -> Int {
     }
   }
   if args.length() > 0 && args[0] == "--test-live" {
-    let target = if args.length() > 1 && args[1] == "display" {
-      -1L
+    let target = if args.length() > 1 {
+      if args[1] == "display" {
+        -1L
+      } else if args[1] == "0" || args[1] == "active" {
+        0L
+      } else {
+        parse_int64_str(args[1])
+      }
     } else {
       0L
     }
+    let mut cfg = ""
     if args.length() > 2 {
       let pid = args[2]
-      if pid == "persisted" {
+      let pb = pid.to_bytes()
+      if pb.length() > 1 && pb[0].to_int() == 64 {
+        cfg = ps_read_file_text(strip_leading_at(pid))
+      } else if pid == "persisted" {
         load_persisted_profiles()
       } else {
         selected_profile_id.set(pid)
       }
     }
-    let cfg = profile_to_json(selected_profile())
+    if cfg == "" {
+      cfg = profile_to_json(selected_profile())
+    }
+    let dur_ms = if args.length() > 3 {
+      let d = parse_int64_str(args[3]).to_double()
+      if d >= 400.0 && d <= 20000.0 { d } else { 1800.0 }
+    } else {
+      1800.0
+    }
     let started = ps_engine_start_profile(target, cfg)
     if !started {
       ps_println("{\"ok\":false,\"error\":\"start returned false\"}")
@@ -736,11 +801,8 @@ pub fn main(_world : World) -> Int {
     }
     let t0 = ps_now_ms()
     let mut last_tel = ""
-    while ps_now_ms() - t0 < 1600.0 {
+    while ps_now_ms() - t0 < dur_ms {
       last_tel = ps_engine_telemetry_text()
-      if last_tel.contains("\"output_fps\":") && !last_tel.contains("\"output_fps\":0.0") {
-        if ps_now_ms() - t0 >= 800.0 { break }
-      }
     }
     let ts0 = ps_now_ms()
     ps_engine_stop()
@@ -752,6 +814,7 @@ pub fn main(_world : World) -> Int {
   let snap_gpu_dir = if args.length() > 2 && args[0] == "--snap-gpu" { args[1] } else { "" }
   let snap_gpu_prefix = if args.length() > 2 && args[0] == "--snap-gpu" { args[2] } else { "shot" }
   let snap_live_dir = if args.length() > 1 && args[0] == "--snap-live" { args[1] } else { "" }
+  let test_hud_dir = if args.length() > 1 && args[0] == "--test-hud" { args[1] } else { "" }
 
   load_persisted_profiles()
   load_persisted_settings()
@@ -759,6 +822,12 @@ pub fn main(_world : World) -> Int {
 
   let tray = ps_start()
   tray_ready.set(tray != 0)
+
+  let logo_png = ps_app_logo_png_bytes()
+  if logo_png.length() > 8 {
+    ui::add_image("app-logo", logo_png)
+    app_logo_ready.set(true)
+  }
 
   ui::on_message_said("ps", fn(payload, _bytes) {
     handle_native_message(payload)
@@ -792,6 +861,7 @@ pub fn main(_world : World) -> Int {
   let _ = ui::on_before_frame(fn() {
     if !booted.v {
       booted.v = true
+      ps_apply_window_icon(0)
       if snap_gpu_dir != "" {
         run_gpu_shots(snap_gpu_dir, snap_gpu_prefix)
         return
@@ -809,11 +879,30 @@ pub fn main(_world : World) -> Int {
         }
         refresh_beauty_preview()
         ps_invalidate(0)
+      } else if test_hud_dir != "" {
+        capture_scope.set("display")
+        selected_profile_id.set("hdr-240")
+        start_scaling_now(true)
+        ps_invalidate(0)
       } else {
         ps_set_window_dark(0, if app_dark.untracked() { 1 } else { 0 })
         ps_trim_memory()
         refresh_beauty_preview()
         let _ = check_vram_advisory(false)
+      }
+    } else if test_hud_dir != "" {
+      snap_step.v = snap_step.v + 1
+      let t = telemetry_ref.v
+      let ready_hud = t.active && t.output_fps > 0.5 && snap_step.v >= 35
+      if ready_hud || snap_step.v >= 220 {
+        let s_hud = if hud_wid.v > 0 { ps_snap_window_path(hud_wid.v, "\{test_hud_dir}/qa_live_hud.png") } else { false }
+        let s_main = ps_snap_window_path(0, "\{test_hud_dir}/qa_live_main_active.png")
+        ps_println("HUD_TEST wid=\{hud_wid.v} vis=\{hud_visible.untracked()} snap_hud=\{s_hud} snap_main=\{s_main} cap_fps=\{fmt_1dp(t.capture_fps)} out_fps=\{fmt_1dp(t.output_fps)} step=\{snap_step.v}")
+        stop_scaling_now()
+        ps_quit()
+      } else {
+        if hud_wid.v > 0 { ps_invalidate(hud_wid.v) }
+        ps_invalidate(0)
       }
     } else if snap_live_dir != "" {
       snap_step.v = snap_step.v + 1

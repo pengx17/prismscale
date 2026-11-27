@@ -46,14 +46,17 @@ New-Item -ItemType Directory -Force $outDir, $shimDir | Out-Null
 $ccWrap = Join-Path $shimDir "clang_msvc.exe"
 $cxxWrap = Join-Path $shimDir "clangxx_msvc.exe"
 $wrapSrc = Join-Path $shimDir "clang_msvc.c"
+$rcFile = Join-Path $root "native\win\prismscale.rc"
+$resFile = Join-Path $shimDir "prismscale.res"
 $clangEsc = $ClangBin -replace '\\', '\\'
 $clangxxEsc = $clangxxBin -replace '\\', '\\'
+$resEsc = $resFile -replace '\\', '\\'
 @"
 #include <process.h>
 #include <stdlib.h>
 #include <string.h>
 int main(int argc, char **argv) {
-  const char **args = (const char **)malloc((size_t)(argc + 4) * sizeof(char *));
+  const char **args = (const char **)malloc((size_t)(argc + 6) * sizeof(char *));
   if (!args) return 1;
 #ifdef IS_CXX
   const char *exe = "$clangxxEsc";
@@ -61,11 +64,20 @@ int main(int argc, char **argv) {
   const char *exe = "$clangEsc";
 #endif
   int k = 0;
+  int compile_only = 0;
+  int linking_app = 0;
   args[k++] = "clang";
   args[k++] = "--target=x86_64-pc-windows-msvc";
   for (int i = 1; i < argc; i++) {
     if (strcmp(argv[i], "-fuse-ld=lld") == 0) continue;
+    if (strcmp(argv[i], "-c") == 0) compile_only = 1;
+    if (strcmp(argv[i], "-o") == 0 && i + 1 < argc && strstr(argv[i + 1], "prismscale.exe") != NULL) {
+      linking_app = 1;
+    }
     args[k++] = argv[i];
+  }
+  if (!compile_only && linking_app) {
+    args[k++] = "$resEsc";
   }
   args[k] = NULL;
   return (int)_spawnv(_P_WAIT, exe, args);
@@ -89,7 +101,9 @@ $testLine = if ($Test) { "@`"$Pionc`" test . >> `"$buildLog`" 2>&1`r`n@if errorl
 @set "PION_WIN_ABI=msvc"
 $qbeLine
 @cd /d "$root"
-@"$Pionc" build $relFlag . -o "$exeOut" > "$buildLog" 2>&1
+@rc.exe /nologo /fo "$resFile" "$rcFile" > "$buildLog" 2>&1
+@if errorlevel 1 exit /b %ERRORLEVEL%
+@"$Pionc" build $relFlag . -o "$exeOut" >> "$buildLog" 2>&1
 @if errorlevel 1 exit /b %ERRORLEVEL%
 $testLine
 @exit /b 0

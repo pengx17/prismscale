@@ -155,6 +155,21 @@ test "settings page and zh/en localization pass apple ui audit and roundtrip jso
   check_settings("zh", false, "prismscale-settings-zh-light")
   check_settings("en", false, "prismscale-settings-en-light")
   check_settings("zh", true, "prismscale-settings-zh-dark")
+  app_lang.set("en")
+  lg::set_dark(Some(true))
+  app_dark.set(true)
+  nav_page.set(0)
+  let t_en_q = ui::Tester::tree(fn(root) {
+    ui::set_tree_theme(fn() { lg::ui_theme() })
+    build_main_window(root)
+  }, width=1040.0, height=680.0, dark=true)
+  lg::assert_apple_ui(t_en_q, label="prismscale-v2-home-en-dark")
+  nav_page.set(1)
+  let t_en_b = ui::Tester::tree(fn(root) {
+    ui::set_tree_theme(fn() { lg::ui_theme() })
+    build_main_window(root)
+  }, width=1040.0, height=680.0, dark=true)
+  lg::assert_apple_ui(t_en_b, label="prismscale-v2-beauty-en-dark")
   nav_page.set(0)
   reset_default_settings()
 }

@@ -7,6 +7,7 @@ extern "C" fn ps_set_tray_active(active : Int) -> Unit = "ps_set_tray_active"
 extern "C" fn ps_next_win_clear() -> Unit = "ps_next_win_clear"
 extern "C" fn ps_setup_floating(wid : Int, non_activating : Int, exclude_capture : Int) -> Int = "ps_setup_floating"
 extern "C" fn ps_place_hud(wid : Int, corner : Int, w : Int, h : Int, show : Int) -> Unit = "ps_place_hud"
+extern "C" fn ps_raise_hud(wid : Int) -> Unit = "ps_raise_hud"
 extern "C" fn ps_hide_window(wid : Int) -> Unit = "ps_hide_window"
 extern "C" fn ps_move_window(wid : Int) -> Unit = "ps_move_window"
 extern "C" fn ps_invalidate(wid : Int) -> Unit = "ps_invalidate"
@@ -15,6 +16,9 @@ extern "C" fn ps_engine_stop() -> Unit = "ps_engine_stop"
 extern "C" fn ps_engine_toggle_split(on : Int, pos : Double) -> Unit = "ps_engine_toggle_split"
 extern "C" fn ps_trim_memory() -> Unit = "ps_trim_memory"
 extern "C" fn ps_set_window_dark(wid : Int, dark : Int) -> Unit = "ps_set_window_dark"
+extern "C" fn ps_apply_window_icon(wid : Int) -> Unit = "ps_apply_window_icon"
+
+extern "C" fn c_ps_app_logo_png() -> Ptr = "ps_app_logo_png"
 
 extern "C" fn c_ps_args() -> Ptr = "ps_args"
 extern "C" fn c_ps_platform_info() -> Ptr = "ps_platform_info"
@@ -108,6 +112,7 @@ fn ps_list_displays_text() -> String { text_of(take_mb_bytes(c_ps_list_displays(
 fn ps_engine_telemetry_text() -> String { text_of(take_mb_bytes(c_ps_engine_telemetry())) }
 fn ps_engine_capabilities_text() -> String { text_of(take_mb_bytes(c_ps_engine_capabilities())) }
 fn ps_engine_vram_info_text() -> String { text_of(take_mb_bytes(c_ps_engine_vram_info())) }
+fn ps_app_logo_png_bytes() -> Bytes { take_mb_bytes(c_ps_app_logo_png()) }
 
 fn ps_set_menu_text(spec : String) -> Unit {
   let b = spec.to_bytes()

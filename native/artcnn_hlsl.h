@@ -1330,6 +1330,16 @@ void CSArtDown(uint3 id : SV_DispatchThreadID) {
 void CSArtOut(uint3 id : SV_DispatchThreadID) {
   if (id.x >= dst_w || id.y >= dst_h) return;
   float2 uv = (float2(id.xy) + 0.5) / float2(dst_w, dst_h);
+  float src_ar = (float)src_w / max(1.0, (float)src_h);
+  float dst_ar = (float)dst_w / max(1.0, (float)dst_h);
+  if (abs(src_ar - dst_ar) > 0.02) {
+    float2 fit_scale = (src_ar > dst_ar) ? float2(1.0, src_ar / dst_ar) : float2(dst_ar / src_ar, 1.0);
+    uv = (uv - 0.5) * fit_scale + 0.5;
+    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
+      outTex[id.xy] = float4(0.0, 0.0, 0.0, 1.0);
+      return;
+    }
+  }
   if (split_on != 0) {
     int sx = (int)(split_pos * (float)dst_w);
     if (abs((int)id.x - sx) <= 1) { outTex[id.xy] = float4(0.22, 0.74, 0.97, 1.0); return; }
@@ -1338,27 +1348,17 @@ void CSArtOut(uint3 id : SV_DispatchThreadID) {
       outTex[id.xy] = float4(texA.Load(int3(np, 0)).rgb, 1.0);
       return;
     }
-  } else {
-    float src_ar = (float)src_w / max(1.0, (float)src_h);
-    float dst_ar = (float)dst_w / max(1.0, (float)dst_h);
-    if (abs(src_ar - dst_ar) > 0.02) {
-      float2 fit_scale = (src_ar > dst_ar) ? float2(1.0, src_ar / dst_ar) : float2(dst_ar / src_ar, 1.0);
-      uv = (uv - 0.5) * fit_scale + 0.5;
-      if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
-        outTex[id.xy] = float4(0.0, 0.0, 0.0, 1.0);
-        return;
-      }
-    }
   }
   float3 bc = art_bicubic(uv);
   float y_nn = art_sample_d2s_luma(uv);
   float y_bc = art_luma(bc);
+  float blend = clamp(sharpness, 0.0, 1.5);
   float3 col;
   if (hdr_scale > 1.01) {
     float y_lin = pow(max(y_nn, 0.0), 2.2) * hdr_scale;
-    col = bc + (y_lin - y_bc);
+    col = max(bc + (y_lin - y_bc) * blend, 0.0);
   } else {
-    col = saturate(bc + (y_nn - y_bc));
+    col = saturate(bc + (y_nn - y_bc) * blend);
   }
   outTex[id.xy] = float4(col, 1.0);
 }

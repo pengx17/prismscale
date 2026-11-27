@@ -1,18 +1,20 @@
 import "ui"
 import "view"
 
-let hud_win_w : Double = 140.0
-let hud_win_h : Double = 30.0
+let hud_win_w : Double = 160.0
+let hud_win_h : Double = 32.0
 
 pub fn build_hud_content(root : view::View) -> Unit {
   let _ = root.box(fn(outer) {
     let _ = outer
     .fill()
     .row(view::Live::Is(true))
-    .padding(view::Live::Is((8.0, 4.0, 8.0, 4.0)))
+    .padding(view::Live::Is((10.0, 4.0, 10.0, 4.0)))
     .gap(view::Live::Is(5.0))
+    .radius(view::Live::Is(8.0))
     .lines_up(view::Live::Is(Some(view::Along::Middle)))
-    .ground(view::Live::Is(0x00000000L))
+    .ground(view::Live::Is(0x0B101AD8L))
+    .edge(view::Live::Is((1.0, 0xFFFFFF2AL)))
     .on_drag(fn(ev) {
       match ev {
         view::DragEvent::Start(_, _, _) => {

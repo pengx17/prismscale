@@ -12,6 +12,7 @@ let startup_pro_mode : signals::Signal[Bool] = signals::signal(false)
 let countdown_delay_secs : signals::Signal[Int] = signals::signal(5)
 let hud_corner : signals::Signal[Int] = signals::signal(0)
 let tray_ready : signals::Signal[Bool] = signals::signal(false)
+let app_logo_ready : signals::Signal[Bool] = signals::signal(false)
 let platform_os : signals::Signal[String] = signals::signal("Desktop")
 let platform_arch : signals::Signal[String] = signals::signal("native")
 let gpu_backend_label : signals::Signal[String] = signals::signal("D3D11 / Metal")
@@ -428,7 +429,7 @@ fn set_simple_fg_level(level : Int) -> Unit {
     } else if level == 2 {
       ScalingProfile::{ ..p, fg_engine: "auto_of", fg_mode: "fixed", fg_multiplier: 3, fg_hud_protect: true }
     } else {
-      ScalingProfile::{ ..p, fg_engine: "auto_of", fg_mode: "adaptive", fg_multiplier: 2, fg_hud_protect: true }
+      ScalingProfile::{ ..p, fg_engine: "auto_of", fg_mode: "adaptive", fg_multiplier: 2, fg_target_fps: 0, fg_hud_protect: true }
     }
   })
 }

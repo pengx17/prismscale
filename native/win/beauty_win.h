@@ -67,6 +67,8 @@ struct BeautySettings {
       b.dark_circle = 0.85f; b.nasolabial = 0.65f;
       b.slim = 0.46f; b.slim_cheek = 0.34f; b.slim_nose = 0.28f;
       b.eye = 0.36f; b.aegyo_sal = 0.45f; b.iris_bright = 0.60f; b.lip_tint = 0.55f;
+    } else if (m == "custom") {
+      b.mode = "custom";
     } else {
       b.mode = "off";
     }

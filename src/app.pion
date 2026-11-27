@@ -1092,7 +1092,9 @@ fn build_pipeline_tab(parent : view::View) -> Unit {
         })
         build_chip(quick, "xBR", false, fn() { set_single("xbr", 0.80) })
         build_chip(quick, "Integer", false, fn() { set_single("integer", 1.0) })
-        build_chip(quick, "MetalFX", false, fn() { set_single("metalfx", 0.50) })
+        quick.show(fn() { platform_os.get() == "macOS" }, fn(slot) {
+          build_chip(slot, "MetalFX", false, fn() { set_single("metalfx", 0.50) })
+        })
       })
 
       let _ = chain_card.box(fn(cs_row) {
@@ -1458,10 +1460,10 @@ fn build_framegen_tab(parent : view::View) -> Unit {
       .ground(view::Live::By(fn() { lg::surface().card }))
       .edge(view::Live::By(fn() { (lg::hairline_w, lg::surface().separator) }))
 
-      build_form_row(
+      build_form_row_live(
         group,
-        "Interpolation backend",
-        "Dedicated optical flow silicon avoids starving game shader cores",
+        fn() { tr("插帧光流引擎", "Interpolation backend") },
+        fn() { tr("使用独立硬件光流单元，避免抢占游戏着色器核心", "Dedicated optical flow silicon avoids starving game shader cores") },
         false,
         fn(right) {
           build_outline_btn(
@@ -1482,15 +1484,15 @@ fn build_framegen_tab(parent : view::View) -> Unit {
         },
       )
 
-      build_form_row(
+      build_form_row_live(
         group,
-        "Generation mode",
-        "Fixed multiplies base FPS; Adaptive locks smoothly to display refresh rate",
+        fn() { tr("补帧模式", "Generation mode") },
+        fn() { tr("固定倍率放大原帧率；自适应平滑锁定显示器刷新率", "Fixed multiplies base FPS; Adaptive locks smoothly to display refresh rate") },
         true,
         fn(right) {
           let _ = build_flat_segmented(
             right,
-            fn() { ["Fixed", "Adaptive"] },
+            fn() { [tr("固定倍率", "Fixed"), tr("自适应", "Adaptive")] },
             fn() {
               let _ = profiles_ver.get()
               let _ = selected_profile_id.get()
@@ -1507,10 +1509,10 @@ fn build_framegen_tab(parent : view::View) -> Unit {
         },
       )
 
-      build_form_row(
+      build_form_row_live(
         group,
-        "Multiplier",
-        "2× is the latency sweet spot; 3×/4× for 240Hz displays",
+        fn() { tr("补帧倍率", "Multiplier") },
+        fn() { tr("2× 兼顾流畅与低延迟；3×/4× 适合 240Hz 高刷屏", "2× is the latency sweet spot; 3×/4× for 240Hz displays") },
         true,
         fn(right) {
           let _ = build_flat_segmented(
@@ -1534,10 +1536,10 @@ fn build_framegen_tab(parent : view::View) -> Unit {
         },
       )
 
-      build_form_row(
+      build_form_row_live(
         group,
-        "Flow resolution scale",
-        "Lower flow scale cuts GPU cost on 4K displays (recommended 50–75% at 4K)",
+        fn() { tr("光流分辨率比例", "Flow resolution scale") },
+        fn() { tr("4K 屏下适当降低光流比例可大幅降低显存与 GPU 开销（推荐 50–75%）", "Lower flow scale cuts GPU cost on 4K displays (recommended 50–75% at 4K)") },
         true,
         fn(right) {
           let _ = right.box(fn(vlbl) {
@@ -1565,7 +1567,7 @@ fn build_framegen_tab(parent : view::View) -> Unit {
               fn(v) {
                 update_selected_profile(fn(p) { ScalingProfile::{ ..p, fg_flow_scale: v.to_int() } })
               },
-              fn() { "Flow scale" },
+              fn() { tr("光流比例", "Flow scale") },
               least=25.0,
               most=100.0,
               step=5.0,
@@ -1574,10 +1576,10 @@ fn build_framegen_tab(parent : view::View) -> Unit {
         },
       )
 
-      build_form_row(
+      build_form_row_live(
         group,
-        "UI / HUD static-region protection",
-        "Detect static HUD pixels and bypass optical flow warping to eliminate text smearing",
+        fn() { tr("静态 HUD / 字幕防畸变保护", "UI / HUD static-region protection") },
+        fn() { tr("自动识别静态血条与字幕区域并跳过光流扭曲，防止文字果冻糊影", "Detect static HUD pixels and bypass optical flow warping to eliminate text smearing") },
         true,
         fn(right) {
           let _ = build_flat_toggle(
@@ -1591,7 +1593,7 @@ fn build_framegen_tab(parent : view::View) -> Unit {
               update_selected_profile(fn(p) { ScalingProfile::{ ..p, fg_hud_protect: on } })
               refresh_fg_preview_image()
             },
-            fn() { "HUD protection" },
+            fn() { tr("HUD 保护", "HUD protection") },
           )
         },
       )
@@ -1605,10 +1607,10 @@ fn build_framegen_tab(parent : view::View) -> Unit {
       .ground(view::Live::By(fn() { lg::surface().card }))
       .edge(view::Live::By(fn() { (lg::hairline_w, lg::surface().separator) }))
 
-      build_form_row(
+      build_form_row_live(
         group,
-        "Presentation sync",
-        "DXGI Flip Discard + Waitable SwapChain + built-in QPC pacer (no external RTSS required)",
+        fn() { tr("呈现同步策略", "Presentation sync") },
+        fn() { tr("DXGI Flip Discard + Waitable SwapChain + 内置 QPC 稳帧器", "DXGI Flip Discard + Waitable SwapChain + built-in QPC pacer (no external RTSS required)") },
         false,
         fn(right) {
           build_outline_btn(
@@ -1629,10 +1631,10 @@ fn build_framegen_tab(parent : view::View) -> Unit {
         },
       )
 
-      build_form_row(
+      build_form_row_live(
         group,
-        "VRR / G-Sync support",
-        "Enable ALLOW_TEARING and Independent Flip promotion for 240Hz variable refresh monitors",
+        fn() { tr("VRR / G-Sync 可变刷新率", "VRR / G-Sync support") },
+        fn() { tr("启用 ALLOW_TEARING 与独立翻转，充分发挥 240Hz 可变刷新率显示器", "Enable ALLOW_TEARING and Independent Flip promotion for 240Hz variable refresh monitors") },
         true,
         fn(right) {
           let _ = build_flat_toggle(
@@ -1645,15 +1647,15 @@ fn build_framegen_tab(parent : view::View) -> Unit {
             fn(on) {
               update_selected_profile(fn(p) { ScalingProfile::{ ..p, vrr_support: on } })
             },
-            fn() { "VRR support" },
+            fn() { tr("VRR 支持", "VRR support") },
           )
         },
       )
 
-      build_form_row(
+      build_form_row_live(
         group,
-        "Max frame latency",
-        "Waitable swapchain queue depth (1 = lowest input lag)",
+        fn() { tr("最大帧排队延迟", "Max frame latency") },
+        fn() { tr("Waitable SwapChain 队列深度（1 = 最低输入延迟）", "Waitable swapchain queue depth (1 = lowest input lag)") },
         true,
         fn(right) {
           let _ = build_flat_segmented(
@@ -1689,10 +1691,10 @@ fn build_capture_display_tab(parent : view::View) -> Unit {
       .ground(view::Live::By(fn() { lg::surface().card }))
       .edge(view::Live::By(fn() { (lg::hairline_w, lg::surface().separator) }))
 
-      build_form_row(
+      build_form_row_live(
         group,
-        "Capture API",
-        "WGC uses zero-copy D3D11 textures; ScreenCaptureKit uses zero-copy IOSurface on macOS",
+        fn() { tr("捕获接口", "Capture API") },
+        fn() { tr("WGC 零拷贝 D3D11 纹理（支持 HDR）；GDI 作为兼容回退", "WGC uses zero-copy D3D11 textures; ScreenCaptureKit uses zero-copy IOSurface on macOS") },
         false,
         fn(right) {
           build_outline_btn(
@@ -1713,10 +1715,10 @@ fn build_capture_display_tab(parent : view::View) -> Unit {
         },
       )
 
-      build_form_row(
+      build_form_row_live(
         group,
-        "HDR color pipeline",
-        "FP16 scRGB capture with accurate SDR white-level normalization (no HDR washout)",
+        fn() { tr("HDR 色彩管线", "HDR color pipeline") },
+        fn() { tr("FP16 scRGB 线性捕获取值与精准 SDR 白点归一化（无发灰过曝）", "FP16 scRGB capture with accurate SDR white-level normalization (no HDR washout)") },
         true,
         fn(right) {
           build_outline_btn(
@@ -1746,10 +1748,10 @@ fn build_capture_display_tab(parent : view::View) -> Unit {
       .ground(view::Live::By(fn() { lg::surface().card }))
       .edge(view::Live::By(fn() { (lg::hairline_w, lg::surface().separator) }))
 
-      build_form_row(
+      build_form_row_live(
         group,
-        "Decouple hardware cursor",
-        "Keep cursor out of frame interpolation so mouse movement stays 0-lag and ghost-free",
+        fn() { tr("硬件指针解耦", "Decouple hardware cursor") },
+        fn() { tr("将鼠标指针排除在光流补帧外，保持零延迟无拖影", "Keep cursor out of frame interpolation so mouse movement stays 0-lag and ghost-free") },
         false,
         fn(right) {
           let _ = build_flat_toggle(
@@ -1760,15 +1762,15 @@ fn build_capture_display_tab(parent : view::View) -> Unit {
               selected_profile().cursor_decouple
             },
             fn(on) { update_selected_profile(fn(p) { ScalingProfile::{ ..p, cursor_decouple: on } }) },
-            fn() { "Decouple cursor" },
+            fn() { tr("指针解耦", "Decouple cursor") },
           )
         },
       )
 
-      build_form_row(
+      build_form_row_live(
         group,
-        "Clip cursor to scaled window",
-        "Prevent pointer from escaping onto secondary monitors during fast camera motion",
+        fn() { tr("将指针限制在缩放窗口内", "Clip cursor to scaled window") },
+        fn() { tr("快速转身时防止鼠标滑出到副屏", "Prevent pointer from escaping onto secondary monitors during fast camera motion") },
         true,
         fn(right) {
           let _ = build_flat_toggle(
@@ -1779,15 +1781,15 @@ fn build_capture_display_tab(parent : view::View) -> Unit {
               selected_profile().cursor_clip
             },
             fn(on) { update_selected_profile(fn(p) { ScalingProfile::{ ..p, cursor_clip: on } }) },
-            fn() { "Clip cursor" },
+            fn() { tr("限制指针", "Clip cursor") },
           )
         },
       )
 
-      build_form_row(
+      build_form_row_live(
         group,
-        "Scale / hide cursor",
-        "Match cursor scale to upscaled viewport or hide system cursor for controller play",
+        fn() { tr("指针缩放 / 隐藏", "Scale / hide cursor") },
+        fn() { tr("按缩放比例匹配光标尺寸，或手柄游玩时隐藏系统光标", "Match cursor scale to upscaled viewport or hide system cursor for controller play") },
         true,
         fn(right) {
           build_outline_btn(
@@ -1795,7 +1797,13 @@ fn build_capture_display_tab(parent : view::View) -> Unit {
             fn() {
               let _ = profiles_ver.get()
               let _ = selected_profile_id.get()
-              if selected_profile().cursor_hide { "Cursor: Hidden" } else if selected_profile().cursor_scale { "Cursor: Scaled" } else { "Cursor: Native" }
+              if selected_profile().cursor_hide {
+                tr("指针：隐藏", "Cursor: Hidden")
+              } else if selected_profile().cursor_scale {
+                tr("指针：随画面缩放", "Cursor: Scaled")
+              } else {
+                tr("指针：原生", "Cursor: Native")
+              }
             },
             false,
             false,
@@ -3140,8 +3148,8 @@ fn build_v2_nav_item(
     let _ = btn
     .row(view::Live::Is(true))
     .height(view::Live::Is(Some(36.0)))
-    .padding(view::Live::Is((10.0, 0.0, 10.0, 0.0)))
-    .gap(view::Live::Is(14.0))
+    .padding(view::Live::Is((10.0, 0.0, 8.0, 0.0)))
+    .gap(view::Live::Is(8.0))
     .radius(view::Live::Is(6.0))
     .shrink(view::Live::Is(0.0))
     .lines_up(view::Live::Is(Some(view::Along::Middle)))
@@ -3183,7 +3191,7 @@ fn build_v2_nav_item(
       fn(slot) {
         let _ = slot
         .height(view::Live::Is(Some(18.0)))
-        .padding(view::Live::Is((6.0, 0.0, 6.0, 0.0)))
+        .padding(view::Live::Is((5.0, 0.0, 5.0, 0.0)))
         .radius(view::Live::Is(4.0))
         .shrink(view::Live::Is(0.0))
         .lines_up(view::Live::Is(Some(view::Along::Middle)))
@@ -3193,7 +3201,7 @@ fn build_v2_nav_item(
           let _ = bt
           .words(
             view::Live::By(badge),
-            look=view::WordsLook::{ ..view::words_plain, size: 11.0, weight: 600, line: 14.0, wrap: false },
+            look=view::WordsLook::{ ..view::words_plain, size: 10.5, weight: 600, line: 14.0, wrap: false },
           )
           .ink(view::Live::By(fn() { v2_accent() }))
         })
@@ -3205,7 +3213,7 @@ fn build_v2_nav_item(
 fn build_v2_nav_rail(parent : view::View) -> Unit {
   let _ = parent.box(fn(nav) {
     let _ = nav
-    .width(view::Live::Is(Some(176.0)))
+    .width(view::Live::Is(Some(196.0)))
     .shrink(view::Live::Is(0.0))
     .padding(view::Live::Is((12.0, 12.0, 12.0, 12.0)))
     .gap(view::Live::Is(4.0))
@@ -3221,14 +3229,26 @@ fn build_v2_nav_rail(parent : view::View) -> Unit {
 
       let _ = brand.box(fn(logo) {
         let _ = logo
-        .width(view::Live::Is(Some(20.0)))
-        .height(view::Live::Is(Some(20.0)))
-        .radius(view::Live::Is(5.0))
+        .width(view::Live::Is(Some(24.0)))
+        .height(view::Live::Is(Some(24.0)))
+        .radius(view::Live::Is(5.5))
+        .clip()
         .shrink(view::Live::Is(0.0))
         .lines_up(view::Live::Is(Some(view::Along::Middle)))
         .lies_along(view::Live::Is(view::Lies::Middle))
-        .ground(view::Live::By(fn() { v2_accent() }))
-        let _ = lg::icon_node(logo, lg::IconKind::Layers, size=12.0, ink=fn() { v2_accent_ink() })
+        .ground(view::Live::By(fn() {
+          if app_logo_ready.get() { 0x00000000L } else { v2_accent() }
+        }))
+        .image_fades(view::Live::Is(false))
+        .image(view::Live::By(fn() {
+          if app_logo_ready.get() { Some(("app-logo", "", 96)) } else { None }
+        }))
+        logo.show(
+          fn() { !app_logo_ready.get() },
+          fn(fb) {
+            let _ = lg::icon_node(fb, lg::IconKind::Layers, size=12.0, ink=fn() { v2_accent_ink() })
+          },
+        )
       })
 
       let _ = brand.box(fn(t) {
@@ -3369,6 +3389,8 @@ fn build_v2_scene_card(
       let _ = top.box(fn(t) {
         let _ = t
         .grow(view::Live::Is(1.0))
+        .basis(view::Live::Is(Some(0.0)))
+        .clip()
         .words(
           view::Live::By(title),
           look=view::WordsLook::{ ..view::words_plain, size: 14.0, weight: 600, line: 18.0, wrap: false },
@@ -3419,10 +3441,10 @@ fn build_v2_quality_page(parent : view::View) -> Unit {
 
     let _ = col.box(fn(row) {
       let _ = row.row(view::Live::Is(true)).gap(view::Live::Is(12.0))
-      build_v2_scene_card(row, 0, fn() { tr("3D 游戏", "3D Games") }, fn() { "NIS" }, fn() { tr("N 卡锐化超分，低延迟", "NVIDIA sharpening, low latency") })
-      build_v2_scene_card(row, 1, fn() { tr("动漫与视频", "Anime & Video") }, fn() { "ArtCNN · 2×" }, fn() { tr("神经超分 + 2× 补帧", "Neural CNN + 2x optical flow") })
-      build_v2_scene_card(row, 2, fn() { tr("像素与复古", "Pixel & Retro") }, fn() { tr("整数倍", "Integer") }, fn() { tr("点对点放大，零模糊", "Crisp pixel-perfect scaling") })
-      build_v2_scene_card(row, 3, fn() { tr("高刷电竞", "High-Hz Esports") }, fn() { tr("NIS · 自适应", "NIS · Adaptive") }, fn() { tr("补帧跟随显示器刷新率", "Matches display refresh rate") })
+      build_v2_scene_card(row, 0, fn() { tr("3D 游戏", "3D Games") }, fn() { "NIS" }, fn() { tr("N 卡锐化超分，低延迟", "NVIDIA sharp, low latency") })
+      build_v2_scene_card(row, 1, fn() { tr("动漫与视频", "Anime") }, fn() { "ArtCNN 2×" }, fn() { tr("神经超分 + 2× 补帧", "Neural CNN + 2× flow") })
+      build_v2_scene_card(row, 2, fn() { tr("像素与复古", "Pixel") }, fn() { tr("整数倍", "Integer") }, fn() { tr("点对点放大，零模糊", "Crisp pixel-perfect scaling") })
+      build_v2_scene_card(row, 3, fn() { tr("高刷电竞", "Esports") }, fn() { tr("NIS · 自适应", "NIS · Auto") }, fn() { tr("补帧跟随显示器刷新率", "Matches display refresh rate") })
     })
 
     let _ = col.box(fn(card) {
@@ -4195,7 +4217,7 @@ fn build_v2_banner(parent : view::View) -> Unit {
         .words(
           view::Live::By(fn() {
             let lv = banner_level.get()
-            if lv == "error" { tr("已阻止", "Blocked") } else if lv == "warn" { tr("显存提示", "Warning") } else { tr("状态", "Info") }
+            if lv == "error" { tr("已阻止", "Blocked") } else if lv == "warn" { tr("提示", "Notice") } else { tr("状态", "Info") }
           }),
           look=view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 600, line: 16.0, wrap: false },
         )
@@ -4407,7 +4429,7 @@ fn build_v2_bottom_bar(parent : view::View) -> Unit {
         }
         persist_settings()
       },
-      width=176.0,
+      width=210.0,
       height=32.0,
     )
 

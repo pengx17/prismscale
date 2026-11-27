@@ -257,7 +257,7 @@ fn default_profiles() -> Array[ScalingProfile] {
       crop_top: 0,
       crop_right: 0,
       crop_bottom: 0,
-      split_compare: true,
+      split_compare: false,
       split_pos: 0.5,
       beauty_mode: "off",
       beauty_smooth: 0.0,

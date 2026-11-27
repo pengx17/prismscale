@@ -22,10 +22,10 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
   float luma = dot(col, float3(0.2126, 0.7152, 0.0722));
   float mx = max(col.r, max(col.g, col.b));
   float mn = min(col.r, min(col.g, col.b));
-  float sat = mx - mn;
+  float sat = (mx - mn) / max(mx, 1e-4);
   float vib = lerp(0.0, 0.45, saturate(param_a)) * (1.0 - sat);
   col = lerp(float3(luma, luma, luma), col, 1.0 + vib);
 
   float scan = 1.0 - saturate(param_b) * 0.18 * (0.5 - 0.5 * cos((float)id.y * 3.14159265));
-  dstTex[id.xy] = float4(saturate(col * scan), 1.0);
+  dstTex[id.xy] = float4(max(col * scan, 0.0), 1.0);
 }

@@ -5,6 +5,7 @@
 #import <QuartzCore/QuartzCore.h>
 #include <malloc/malloc.h>
 #include "../moonbit.h"
+#include "../logo_asset.h"
 
 extern void mb_post(const char *channel, const char *json, size_t len, const uint8_t *bytes, size_t blen);
 extern NSWindow *mb_app_window_of(int wid);
@@ -322,4 +323,18 @@ void ps_trim_memory(void) {
 void ps_set_window_dark(int32_t wid, int32_t dark) {
   (void)wid;
   (void)dark;
+}
+
+void ps_apply_window_icon(int32_t wid) {
+  (void)wid;
+}
+
+void ps_raise_hud(int32_t wid) {
+  (void)wid;
+}
+
+moonbit_bytes_t ps_app_logo_png(void) {
+  moonbit_bytes_t b = moonbit_make_bytes((int32_t)(sizeof ps_logo_png_data), 0);
+  memcpy(b, ps_logo_png_data, sizeof ps_logo_png_data);
+  return b;
 }

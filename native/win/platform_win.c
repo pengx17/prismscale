@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "../moonbit.h"
+#include "../logo_asset.h"
 
 extern void mb_post(const char *channel, const char *json, size_t len, const uint8_t *bytes, size_t blen);
 extern void *mb_app_hwnd_of(int wid);
@@ -28,9 +29,30 @@ extern void ps_engine_stop(void);
 
 static HWND tray_hwnd = NULL;
 static HMENU tray_menu = NULL;
+static HICON app_icon_big = NULL;
+static HICON app_icon_small = NULL;
 static DWORD main_thread_id = 0;
 static int tray_on = 0;
 static int hotkey_on = 0;
+
+static void ensure_app_icons(void) {
+  HINSTANCE hi = GetModuleHandleW(NULL);
+  if (!app_icon_big) {
+    app_icon_big = (HICON)LoadImageW(hi, MAKEINTRESOURCEW(1), IMAGE_ICON,
+      GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_DEFAULTCOLOR);
+  }
+  if (!app_icon_small) {
+    app_icon_small = (HICON)LoadImageW(hi, MAKEINTRESOURCEW(1), IMAGE_ICON,
+      GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR);
+  }
+}
+
+static void apply_app_icon(HWND h) {
+  if (!h) return;
+  ensure_app_icons();
+  if (app_icon_big) SendMessageW(h, WM_SETICON, ICON_BIG, (LPARAM)app_icon_big);
+  if (app_icon_small) SendMessageW(h, WM_SETICON, ICON_SMALL, (LPARAM)app_icon_small);
+}
 
 typedef struct {
   char id[64];
@@ -200,7 +222,8 @@ int32_t ps_start(void) {
     nid.uID = 1;
     nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     nid.uCallbackMessage = WM_PS_TRAY;
-    nid.hIcon = LoadIconW(NULL, MAKEINTRESOURCEW(32512));
+    ensure_app_icons();
+    nid.hIcon = app_icon_small ? app_icon_small : LoadIconW(NULL, MAKEINTRESOURCEW(32512));
     wcsncpy(nid.szTip, L"PrismScale — GPU Scaler", 127);
     if (Shell_NotifyIconW(NIM_ADD, &nid)) {
       nid.uVersion = NOTIFYICON_VERSION_4;
@@ -212,7 +235,10 @@ int32_t ps_start(void) {
     }
   }
   HWND main_h = (HWND)mb_app_hwnd_of(0);
-  if (main_h) apply_test_cloak(main_h, 0);
+  if (main_h) {
+    apply_app_icon(main_h);
+    apply_test_cloak(main_h, 0);
+  }
   return tray_on;
 }
 
@@ -332,7 +358,9 @@ void ps_place_hud(int32_t wid, int32_t corner, int32_t w, int32_t h, int32_t sho
   HWND hwnd = (HWND)mb_app_hwnd_of(wid);
   if (!hwnd) return;
   apply_test_cloak(hwnd, wid);
-  HMONITOR mon = MonitorFromPoint((POINT){0, 0}, MONITOR_DEFAULTTOPRIMARY);
+  POINT cpt = {0, 0};
+  GetCursorPos(&cpt);
+  HMONITOR mon = MonitorFromPoint(cpt, MONITOR_DEFAULTTONEAREST);
   MONITORINFO mi;
   mi.cbSize = sizeof mi;
   GetMonitorInfoW(mon, &mi);
@@ -351,6 +379,14 @@ void ps_place_hud(int32_t wid, int32_t corner, int32_t w, int32_t h, int32_t sho
 void ps_hide_window(int32_t wid) {
   HWND h = (HWND)mb_app_hwnd_of(wid);
   if (h) ShowWindow(h, SW_HIDE);
+}
+
+void ps_raise_hud(int32_t wid) {
+  HWND h = (HWND)mb_app_hwnd_of(wid);
+  if (h) {
+    SetWindowPos(h, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+  }
 }
 
 void ps_move_window(int32_t wid) {
@@ -650,8 +686,18 @@ void ps_trim_memory(void) {
 void ps_set_window_dark(int32_t wid, int32_t dark) {
   HWND h = (HWND)mb_app_hwnd_of(wid);
   if (!h) return;
+  apply_app_icon(h);
   BOOL v = dark ? TRUE : FALSE;
   if (FAILED(DwmSetWindowAttribute(h, 20, &v, sizeof v))) {
     DwmSetWindowAttribute(h, 19, &v, sizeof v);
   }
+}
+
+void ps_apply_window_icon(int32_t wid) {
+  HWND h = (HWND)mb_app_hwnd_of(wid);
+  if (h) apply_app_icon(h);
+}
+
+moonbit_bytes_t ps_app_logo_png(void) {
+  return ps_bytes(ps_logo_png_data, sizeof ps_logo_png_data);
 }
