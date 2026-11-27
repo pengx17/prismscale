@@ -82,6 +82,7 @@ struct StageSpec {
 
 struct LiveConfig {
   std::vector<StageSpec> stages;
+  std::string fit_mode = "aspect";
   std::string fg_engine = "off";
   std::string fg_mode = "fixed";
   int fg_multiplier = 2;
@@ -173,11 +174,12 @@ float3 sample_bicubic(float2 uv) {
 float3 apply_cas_neighborhood(float3 center, float3 n, float3 s, float3 e, float3 w, float amount) {
   float3 mn = min(center, min(min(n, s), min(e, w)));
   float3 mx = max(center, max(max(n, s), max(e, w)));
-  float3 amp = saturate(min(mn, 1.0 - mx) / max(mx, 1e-4));
+  float3 peak_hi = max(mx, 1.0);
+  float3 amp = saturate(min(mn, peak_hi - mx) / max(mx, 1e-4));
   amp = sqrt(amp);
   float peak = -lerp(0.125, 0.2, saturate(amount));
   float3 weight = amp * peak;
-  return saturate((center + (n + s + e + w) * weight) / (1.0 + 4.0 * weight));
+  return clamp((center + (n + s + e + w) * weight) / (1.0 + 4.0 * weight), mn, mx);
 }
 
 float3 sample_fsr1(float2 uv) {
@@ -254,7 +256,7 @@ float3 sample_nis(float2 uv) {
   }
   float3 detail = base - dir_blur;
   float gain = lerp(0.15, 0.85, saturate(sharpness));
-  return saturate(base + detail * gain);
+  return max(base + detail * gain, 0.0);
 }
 
 float3 sample_sgsr(float2 uv) {
@@ -345,6 +347,18 @@ float3 sample_cas_only(float2 uv) {
 void main(uint3 id : SV_DispatchThreadID) {
   if (id.x >= dst_w || id.y >= dst_h) return;
   float2 uv = (float2(id.xy) + 0.5) / float2(dst_w, dst_h);
+  if (algo_mode != 1 && split_on == 0) {
+    float src_ar = (float)src_w / max(1.0, (float)src_h);
+    float dst_ar = (float)dst_w / max(1.0, (float)dst_h);
+    if (abs(src_ar - dst_ar) > 0.02) {
+      float2 fit_scale = (src_ar > dst_ar) ? float2(1.0, src_ar / dst_ar) : float2(dst_ar / src_ar, 1.0);
+      uv = (uv - 0.5) * fit_scale + 0.5;
+      if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
+        dstTex[id.xy] = float4(0.0, 0.0, 0.0, 1.0);
+        return;
+      }
+    }
+  }
 
   if (split_on != 0) {
     int sx = (int)(split_pos * (float)dst_w);
@@ -400,6 +414,10 @@ float3 srgb_to_linear(float3 c) {
 void CSHdrNorm(uint3 id : SV_DispatchThreadID) {
   if (id.x >= width || id.y >= height) return;
   float3 col = srcTex.Load(int3(id.xy, 0)).rgb;
+  if (mode == 3) {
+    dstTex[id.xy] = float4(clamp(col, -2.0, 100.0), 1.0);
+    return;
+  }
   if (mode == 2) {
     dstTex[id.xy] = float4(saturate(col), 1.0);
     return;
@@ -749,7 +767,7 @@ void CSSynthesize(uint3 id : SV_DispatchThreadID) {
   if (hud_protect != 0 && hud_mask > 0.05) {
     syn = lerp(syn, lerp(c0_here, c1_here, t), hud_mask);
   }
-  outTex[id.xy] = float4(saturate(syn), 1.0);
+  outTex[id.xy] = float4(syn, 1.0);
 }
 
 float3 hsv_to_rgb(float h, float s, float v) {
@@ -1251,7 +1269,7 @@ struct FlowGpuPipeline {
     return SUCCEEDED(dev->CreateSamplerState(&sd, &samp));
   }
 
-  bool ensure_size(ID3D11Device *dev, uint32_t nw, uint32_t nh) {
+  bool ensure_size(ID3D11Device *dev, uint32_t nw, uint32_t nh, DXGI_FORMAT synth_fmt = DXGI_FORMAT_R8G8B8A8_UNORM) {
     if (w == nw && h == nh && synth_tex) return true;
     w = nw; h = nh;
     auto mk_rw = [&](uint32_t tw, uint32_t th, DXGI_FORMAT fmt, ComPtr<ID3D11Texture2D> &tex,
@@ -1276,7 +1294,7 @@ struct FlowGpuPipeline {
     }
     if (!mk_rw(w, h, DXGI_FORMAT_R16G16B16A16_FLOAT, flow_filt, &flow_filt_srv, &flow_filt_uav)) return false;
     if (!mk_rw(w, h, DXGI_FORMAT_R16G16B16A16_FLOAT, aux_mask, &aux_srv, &aux_uav)) return false;
-    if (!mk_rw(w, h, DXGI_FORMAT_R8G8B8A8_UNORM, synth_tex, &synth_srv, &synth_uav)) return false;
+    if (!mk_rw(w, h, synth_fmt, synth_tex, &synth_srv, &synth_uav)) return false;
     if (!mk_rw(w, h, DXGI_FORMAT_R8G8B8A8_UNORM, vis_tex, nullptr, &vis_uav)) return false;
 
     D3D11_TEXTURE2D_DESC stg = {};
@@ -1450,15 +1468,19 @@ public:
     return true;
   }
 
-  bool try_acquire(ComPtr<ID3D11Texture2D> &out_tex, uint32_t &out_w, uint32_t &out_h) {
+  bool try_acquire(
+    ComPtr<ABI::Windows::Graphics::Capture::IDirect3D11CaptureFrame> &out_frame,
+    ComPtr<ID3D11Texture2D> &out_tex,
+    uint32_t &out_w,
+    uint32_t &out_h
+  ) {
     if (!active_ || !pool_) return false;
-    ComPtr<ABI::Windows::Graphics::Capture::IDirect3D11CaptureFrame> frame;
-    if (FAILED(pool_->TryGetNextFrame(&frame)) || !frame) return false;
+    if (FAILED(pool_->TryGetNextFrame(&out_frame)) || !out_frame) return false;
     ComPtr<ABI::Windows::Graphics::DirectX::Direct3D11::IDirect3DSurface> surf;
-    if (FAILED(frame->get_Surface(&surf)) || !surf) return false;
+    if (FAILED(out_frame->get_Surface(&surf)) || !surf) { out_frame.Reset(); return false; }
     ComPtr<Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceAccess> access;
-    if (FAILED(surf.As(&access))) return false;
-    if (FAILED(access->GetInterface(IID_PPV_ARGS(&out_tex))) || !out_tex) return false;
+    if (FAILED(surf.As(&access))) { out_frame.Reset(); return false; }
+    if (FAILED(access->GetInterface(IID_PPV_ARGS(&out_tex))) || !out_tex) { out_frame.Reset(); return false; }
     D3D11_TEXTURE2D_DESC td = {};
     out_tex->GetDesc(&td);
     out_w = td.Width;
@@ -1519,6 +1541,7 @@ static LiveConfig parse_live_config(const std::string &cfg_json) {
     return fb;
   };
 
+  cfg.fit_mode = extract_str("fit_mode", "aspect");
   cfg.fg_engine = extract_str("fg_engine", "off");
   cfg.fg_mode = extract_str("fg_mode", "fixed");
   cfg.fg_multiplier = extract_int("fg_multiplier", 2);
@@ -1761,11 +1784,22 @@ static void qpc_pace_until(double target_ms) {
 }
 
 static LRESULT CALLBACK overlay_wnd_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+  if (msg == WM_ERASEBKGND) return 1;
+  if (msg == WM_NCHITTEST) return HTTRANSPARENT;
   if (msg == WM_DESTROY) return 0;
   return DefWindowProcW(h, msg, wp, lp);
 }
 
+static void pump_thread_messages() {
+  MSG msg;
+  while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+    TranslateMessage(&msg);
+    DispatchMessageW(&msg);
+  }
+}
+
 static void run_live_loop(HWND target, std::string cfg_json) {
+  SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
   LiveConfig cfg = parse_live_config(cfg_json);
   bool display_hdr = false;
   double sdr_white_nits = query_sdr_white_nits(display_hdr);
@@ -1817,40 +1851,62 @@ static void run_live_loop(HWND target, std::string cfg_json) {
   );
   if (ov) {
     SetWindowDisplayAffinity(ov, WDA_EXCLUDEFROMCAPTURE);
-    ShowWindow(ov, SW_SHOWNOACTIVATE);
+    const char *cloak_env = getenv("PRISMSCALE_TEST_CLOAKED");
+    if (cloak_env && cloak_env[0] && cloak_env[0] != '0') {
+      BOOL cloak = TRUE;
+      DwmSetWindowAttribute(ov, DWMWA_CLOAK, &cloak, sizeof cloak);
+    }
   }
+  bool ov_shown = false;
 
   ComPtr<IDXGIDevice> dxgiDev;
   ComPtr<IDXGIAdapter> adapter;
   ComPtr<IDXGIFactory2> fac2;
+  ComPtr<IDXGIFactory5> fac5;
   ComPtr<IDXGISwapChain1> sc1;
   ComPtr<IDXGISwapChain2> sc2;
   ComPtr<IDXGISwapChain3> sc3;
   HANDLE wait_obj = nullptr;
-  DXGI_FORMAT sc_fmt = use_hdr ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_B8G8R8A8_UNORM;
+  BOOL allow_tearing = FALSE;
+  DXGI_FORMAT sc_fmt = use_hdr ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_R8G8B8A8_UNORM;
   if (ov && SUCCEEDED(dev.As(&dxgiDev)) && SUCCEEDED(dxgiDev->GetAdapter(&adapter)) &&
       SUCCEEDED(adapter->GetParent(IID_PPV_ARGS(&fac2)))) {
-    DXGI_SWAP_CHAIN_DESC1 sd = {};
-    sd.Width = dst_w;
-    sd.Height = dst_h;
-    sd.Format = sc_fmt;
-    sd.SampleDesc.Count = 1;
-    sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT | DXGI_USAGE_UNORDERED_ACCESS;
-    sd.BufferCount = 3;
-    sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
-    sd.Flags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT | DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
-    if (SUCCEEDED(fac2->CreateSwapChainForHwnd(dev.Get(), ov, &sd, nullptr, nullptr, &sc1))) {
-      if (SUCCEEDED(sc1.As(&sc2))) {
-        sc2->SetMaximumFrameLatency((UINT)max(1, min(3, cfg.max_latency)));
-        wait_obj = sc2->GetFrameLatencyWaitableObject();
+    if (SUCCEEDED(fac2.As(&fac5))) {
+      fac5->CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING, &allow_tearing, sizeof allow_tearing);
+    }
+    auto try_make_sc = [&](DXGI_FORMAT fmt, bool with_wait, bool with_tear) -> bool {
+      DXGI_SWAP_CHAIN_DESC1 sd = {};
+      sd.Width = dst_w;
+      sd.Height = dst_h;
+      sd.Format = fmt;
+      sd.SampleDesc.Count = 1;
+      sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+      sd.BufferCount = 3;
+      sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+      sd.Flags = (with_wait ? DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT : 0u) |
+                 ((with_tear && allow_tearing) ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0u);
+      return SUCCEEDED(fac2->CreateSwapChainForHwnd(dev.Get(), ov, &sd, nullptr, nullptr, &sc1));
+    };
+    bool tear_enabled = (allow_tearing != FALSE);
+    bool sc_ok = try_make_sc(sc_fmt, true, tear_enabled);
+    if (!sc_ok && tear_enabled) { tear_enabled = false; sc_ok = try_make_sc(sc_fmt, true, false); }
+    if (!sc_ok) { sc_ok = try_make_sc(sc_fmt, false, false); }
+    if (sc_ok && use_hdr) {
+      bool cs_ok = SUCCEEDED(sc1.As(&sc3)) && SUCCEEDED(sc3->SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709));
+      if (!cs_ok) {
+        sc3.Reset(); sc1.Reset();
+        use_hdr = false;
+        sc_fmt = DXGI_FORMAT_R8G8B8A8_UNORM;
+        sc_ok = try_make_sc(sc_fmt, true, tear_enabled) || try_make_sc(sc_fmt, false, false);
       }
-      if (use_hdr && SUCCEEDED(sc1.As(&sc3))) {
-        sc3->SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709);
-      }
+    }
+    if (!tear_enabled) allow_tearing = FALSE;
+    if (sc_ok && SUCCEEDED(sc1.As(&sc2))) {
+      sc2->SetMaximumFrameLatency((UINT)max(1, min(3, cfg.max_latency)));
+      wait_obj = sc2->GetFrameLatencyWaitableObject();
     }
   }
 
-  // Ping-pong & history GPU textures for multi-stage scaling + optical flow FG
   auto mk_rw_tex = [&](uint32_t tw, uint32_t th, DXGI_FORMAT fmt, ComPtr<ID3D11Texture2D> &t,
                        ComPtr<ID3D11ShaderResourceView> &s, ComPtr<ID3D11UnorderedAccessView> &u) {
     D3D11_TEXTURE2D_DESC td = {};
@@ -1863,15 +1919,16 @@ static void run_live_loop(HWND target, std::string cfg_json) {
     }
   };
   DXGI_FORMAT work_fmt = use_hdr ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_R8G8B8A8_UNORM;
-  ComPtr<ID3D11Texture2D> ping_tex, pong_tex, prev_tex, curr_tex;
-  ComPtr<ID3D11ShaderResourceView> ping_srv, pong_srv, prev_srv, curr_srv;
-  ComPtr<ID3D11UnorderedAccessView> ping_uav, pong_uav, prev_uav, curr_uav;
+  ComPtr<ID3D11Texture2D> ping_tex, pong_tex, prev_tex, curr_tex, present_tex;
+  ComPtr<ID3D11ShaderResourceView> ping_srv, pong_srv, prev_srv, curr_srv, present_srv;
+  ComPtr<ID3D11UnorderedAccessView> ping_uav, pong_uav, prev_uav, curr_uav, present_uav;
   mk_rw_tex(dst_w, dst_h, work_fmt, ping_tex, ping_srv, ping_uav);
   mk_rw_tex(dst_w, dst_h, work_fmt, pong_tex, pong_srv, pong_uav);
+  mk_rw_tex(dst_w, dst_h, sc_fmt, present_tex, present_srv, present_uav);
   if (fg_enabled) {
     mk_rw_tex(dst_w, dst_h, work_fmt, prev_tex, prev_srv, prev_uav);
     mk_rw_tex(dst_w, dst_h, work_fmt, curr_tex, curr_srv, curr_uav);
-    flow_pipe.ensure_size(dev.Get(), dst_w, dst_h);
+    flow_pipe.ensure_size(dev.Get(), dst_w, dst_h, work_fmt);
   }
 
   WgcCaptureSession wgc;
@@ -1888,14 +1945,23 @@ static void run_live_loop(HWND target, std::string cfg_json) {
   uint32_t cur_sw = 0, cur_sh = 0;
 
   while (g_engine.running.load() && IsWindow(target)) {
-    if (wait_obj) WaitForSingleObjectEx(wait_obj, 16, TRUE);
+    pump_thread_messages();
+    if (IsIconic(target)) {
+      Sleep(16);
+      continue;
+    }
+    if (wait_obj) {
+      MsgWaitForMultipleObjectsEx(1, &wait_obj, 8, QS_ALLINPUT, MWMO_ALERTABLE);
+      pump_thread_messages();
+    }
     double t0 = ps_now_ms();
 
+    ComPtr<ABI::Windows::Graphics::Capture::IDirect3D11CaptureFrame> wgc_holder;
     ComPtr<ID3D11Texture2D> wgc_frame;
     ComPtr<ID3D11ShaderResourceView> frame_srv;
     uint32_t sw = 0, sh = 0;
 
-    if (wgc_ok && wgc.try_acquire(wgc_frame, sw, sh) && wgc_frame) {
+    if (wgc_ok && wgc.try_acquire(wgc_holder, wgc_frame, sw, sh) && wgc_frame) {
       dev->CreateShaderResourceView(wgc_frame.Get(), nullptr, &frame_srv);
     } else if (!wgc_ok) {
       RECT cr = {};
@@ -2011,28 +2077,30 @@ static void run_live_loop(HWND target, std::string cfg_json) {
     double t_flow = 0.0;
     auto present_srv_to_swapchain = [&](ID3D11ShaderResourceView *src_s) {
       ComPtr<ID3D11Texture2D> back;
-      if (SUCCEEDED(sc1->GetBuffer(0, IID_PPV_ARGS(&back)))) {
-        ComPtr<ID3D11UnorderedAccessView> back_uav;
-        if (SUCCEEDED(dev->CreateUnorderedAccessView(back.Get(), nullptr, &back_uav))) {
-          D3D11_MAPPED_SUBRESOURCE hm = {};
-          if (SUCCEEDED(ctx->Map(cb_hdr.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &hm))) {
-            uint32_t hmode = use_hdr ? (cfg.hdr_mode == "force_hdr" ? 1u : 0u) : 2u;
-            HdrConstants hc = { dst_w, dst_h, hmode, (float)(sdr_white_nits / 80.0) };
-            memcpy(hm.pData, &hc, sizeof hc);
-            ctx->Unmap(cb_hdr.Get(), 0);
-          }
-          ctx->CSSetShader(cs_hdr.Get(), nullptr, 0);
-          ctx->CSSetConstantBuffers(0, 1, cb_hdr.GetAddressOf());
-          ctx->CSSetShaderResources(0, 1, &src_s);
-          ctx->CSSetUnorderedAccessViews(0, 1, back_uav.GetAddressOf(), nullptr);
-          ctx->Dispatch((dst_w + 15) / 16, (dst_h + 15) / 16, 1);
-          ID3D11UnorderedAccessView *nu = nullptr;
-          ID3D11ShaderResourceView *ns = nullptr;
-          ctx->CSSetUnorderedAccessViews(0, 1, &nu, nullptr);
-          ctx->CSSetShaderResources(0, 1, &ns);
+      if (present_tex && present_uav && SUCCEEDED(sc1->GetBuffer(0, IID_PPV_ARGS(&back)))) {
+        D3D11_MAPPED_SUBRESOURCE hm = {};
+        if (SUCCEEDED(ctx->Map(cb_hdr.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &hm))) {
+          uint32_t hmode = !use_hdr ? 2u : (wgc_ok ? 3u : 0u);
+          HdrConstants hc = { dst_w, dst_h, hmode, (float)(sdr_white_nits / 80.0) };
+          memcpy(hm.pData, &hc, sizeof hc);
+          ctx->Unmap(cb_hdr.Get(), 0);
+        }
+        ctx->CSSetShader(cs_hdr.Get(), nullptr, 0);
+        ctx->CSSetConstantBuffers(0, 1, cb_hdr.GetAddressOf());
+        ctx->CSSetShaderResources(0, 1, &src_s);
+        ctx->CSSetUnorderedAccessViews(0, 1, present_uav.GetAddressOf(), nullptr);
+        ctx->Dispatch((dst_w + 15) / 16, (dst_h + 15) / 16, 1);
+        ID3D11UnorderedAccessView *nu = nullptr;
+        ID3D11ShaderResourceView *ns = nullptr;
+        ctx->CSSetUnorderedAccessViews(0, 1, &nu, nullptr);
+        ctx->CSSetShaderResources(0, 1, &ns);
+        ctx->CopyResource(back.Get(), present_tex.Get());
+        if (!ov_shown && ov) {
+          ShowWindow(ov, SW_SHOWNOACTIVATE);
+          ov_shown = true;
         }
         UINT sync_i = (cfg.sync_mode == "vsync") ? 1u : (cfg.sync_mode == "half" ? 2u : 0u);
-        UINT pflags = (sync_i == 0 && cfg.vrr_support) ? DXGI_PRESENT_ALLOW_TEARING : 0u;
+        UINT pflags = (sync_i == 0 && cfg.vrr_support && allow_tearing) ? DXGI_PRESENT_ALLOW_TEARING : 0u;
         sc1->Present(sync_i, pflags);
         out_frames++;
       }
@@ -2062,8 +2130,8 @@ static void run_live_loop(HWND target, std::string cfg_json) {
     }
 
     double now = ps_now_ms();
-    if (now - last_report >= 500.0) {
-      double dt_s = (now - last_report) * 0.001;
+    if (out_frames == 1 || now - last_report >= 500.0) {
+      double dt_s = max(0.016, (now - last_report) * 0.001);
       double cfps = (double)cap_frames / dt_s;
       double ofps = (double)out_frames / dt_s;
       double vram_est = (fg_enabled ? 54.0 : 28.0) * (use_hdr ? 1.6 : 1.0);
@@ -2079,8 +2147,10 @@ static void run_live_loop(HWND target, std::string cfg_json) {
         g_engine.telemetry_json = jbuf;
       }
       ps_tell_json(jbuf);
-      cap_frames = 0; out_frames = 0;
-      last_report = now;
+      if (now - last_report >= 500.0) {
+        cap_frames = 0; out_frames = 0;
+        last_report = now;
+      }
     }
   }
 

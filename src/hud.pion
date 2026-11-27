@@ -54,22 +54,26 @@ pub fn build_hud_content(root : view::View) -> Unit {
     .lines_up(view::Live::Is(Some(view::Along::Middle)))
     .lies_along(view::Live::Is(view::Lies::Middle))
 
-    let _ = lg::liquid_panel_shell_node(
-      outer,
-      radius=12.0,
-      fn(shell) {
-        let _ = shell
-        .width(view::Live::Is(Some(296.0)))
-        .padding(view::Live::Is((10.0, 8.0, 10.0, 8.0)))
-        .gap(view::Live::Is(6.0))
-        .on_drag(fn(ev) {
-          match ev {
-            view::DragEvent::Start(_, _, _) => {
-              if hud_wid.v > 0 { ps_move_window(hud_wid.v) }
-            }
-            _ => ()
+    let _ = outer.box(fn(shell) {
+      let _ = shell
+      .width(view::Live::Is(Some(296.0)))
+      .padding(view::Live::Is((10.0, 8.0, 10.0, 8.0)))
+      .gap(view::Live::Is(6.0))
+      .radius(view::Live::Is(10.0))
+      .ground(view::Live::By(fn() {
+        if lg::is_dark() { 0x161B22F0L } else { 0xFFFFFFF4L }
+      }))
+      .edge(view::Live::By(fn() {
+        (1.0, if lg::is_dark() { 0x30363DFFL } else { 0xD0D7DEFFL })
+      }))
+      .on_drag(fn(ev) {
+        match ev {
+          view::DragEvent::Start(_, _, _) => {
+            if hud_wid.v > 0 { ps_move_window(hud_wid.v) }
           }
-        })
+          _ => ()
+        }
+      })
 
         let _ = shell.box(fn(top) {
           let _ = top
@@ -192,8 +196,7 @@ pub fn build_hud_content(root : view::View) -> Unit {
             .ink(view::Live::By(fn() { glass_ink_tertiary() }))
           })
         })
-      },
-    )
+    })
   })
 }
 

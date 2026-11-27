@@ -466,6 +466,29 @@ pub fn main(_world : World) -> Int {
       _ => return 1
     }
   }
+  if args.length() > 0 && args[0] == "--test-live" {
+    let wins = parse_windows_json(ps_list_windows_text())
+    let target = if wins.length() > 0 { wins[0].handle } else { 0L }
+    let cfg = profile_to_json(selected_profile())
+    let started = ps_engine_start_profile(target, cfg)
+    if !started {
+      ps_println("{\"ok\":false,\"error\":\"start returned false\"}")
+      return 1
+    }
+    let t0 = ps_now_ms()
+    let mut last_tel = ""
+    while ps_now_ms() - t0 < 1600.0 {
+      last_tel = ps_engine_telemetry_text()
+      if last_tel.contains("\"output_fps\":") && !last_tel.contains("\"output_fps\":0.0") {
+        if ps_now_ms() - t0 >= 800.0 { break }
+      }
+    }
+    let ts0 = ps_now_ms()
+    ps_engine_stop()
+    let stop_ms = ps_now_ms() - ts0
+    ps_println("{\"ok\":true,\"target\":\{target},\"stop_ms\":\{fmt_2dp(stop_ms)},\"telemetry\":\{last_tel}}")
+    return 0
+  }
 
   let snap_gpu_dir = if args.length() > 2 && args[0] == "--snap-gpu" { args[1] } else { "" }
   let snap_gpu_prefix = if args.length() > 2 && args[0] == "--snap-gpu" { args[2] } else { "shot" }

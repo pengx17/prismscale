@@ -156,6 +156,187 @@ fn build_chip(parent : view::View, label : String, active : Bool, on_press : () 
   })
 }
 
+fn build_flat_segmented(
+  parent : view::View,
+  items : () -> Array[String],
+  selected : () -> Int,
+  on_pick : (Int) -> Unit,
+  width~ : Double = 240.0,
+  height~ : Double = 30.0,
+) -> Unit {
+  let labels = items()
+  let _ = parent.box(fn(track) {
+    let _ = track
+    .row(view::Live::Is(true))
+    .width(view::Live::Is(Some(width)))
+    .height(view::Live::Is(Some(height)))
+    .padding(view::Live::Is((2.0, 2.0, 2.0, 2.0)))
+    .gap(view::Live::Is(2.0))
+    .radius(view::Live::Is(8.0))
+    .shrink(view::Live::Is(0.0))
+    .ground(view::Live::By(fn() {
+      if lg::is_dark() { 0x1E232BFFL } else { 0xE9EDF3FFL }
+    }))
+    .edge(view::Live::By(fn() {
+      (1.0, if lg::is_dark() { 0x2F3744FFL } else { 0xD5DCE6FFL })
+    }))
+
+    let mut i = 0
+    while i < labels.length() {
+      let idx = i
+      let text = labels[i]
+      let _ = track.box(fn(seg) {
+        let _ = seg
+        .grow(view::Live::Is(1.0))
+        .basis(view::Live::Is(Some(0.0)))
+        .fill()
+        .radius(view::Live::Is(6.0))
+        .lines_up(view::Live::Is(Some(view::Along::Middle)))
+        .lies_along(view::Live::Is(view::Lies::Middle))
+        .presses(view::Live::Is(true))
+        .cursor(view::Live::Is(Some(view::Cursor::Hand)))
+        .says(view::Live::Is(Some(view::said(view::Role::Button, label=text))))
+        .ground(view::Live::By(fn() {
+          if selected() == idx {
+            if lg::is_dark() { 0x323A47FFL } else { 0xFFFFFFFFL }
+          } else if seg.pointed() {
+            if lg::is_dark() { 0xFFFFFF10L } else { 0x00000008L }
+          } else {
+            0x00000000L
+          }
+        }))
+        .edge(view::Live::By(fn() {
+          if selected() == idx {
+            (1.0, if lg::is_dark() { 0x454F5EFFL } else { 0xCBD5E1FFL })
+          } else {
+            (0.0, 0x00000000L)
+          }
+        }))
+        .on_press(fn() { on_pick(idx) })
+
+        let _ = seg.box(fn(lbl) {
+          let _ = lbl
+          .words(
+            view::Live::Is(text),
+            look=view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 500, line: 15.0, wrap: false },
+          )
+          .ink(view::Live::By(fn() {
+            if selected() == idx { lg::surface().ink } else { lg::surface().ink_secondary }
+          }))
+        })
+      })
+      i += 1
+    }
+  })
+}
+
+fn build_flat_toggle(
+  parent : view::View,
+  is_on : () -> Bool,
+  on_change : (Bool) -> Unit,
+  label : () -> String,
+) -> Unit {
+  let _ = parent.box(fn(sw) {
+    let _ = sw
+    .row(view::Live::Is(true))
+    .width(view::Live::Is(Some(42.0)))
+    .height(view::Live::Is(Some(24.0)))
+    .padding(view::Live::Is((2.0, 2.0, 2.0, 2.0)))
+    .radius(view::Live::Is(12.0))
+    .shrink(view::Live::Is(0.0))
+    .lines_up(view::Live::Is(Some(view::Along::Middle)))
+    .lies_along(view::Live::By(fn() { if is_on() { view::Lies::End } else { view::Lies::Start } }))
+    .presses(view::Live::Is(true))
+    .cursor(view::Live::Is(Some(view::Cursor::Hand)))
+    .says(view::Live::By(fn() { Some(view::said(view::Role::Button, label=label())) }))
+    .ground(view::Live::By(fn() {
+      if is_on() {
+        accent_emerald()
+      } else if lg::is_dark() {
+        0x3B4352FFL
+      } else {
+        0xCBD5E1FFL
+      }
+    }))
+    .on_press(fn() { on_change(!is_on()) })
+
+    let _ = sw.box(fn(knob) {
+      let _ = knob
+      .width(view::Live::Is(Some(20.0)))
+      .height(view::Live::Is(Some(20.0)))
+      .radius(view::Live::Is(10.0))
+      .shrink(view::Live::Is(0.0))
+      .ground(view::Live::Is(0xFFFFFFFFL))
+      .edge(view::Live::Is((1.0, 0x00000018L)))
+    })
+  })
+}
+
+fn build_flat_slider(
+  parent : view::View,
+  get_val : () -> Double,
+  on_change : (Double) -> Unit,
+  label : () -> String,
+  least~ : Double = 0.0,
+  most~ : Double = 100.0,
+  step~ : Double = 5.0,
+) -> Unit {
+  let _ = parent.box(fn(row) {
+    let _ = row
+    .row(view::Live::Is(true))
+    .gap(view::Live::Is(8.0))
+    .lines_up(view::Live::Is(Some(view::Along::Middle)))
+
+    build_ghost_btn(row, fn() { "−" }, false, fn() {
+      let cur = get_val() - step
+      on_change(if cur < least { least } else { cur })
+    })
+
+    let _ = row.box(fn(bar) {
+      let _ = bar
+      .row(view::Live::Is(true))
+      .grow(view::Live::Is(1.0))
+      .basis(view::Live::Is(Some(0.0)))
+      .height(view::Live::Is(Some(8.0)))
+      .radius(view::Live::Is(4.0))
+      .clip()
+      .says(view::Live::By(fn() { Some(view::said(view::Role::Button, label=label())) }))
+      .ground(view::Live::By(fn() {
+        if lg::is_dark() { 0x262D38FFL } else { 0xE2E8F0FFL }
+      }))
+
+      let _ = bar.box(fn(fill) {
+        let _ = fill
+        .height(view::Live::Is(Some(8.0)))
+        .grow(view::Live::By(fn() {
+          let span = if most > least { most - least } else { 1.0 }
+          let pct = (get_val() - least) / span
+          if pct < 0.0 { 0.0 } else if pct > 1.0 { 1.0 } else { pct }
+        }))
+        .basis(view::Live::Is(Some(0.0)))
+        .radius(view::Live::Is(4.0))
+        .ground(view::Live::By(fn() { accent_blue() }))
+      })
+      let _ = bar.box(fn(rem) {
+        let _ = rem
+        .height(view::Live::Is(Some(8.0)))
+        .grow(view::Live::By(fn() {
+          let span = if most > least { most - least } else { 1.0 }
+          let pct = (get_val() - least) / span
+          let r = 1.0 - (if pct < 0.0 { 0.0 } else if pct > 1.0 { 1.0 } else { pct })
+          if r < 0.0 { 0.0 } else { r }
+        }))
+        .basis(view::Live::Is(Some(0.0)))
+      })
+    })
+
+    build_ghost_btn(row, fn() { "+" }, false, fn() {
+      let cur = get_val() + step
+      on_change(if cur > most { most } else { cur })
+    })
+  })
+}
+
 fn build_form_row(
   parent : view::View,
   title : String,
@@ -281,6 +462,8 @@ fn build_sidebar(parent : view::View) -> Unit {
         search_wrap,
         profile_search_field,
         placeholder="Filter windows",
+        flat=true,
+        radius=8.0,
         show_label=false,
         clearable=true,
       )
@@ -711,7 +894,7 @@ fn build_pipeline_tab(parent : view::View) -> Unit {
                 refresh_preview_image()
               })
 
-              let _ = lg::liquid_toggle_node(
+              let _ = build_flat_toggle(
                 top,
                 fn() {
                   let _ = profiles_ver.get()
@@ -752,7 +935,7 @@ fn build_pipeline_tab(parent : view::View) -> Unit {
 
               let _ = param_row.box(fn(sw) {
                 let _ = sw.grow(view::Live::Is(1.0))
-                let _ = lg::liquid_slider_node(
+                let _ = build_flat_slider(
                   sw,
                   fn() {
                     let _ = profiles_ver.get()
@@ -853,7 +1036,7 @@ fn build_pipeline_tab(parent : view::View) -> Unit {
         "Auto fits target window to display; Custom multiplies by an explicit factor",
         false,
         fn(right) {
-          let _ = lg::liquid_segmented_node(
+          let _ = build_flat_segmented(
             right,
             fn() { ["Auto", "Custom"] },
             fn() {
@@ -878,7 +1061,7 @@ fn build_pipeline_tab(parent : view::View) -> Unit {
         "Preserve aspect ratio, stretch fullscreen, or lock strict integer multiples",
         true,
         fn(right) {
-          let _ = lg::liquid_segmented_node(
+          let _ = build_flat_segmented(
             right,
             fn() { ["Aspect", "Full", "Integer"] },
             fn() {
@@ -905,7 +1088,7 @@ fn build_pipeline_tab(parent : view::View) -> Unit {
         "Scale inside a movable borderless frame instead of taking the entire display",
         true,
         fn(right) {
-          let _ = lg::liquid_toggle_node(
+          let _ = build_flat_toggle(
             right,
             fn() {
               let _ = profiles_ver.get()
@@ -926,7 +1109,7 @@ fn build_pipeline_tab(parent : view::View) -> Unit {
         "Automatically engage profile on matching window and release 100% VRAM on Alt-Tab",
         true,
         fn(right) {
-          let _ = lg::liquid_toggle_node(
+          let _ = build_flat_toggle(
             right,
             fn() {
               let _ = profiles_ver.get()
@@ -1035,7 +1218,7 @@ fn build_framegen_tab(parent : view::View) -> Unit {
         .gap(view::Live::Is(10.0))
         .lines_up(view::Live::Is(Some(view::Along::Middle)))
 
-        let _ = lg::liquid_segmented_node(
+        let _ = build_flat_segmented(
           ctrl,
           fn() { ["2×2 Quad", "A/B Split", "Flow Field", "HUD 3×"] },
           fn() {
@@ -1202,7 +1385,7 @@ fn build_framegen_tab(parent : view::View) -> Unit {
         "Fixed multiplies base FPS; Adaptive locks smoothly to display refresh rate",
         true,
         fn(right) {
-          let _ = lg::liquid_segmented_node(
+          let _ = build_flat_segmented(
             right,
             fn() { ["Fixed", "Adaptive"] },
             fn() {
@@ -1227,7 +1410,7 @@ fn build_framegen_tab(parent : view::View) -> Unit {
         "2× is the latency sweet spot; 3×/4× for 240Hz displays",
         true,
         fn(right) {
-          let _ = lg::liquid_segmented_node(
+          let _ = build_flat_segmented(
             right,
             fn() { ["2×", "3×", "4×"] },
             fn() {
@@ -1269,7 +1452,7 @@ fn build_framegen_tab(parent : view::View) -> Unit {
           })
           let _ = right.box(fn(sw) {
             let _ = sw.width(view::Live::Is(Some(140.0)))
-            let _ = lg::liquid_slider_node(
+            let _ = build_flat_slider(
               sw,
               fn() {
                 let _ = profiles_ver.get()
@@ -1294,7 +1477,7 @@ fn build_framegen_tab(parent : view::View) -> Unit {
         "Detect static HUD pixels and bypass optical flow warping to eliminate text smearing",
         true,
         fn(right) {
-          let _ = lg::liquid_toggle_node(
+          let _ = build_flat_toggle(
             right,
             fn() {
               let _ = profiles_ver.get()
@@ -1349,7 +1532,7 @@ fn build_framegen_tab(parent : view::View) -> Unit {
         "Enable ALLOW_TEARING and Independent Flip promotion for 240Hz variable refresh monitors",
         true,
         fn(right) {
-          let _ = lg::liquid_toggle_node(
+          let _ = build_flat_toggle(
             right,
             fn() {
               let _ = profiles_ver.get()
@@ -1370,7 +1553,7 @@ fn build_framegen_tab(parent : view::View) -> Unit {
         "Waitable swapchain queue depth (1 = lowest input lag)",
         true,
         fn(right) {
-          let _ = lg::liquid_segmented_node(
+          let _ = build_flat_segmented(
             right,
             fn() { ["1", "2", "3"] },
             fn() {
@@ -1466,7 +1649,7 @@ fn build_capture_display_tab(parent : view::View) -> Unit {
         "Keep cursor out of frame interpolation so mouse movement stays 0-lag and ghost-free",
         false,
         fn(right) {
-          let _ = lg::liquid_toggle_node(
+          let _ = build_flat_toggle(
             right,
             fn() {
               let _ = profiles_ver.get()
@@ -1485,7 +1668,7 @@ fn build_capture_display_tab(parent : view::View) -> Unit {
         "Prevent pointer from escaping onto secondary monitors during fast camera motion",
         true,
         fn(right) {
-          let _ = lg::liquid_toggle_node(
+          let _ = build_flat_toggle(
             right,
             fn() {
               let _ = profiles_ver.get()
@@ -1726,7 +1909,7 @@ fn build_preview_bench_tab(parent : view::View) -> Unit {
 
         let _ = ctrl.box(fn(sw) {
           let _ = sw.grow(view::Live::Is(1.0))
-          let _ = lg::liquid_slider_node(
+          let _ = build_flat_slider(
             sw,
             fn() { preview_split_ratio.get() * 100.0 },
             fn(v) {
@@ -1967,7 +2150,7 @@ fn build_simple_home(parent : view::View) -> Unit {
         "Upscale low-res games and videos cleanly to your display",
         false,
         fn(right) {
-          let _ = lg::liquid_segmented_node(
+          let _ = build_flat_segmented(
             right,
             fn() { ["Off", "Balanced", "Sharp"] },
             fn() {
@@ -1988,7 +2171,7 @@ fn build_simple_home(parent : view::View) -> Unit {
         "Smooth motion with automatic static HUD & text protection",
         true,
         fn(right) {
-          let _ = lg::liquid_segmented_node(
+          let _ = build_flat_segmented(
             right,
             fn() { ["Off", "2×", "3×", "Adaptive"] },
             fn() {
@@ -2009,7 +2192,7 @@ fn build_simple_home(parent : view::View) -> Unit {
         "Show compact floating FPS and frame-time overlay while scaling",
         true,
         fn(right) {
-          let _ = lg::liquid_toggle_node(
+          let _ = build_flat_toggle(
             right,
             fn() {
               let _ = profiles_ver.get()
@@ -2242,7 +2425,7 @@ fn build_main_pane(parent : view::View) -> Unit {
             .gap(view::Live::Is(12.0))
             .lines_up(view::Live::Is(Some(view::Along::Middle)))
 
-            let _ = lg::liquid_segmented_node(
+            let _ = build_flat_segmented(
               nav_row,
               fn() { ["Pipeline", "Frame Gen", "Capture & GPU", "A/B Preview"] },
               fn() { active_tab.get() },

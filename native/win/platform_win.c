@@ -22,10 +22,12 @@ extern void ps_engine_stop(void);
 
 #define WM_PS_TRAY (WM_APP + 71)
 #define WM_PS_MOVE (WM_APP + 72)
+#define WM_PS_TELL (WM_APP + 73)
 #define PS_HOTKEY_ID 1
 
 static HWND tray_hwnd = NULL;
 static HMENU tray_menu = NULL;
+static DWORD main_thread_id = 0;
 static int tray_on = 0;
 static int hotkey_on = 0;
 
@@ -103,6 +105,12 @@ static void json_append_raw(char **buf, size_t *len, size_t *cap, const char *s)
 }
 
 void ps_tell_json(const char *json) {
+  if (!json || main_thread_id == 0) return;
+  if (tray_hwnd && GetCurrentThreadId() != main_thread_id) {
+    char *copy = _strdup(json);
+    if (copy && !PostMessageW(tray_hwnd, WM_PS_TELL, 0, (LPARAM)copy)) free(copy);
+    return;
+  }
   mb_post("ps", json, strlen(json), NULL, 0);
 }
 
@@ -124,6 +132,14 @@ static void apply_test_cloak(HWND h, int wid) {
 }
 
 static LRESULT CALLBACK tray_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+  if (msg == WM_PS_TELL) {
+    char *copy = (char *)lp;
+    if (copy) {
+      mb_post("ps", copy, strlen(copy), NULL, 0);
+      free(copy);
+    }
+    return 0;
+  }
   if (msg == WM_HOTKEY && wp == PS_HOTKEY_ID) {
     ps_tell_json("{\"do\":\"hotkey\"}");
     return 0;
@@ -155,6 +171,7 @@ static LRESULT CALLBACK tray_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
 
 int32_t ps_start(void) {
   SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+  main_thread_id = GetCurrentThreadId();
   if (is_headless()) return 0;
 
   WNDCLASSW wc;
