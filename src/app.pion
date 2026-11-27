@@ -1111,6 +1111,164 @@ fn build_pipeline_tab(parent : view::View) -> Unit {
       })
     })
 
+    build_section_label_live(col, fn() { tr("AI 实时美颜微调（DirectML 478 点人脸网格）", "AI REAL-TIME BEAUTY (DIRECTML 478 FACEMESH)") })
+
+    let _ = col.box(fn(bgroup) {
+      let _ = bgroup
+      .radius(view::Live::Is(12.0))
+      .ground(view::Live::By(fn() { lg::surface().card }))
+      .edge(view::Live::By(fn() { (lg::hairline_w, lg::surface().separator) }))
+
+      build_form_row_live(
+        bgroup,
+        fn() { tr("美颜模式", "Beauty Preset") },
+        fn() { tr("仅作用于检测到的人脸肤区，自动保护眼睫毛、字幕与背景直线", "Skin-only frequency separation & landmark warp with strict eye, HUD & background protection") },
+        false,
+        fn(right) {
+          let _ = build_flat_segmented(
+            right,
+            fn() { [tr("关", "Off"), tr("清透自然", "Natural"), tr("抖音精修", "Studio")] },
+            fn() {
+              let _ = profiles_ver.get()
+              let _ = selected_profile_id.get()
+              simple_beauty_level(selected_profile())
+            },
+            fn(idx) { set_simple_beauty_level(idx) },
+            width=268.0,
+            height=28.0,
+          )
+        },
+      )
+
+      build_form_row_live(
+        bgroup,
+        fn() { tr("高低频磨皮", "Frequency-Sep Smooth") },
+        fn() {
+          let _ = profiles_ver.get()
+          let _ = selected_profile_id.get()
+          tr("淡化瑕疵与暗沉同时保留真实皮肤纹理：\{(selected_profile().beauty_smooth * 100.0).to_int()}%", "Smooths uneven tone while preserving skin micro-texture: \{(selected_profile().beauty_smooth * 100.0).to_int()}%")
+        },
+        true,
+        fn(right) {
+          let _ = right.box(fn(sw) {
+            let _ = sw.width(view::Live::Is(Some(220.0)))
+            let _ = build_flat_slider(
+              sw,
+              fn() {
+                let _ = profiles_ver.get()
+                let _ = selected_profile_id.get()
+                selected_profile().beauty_smooth * 100.0
+              },
+              fn(v) {
+                update_selected_profile(fn(p) {
+                  let next_m = if v > 1.0 && p.beauty_mode == "off" { "natural" } else { p.beauty_mode }
+                  ScalingProfile::{ ..p, beauty_mode: next_m, beauty_smooth: v / 100.0 }
+                })
+              },
+              fn() { tr("磨皮强度", "Smooth") },
+              least=0.0, most=100.0, step=5.0,
+            )
+          })
+        },
+      )
+
+      build_form_row_live(
+        bgroup,
+        fn() { tr("自然瘦脸 / 瘦鼻", "Slim Jaw & Nose") },
+        fn() {
+          let _ = profiles_ver.get()
+          let _ = selected_profile_id.get()
+          tr("脸廓边界平滑归零，保证背景门框与字幕绝对不弯曲：\{(selected_profile().beauty_slim * 100.0).to_int()}%", "Clamped at face contour so background lines never bend: \{(selected_profile().beauty_slim * 100.0).to_int()}%")
+        },
+        true,
+        fn(right) {
+          let _ = right.box(fn(sw) {
+            let _ = sw.width(view::Live::Is(Some(220.0)))
+            let _ = build_flat_slider(
+              sw,
+              fn() {
+                let _ = profiles_ver.get()
+                let _ = selected_profile_id.get()
+                selected_profile().beauty_slim * 100.0
+              },
+              fn(v) {
+                update_selected_profile(fn(p) {
+                  let next_m = if v > 1.0 && p.beauty_mode == "off" { "natural" } else { p.beauty_mode }
+                  ScalingProfile::{ ..p, beauty_mode: next_m, beauty_slim: v / 100.0 }
+                })
+              },
+              fn() { tr("瘦脸强度", "Slim") },
+              least=0.0, most=100.0, step=5.0,
+            )
+          })
+        },
+      )
+
+      build_form_row_live(
+        bgroup,
+        fn() { tr("大眼 / 虹膜亮眼", "Eye Enlarge & Brighten") },
+        fn() {
+          let _ = profiles_ver.get()
+          let _ = selected_profile_id.get()
+          tr("基于 468–477 虹膜精确定位，放大并提亮眼神光：\{(selected_profile().beauty_eye * 100.0).to_int()}%", "Iris-guided natural eye lift & catchlight clarity: \{(selected_profile().beauty_eye * 100.0).to_int()}%")
+        },
+        true,
+        fn(right) {
+          let _ = right.box(fn(sw) {
+            let _ = sw.width(view::Live::Is(Some(220.0)))
+            let _ = build_flat_slider(
+              sw,
+              fn() {
+                let _ = profiles_ver.get()
+                let _ = selected_profile_id.get()
+                selected_profile().beauty_eye * 100.0
+              },
+              fn(v) {
+                update_selected_profile(fn(p) {
+                  let next_m = if v > 1.0 && p.beauty_mode == "off" { "natural" } else { p.beauty_mode }
+                  ScalingProfile::{ ..p, beauty_mode: next_m, beauty_eye: v / 100.0 }
+                })
+              },
+              fn() { tr("大眼亮眼", "Eyes") },
+              least=0.0, most=100.0, step=5.0,
+            )
+          })
+        },
+      )
+
+      build_form_row_live(
+        bgroup,
+        fn() { tr("清透美白 / 祛黑眼圈", "Clear Tone & Under-Eye") },
+        fn() {
+          let _ = profiles_ver.get()
+          let _ = selected_profile_id.get()
+          tr("提亮泪沟黑眼圈、齿白与肤色通透度：\{(selected_profile().beauty_bright * 100.0).to_int()}%", "Under-eye lift, teeth whitening & translucent skin tone: \{(selected_profile().beauty_bright * 100.0).to_int()}%")
+        },
+        true,
+        fn(right) {
+          let _ = right.box(fn(sw) {
+            let _ = sw.width(view::Live::Is(Some(220.0)))
+            let _ = build_flat_slider(
+              sw,
+              fn() {
+                let _ = profiles_ver.get()
+                let _ = selected_profile_id.get()
+                selected_profile().beauty_bright * 100.0
+              },
+              fn(v) {
+                update_selected_profile(fn(p) {
+                  let next_m = if v > 1.0 && p.beauty_mode == "off" { "natural" } else { p.beauty_mode }
+                  ScalingProfile::{ ..p, beauty_mode: next_m, beauty_bright: v / 100.0 }
+                })
+              },
+              fn() { tr("清透提亮", "Bright") },
+              least=0.0, most=100.0, step=5.0,
+            )
+          })
+        },
+      )
+    })
+
     build_section_label(col, "SCALING MODE & GEOMETRY")
 
     let _ = col.box(fn(group) {
@@ -2608,6 +2766,27 @@ fn build_simple_home(parent : view::View) -> Unit {
 
       build_form_row_live(
         group,
+        fn() { tr("AI 实时美颜", "AI Real-Time Beauty") },
+        fn() { tr("DirectML 478 点人脸虹膜追踪 · 高低频分离磨皮、祛黑眼圈、自然瘦脸大眼（背景不歪）", "DirectML 478-pt FaceMesh + iris tracking · frequency-sep skin, slim jaw & eye lift") },
+        true,
+        fn(right) {
+          let _ = build_flat_segmented(
+            right,
+            fn() { [tr("关", "Off"), tr("清透自然", "Natural"), tr("抖音精修", "Studio")] },
+            fn() {
+              let _ = profiles_ver.get()
+              let _ = selected_profile_id.get()
+              simple_beauty_level(selected_profile())
+            },
+            fn(idx) { set_simple_beauty_level(idx) },
+            width=268.0,
+            height=28.0,
+          )
+        },
+      )
+
+      build_form_row_live(
+        group,
         fn() { tr("角落帧率数字", "FPS Corner Counter") },
         fn() { tr("开启后在角落显示纯数字「原帧 / 输出帧」（透明无底框，可拖动）", "Minimal transparent actual / output FPS numbers in the corner") },
         true,
@@ -2679,7 +2858,14 @@ fn build_simple_home(parent : view::View) -> Unit {
                 } else {
                   tr("\{p.fg_multiplier}× 补帧", "FG \{p.fg_multiplier}×")
                 }
-                "\{active_stage_summary(p)} · \{fg_tag}"
+                let beauty_tag = if p.beauty_mode == "studio" {
+                  tr(" · 抖音精修", " · Studio Beauty")
+                } else if p.beauty_mode == "natural" {
+                  tr(" · 清透美颜", " · Natural Beauty")
+                } else {
+                  ""
+                }
+                "\{active_stage_summary(p)} · \{fg_tag}\{beauty_tag}"
               }),
               look=view::WordsLook::{ ..view::words_plain, size: 12.5, weight: 600, line: 16.0, wrap: false },
             )
@@ -3000,12 +3186,30 @@ fn build_main_pane(parent : view::View) -> Unit {
           let _ = b
           .padding(view::Live::Is((10.0, 6.0, 10.0, 6.0)))
           .radius(view::Live::Is(8.0))
-          .ground(view::Live::By(fn() { accent_emerald_soft() }))
+          .ground(view::Live::By(fn() {
+            let lv = banner_level.get()
+            if lv == "error" {
+              accent_red_soft()
+            } else if lv == "warn" {
+              accent_amber_soft()
+            } else {
+              accent_emerald_soft()
+            }
+          }))
           .words(
             view::Live::By(fn() { banner_text.get() }),
             look=view::WordsLook::{ ..view::words_plain, size: 11.5, weight: 500, line: 16.0, wrap: true },
           )
-          .ink(view::Live::By(fn() { accent_emerald() }))
+          .ink(view::Live::By(fn() {
+            let lv = banner_level.get()
+            if lv == "error" {
+              accent_red()
+            } else if lv == "warn" {
+              accent_amber()
+            } else {
+              accent_emerald()
+            }
+          }))
         },
       )
     })

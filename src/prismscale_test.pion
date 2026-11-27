@@ -81,6 +81,14 @@ test "simple mode controls mutate active profile cleanly" {
   set_simple_fg_level(3)
   debug_assert(simple_fg_level(selected_profile()) == 3 && selected_profile().fg_mode == "adaptive", "fg adaptive")
   set_simple_fg_level(0)
+
+  set_simple_beauty_level(1)
+  debug_assert(simple_beauty_level(selected_profile()) == 1 && selected_profile().beauty_smooth > 0.4, "beauty natural")
+  set_simple_beauty_level(2)
+  debug_assert(simple_beauty_level(selected_profile()) == 2 && selected_profile().beauty_slim > 0.4, "beauty studio")
+  let brt = parse_profiles_json(profiles_to_json([selected_profile()]))
+  debug_assert(brt.length() == 1 && brt[0].beauty_mode == "studio" && brt[0].beauty_eye > 0.3, "beauty roundtrip")
+  set_simple_beauty_level(0)
 }
 
 test "phase 2 capabilities, fg benchmark json, and custom shader stage roundtrip" {

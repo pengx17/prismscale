@@ -174,6 +174,7 @@ fn start_scaling_now(instant : Bool) -> Unit {
   let cfg = profile_to_json_with_delay(p, delay_ms)
   let ok = ps_engine_start_profile(target, cfg)
   if ok {
+    banner_level.set("info")
     if delay_ms > 0 {
       countdown_secs.set(delay_s)
       banner_text.set(tr_now("请切到目标游戏或视频窗口 — \{delay_s} 秒后自动开启...", "Switch to your game or video window — scaling starts in \{delay_s}s..."))
@@ -186,6 +187,7 @@ fn start_scaling_now(instant : Bool) -> Unit {
     }
   } else {
     let hk = hotkey_label.untracked()
+    banner_level.set("warn")
     banner_text.set(tr_now("未检测到可见窗口。请切到目标应用后按 \{hk}，或切换至「整个屏幕」模式。", "No visible target window found. Switch to your app and press \{hk}, or use Full Display mode."))
   }
   sync_tray_menu()
@@ -195,6 +197,7 @@ fn stop_scaling_now() -> Unit {
   ps_engine_stop()
   countdown_secs.set(0)
   scaling_active.set(false)
+  banner_level.set("info")
   banner_text.set("")
   ps_set_tray_active(0)
   hide_hud_window()
@@ -363,10 +366,21 @@ fn handle_native_message(payload : String) -> Unit {
       }
       if hud_wid.v > 0 { ps_invalidate(hud_wid.v) }
     }
+    "engine_notice" => {
+      let lv = jstr(o, "level", "info")
+      let zh = jstr(o, "msg_zh", "")
+      let en = jstr(o, "msg_en", zh)
+      banner_level.set(lv)
+      banner_text.set(tr_now(zh, en))
+      ps_invalidate(0)
+    }
     "engine_stopped" => {
       countdown_secs.set(0)
       scaling_active.set(false)
-      banner_text.set("")
+      let lv = banner_level.untracked()
+      if lv != "error" && lv != "warn" {
+        banner_text.set("")
+      }
       ps_set_tray_active(0)
       hide_hud_window()
       telemetry_ref.v = empty_telemetry()

@@ -25,6 +25,7 @@ let profile_search_field : ui::Field = ui::Field::new()
 let pro_mode : signals::Signal[Bool] = signals::signal(false)
 let active_tab : signals::Signal[Int] = signals::signal(0)
 let banner_text : signals::Signal[String] = signals::signal("")
+let banner_level : signals::Signal[String] = signals::signal("info")
 
 let windows_ref : signals::Ref[Array[LiveWindowInfo]] = signals::ref_new([])
 let windows_ver : signals::Signal[Int] = signals::signal(0)
@@ -402,6 +403,52 @@ fn set_simple_fg_level(level : Int) -> Unit {
       ScalingProfile::{ ..p, fg_engine: "auto_of", fg_mode: "fixed", fg_multiplier: 3, fg_hud_protect: true }
     } else {
       ScalingProfile::{ ..p, fg_engine: "auto_of", fg_mode: "adaptive", fg_multiplier: 2, fg_hud_protect: true }
+    }
+  })
+}
+
+fn simple_beauty_level(p : ScalingProfile) -> Int {
+  if p.beauty_mode == "studio" {
+    2
+  } else if p.beauty_mode == "natural" {
+    1
+  } else {
+    0
+  }
+}
+
+fn set_simple_beauty_level(level : Int) -> Unit {
+  update_selected_profile(fn(p) {
+    if level == 0 {
+      ScalingProfile::{
+        ..p,
+        beauty_mode: "off",
+        beauty_smooth: 0.0,
+        beauty_slim: 0.0,
+        beauty_eye: 0.0,
+        beauty_bright: 0.0,
+        beauty_detail: 0.55,
+      }
+    } else if level == 1 {
+      ScalingProfile::{
+        ..p,
+        beauty_mode: "natural",
+        beauty_smooth: 0.48,
+        beauty_slim: 0.22,
+        beauty_eye: 0.20,
+        beauty_bright: 0.25,
+        beauty_detail: 0.62,
+      }
+    } else {
+      ScalingProfile::{
+        ..p,
+        beauty_mode: "studio",
+        beauty_smooth: 0.78,
+        beauty_slim: 0.50,
+        beauty_eye: 0.44,
+        beauty_bright: 0.45,
+        beauty_detail: 0.50,
+      }
     }
   })
 }

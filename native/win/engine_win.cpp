@@ -26,6 +26,7 @@
 #include "../moonbit.h"
 #include "../artcnn_hlsl.h"
 #include "nvof/nvOpticalFlowD3D11.h"
+#include "beauty_win.h"
 
 extern "C" void ps_tell_json(const char *json);
 extern "C" double ps_now_ms(void);
@@ -99,6 +100,7 @@ struct LiveConfig {
   int delay_ms = 0;
   bool vrr_support = true;
   bool cursor_decouple = true;
+  ps_beauty::BeautySettings beauty;
 };
 
 static const char *kHlslUpscaleSource = R"HLSL(
@@ -639,6 +641,16 @@ void CSFlowRefine(uint3 id : SV_DispatchThreadID) {
   outTex[id.xy] = float4(best_fwd, best_bwd);
 }
 
+void accum_flow_tap(int2 p, int2 off, int w, int h, float3 c0, float sw, float color_sigma, inout float4 acc, inout float wsum) {
+  int2 q = clamp(p + off, int2(0, 0), int2(w - 1, h - 1));
+  float3 qc0 = tex0.Load(int3(q, 0)).rgb;
+  float4 qf = tex2.Load(int3(q, 0));
+  float cdist = length(qc0 - c0);
+  float wt = sw * exp(-cdist * color_sigma);
+  acc += qf * wt;
+  wsum += wt;
+}
+
 [numthreads(16, 16, 1)]
 void CSFlowFilterHud(uint3 id : SV_DispatchThreadID) {
   if (id.x >= width || id.y >= height) return;
@@ -648,42 +660,36 @@ void CSFlowFilterHud(uint3 id : SV_DispatchThreadID) {
   float3 c0 = load_clamped(tex0, p, width, height);
   float3 c1 = load_clamped(tex1, p, width, height);
   float tdiff = length(c1 - c0);
+  float4 f_here = tex2.Load(int3(p, 0));
 
-  float4 acc = 0.0;
-  float wsum = 0.0;
-  float static_edge_score = 0.0;
-  float color_sigma = (hud_protect != 0) ? 12.0 : 0.8;
-  for (int dy = -2; dy <= 2; dy++) {
-    for (int dx = -2; dx <= 2; dx++) {
-      int2 q = clamp(p + int2(dx * 2, dy * 2), int2(0, 0), int2(w - 1, h - 1));
-      float3 qc0 = tex0.Load(int3(q, 0)).rgb;
-      float4 qf = tex2.Load(int3(q, 0));
-      float cdist = length(qc0 - c0);
-      float wt = exp(-cdist * color_sigma - 0.14 * (float)(dx * dx + dy * dy));
-      acc += qf * wt;
-      wsum += wt;
-    }
+  if (tdiff < 0.008 && dot(f_here.xy, f_here.xy) < 0.25 && dot(f_here.zw, f_here.zw) < 0.25) {
+    outTex[id.xy] = float4(0.0, 0.0, 0.0, 0.0);
+    outAux[id.xy] = float4(1.0, 0.0, 0.0, 0.0);
+    return;
   }
+
+  float4 acc = f_here;
+  float wsum = 1.0;
+  float color_sigma = (hud_protect != 0) ? 12.0 : 0.8;
+  accum_flow_tap(p, int2(-2,  0), w, h, c0, 0.72, color_sigma, acc, wsum);
+  accum_flow_tap(p, int2( 2,  0), w, h, c0, 0.72, color_sigma, acc, wsum);
+  accum_flow_tap(p, int2( 0, -2), w, h, c0, 0.72, color_sigma, acc, wsum);
+  accum_flow_tap(p, int2( 0,  2), w, h, c0, 0.72, color_sigma, acc, wsum);
+  accum_flow_tap(p, int2(-2, -2), w, h, c0, 0.48, color_sigma, acc, wsum);
+  accum_flow_tap(p, int2( 2, -2), w, h, c0, 0.48, color_sigma, acc, wsum);
+  accum_flow_tap(p, int2(-2,  2), w, h, c0, 0.48, color_sigma, acc, wsum);
+  accum_flow_tap(p, int2( 2,  2), w, h, c0, 0.48, color_sigma, acc, wsum);
   float4 fl = acc / max(wsum, 1e-4);
 
-  // Detect temporally invariant sharp UI structure (static in both I0 and I1, edge vector unchanged)
-  for (int dy = -2; dy <= 2; dy++) {
-    for (int dx = -2; dx <= 2; dx++) {
-      int2 q = clamp(p + int2(dx, dy), int2(0, 0), int2(w - 1, h - 1));
-      float3 q0 = tex0.Load(int3(q, 0)).rgb;
-      float3 q1 = tex1.Load(int3(q, 0)).rgb;
-      float qtd = length(q1 - q0);
-      if (qtd < 0.02) {
-        float3 gx0 = load_clamped(tex0, q + int2(1, 0), width, height) - q0;
-        float3 gy0 = load_clamped(tex0, q + int2(0, 1), width, height) - q0;
-        float3 gx1 = load_clamped(tex1, q + int2(1, 0), width, height) - q1;
-        float3 gy1 = load_clamped(tex1, q + int2(0, 1), width, height) - q1;
-        float gmag = length(gx0) + length(gy0);
-        float gdiff = length(gx0 - gx1) + length(gy0 - gy1);
-        float inv_edge = smoothstep(0.14, 0.34, gmag) * (1.0 - smoothstep(0.015, 0.06, gdiff));
-        static_edge_score = max(static_edge_score, inv_edge);
-      }
-    }
+  float static_edge_score = 0.0;
+  if (tdiff < 0.025) {
+    float3 gx0 = load_clamped(tex0, p + int2(1, 0), width, height) - c0;
+    float3 gy0 = load_clamped(tex0, p + int2(0, 1), width, height) - c0;
+    float3 gx1 = load_clamped(tex1, p + int2(1, 0), width, height) - c1;
+    float3 gy1 = load_clamped(tex1, p + int2(0, 1), width, height) - c1;
+    float gmag = length(gx0) + length(gy0);
+    float gdiff = length(gx0 - gx1) + length(gy0 - gy1);
+    static_edge_score = smoothstep(0.10, 0.28, gmag) * (1.0 - smoothstep(0.015, 0.06, gdiff));
   }
 
   int2 pf = clamp(p + int2(round(fl.xy)), int2(0, 0), int2(w - 1, h - 1));
@@ -695,7 +701,7 @@ void CSFlowFilterHud(uint3 id : SV_DispatchThreadID) {
   float occ_bwd = saturate((length(fl.zw + fwd_at_b) - 2.5) / 6.0);
 
   float static_pix = 1.0 - smoothstep(0.006, 0.025, tdiff);
-  float hud_mask = static_pix * static_edge_score;
+  float hud_mask = static_pix * max(static_edge_score, 1.0 - smoothstep(0.002, 0.010, tdiff));
 
   if (hud_protect != 0) {
     fl *= (1.0 - hud_mask);
@@ -705,15 +711,20 @@ void CSFlowFilterHud(uint3 id : SV_DispatchThreadID) {
 }
 
 float midpoint_patch_err(float2 uv, float2 v, float t, float2 inv) {
-  float err = 0.0;
   float2 p0 = uv - v * t * inv;
   float2 p1 = uv + v * (1.0 - t) * inv;
-  err += length(tex0.SampleLevel(linSamp, p0, 0).rgb - tex1.SampleLevel(linSamp, p1, 0).rgb) * 1.4;
+  float err = length(tex0.SampleLevel(linSamp, p0, 0).rgb - tex1.SampleLevel(linSamp, p1, 0).rgb) * 1.5;
   err += length(tex0.SampleLevel(linSamp, p0 + float2(inv.x, 0.0), 0).rgb - tex1.SampleLevel(linSamp, p1 + float2(inv.x, 0.0), 0).rgb);
-  err += length(tex0.SampleLevel(linSamp, p0 - float2(inv.x, 0.0), 0).rgb - tex1.SampleLevel(linSamp, p1 - float2(inv.x, 0.0), 0).rgb);
   err += length(tex0.SampleLevel(linSamp, p0 + float2(0.0, inv.y), 0).rgb - tex1.SampleLevel(linSamp, p1 + float2(0.0, inv.y), 0).rgb);
-  err += length(tex0.SampleLevel(linSamp, p0 - float2(0.0, inv.y), 0).rgb - tex1.SampleLevel(linSamp, p1 - float2(0.0, inv.y), 0).rgb);
   return err;
+}
+
+void try_flow_cand(float2 uv, float2 v, float bias, float t, float2 inv, inout float best_err, inout float2 best_v) {
+  float err = midpoint_patch_err(uv, v, t, inv) + bias;
+  if (err < best_err) {
+    best_err = err;
+    best_v = v;
+  }
 }
 
 [numthreads(16, 16, 1)]
@@ -730,38 +741,25 @@ void CSSynthesize(uint3 id : SV_DispatchThreadID) {
   float occ_fwd = aux.g;
   float occ_bwd = aux.b;
 
-  float3 c0_here = tex0.SampleLevel(linSamp, uv, 0).rgb;
-  float3 c1_here = tex1.SampleLevel(linSamp, uv, 0).rgb;
+  float3 c0_here = tex0.Load(int3(id.xy, 0)).rgb;
+  float3 c1_here = tex1.Load(int3(id.xy, 0)).rgb;
 
-  if (hud_protect != 0 && hud_mask > 0.45) {
+  if ((hud_protect != 0 && hud_mask > 0.45) || (length(c1_here - c0_here) < 0.010 && dot(fl.xy, fl.xy) < 0.25)) {
     outTex[id.xy] = float4(lerp(c0_here, c1_here, t), 1.0);
     return;
   }
 
-  float2 cands[9];
-  cands[0] = fl.xy;
-  cands[1] = -fl.zw;
-  cands[2] = tex2.SampleLevel(linSamp, uv - fl.xy * t * inv, 0).xy;
-  cands[3] = -tex2.SampleLevel(linSamp, uv - fl.zw * (1.0 - t) * inv, 0).zw;
-  cands[4] = tex2.SampleLevel(linSamp, uv + float2(-14.0, 0.0) * inv, 0).xy;
-  cands[5] = -tex2.SampleLevel(linSamp, uv + float2(14.0, 0.0) * inv, 0).zw;
-  cands[6] = tex2.SampleLevel(linSamp, uv + float2(0.0, -8.0) * inv, 0).xy;
-  cands[7] = -tex2.SampleLevel(linSamp, uv + float2(0.0, 8.0) * inv, 0).zw;
-  cands[8] = float2(0.0, 0.0);
+  float2 v2 = tex2.SampleLevel(linSamp, uv - fl.xy * t * inv, 0).xy;
+  float2 v3 = -tex2.SampleLevel(linSamp, uv - fl.zw * (1.0 - t) * inv, 0).zw;
+  float zero_bias = (length(fl.xy) > 1.5 || length(fl.zw) > 1.5) ? 0.28 : -0.03;
 
   float2 best_v = fl.xy;
   float best_err = 1e9;
-  [unroll]
-  for (int i = 0; i < 9; i++) {
-    float2 v = cands[i];
-    float err = midpoint_patch_err(uv, v, t, inv);
-    // Slight preference for actual flow candidate over zero when motion exists locally
-    if (i == 8) err += (length(fl.xy) > 1.5 || length(fl.zw) > 1.5) ? 0.35 : -0.02;
-    if (err < best_err) {
-      best_err = err;
-      best_v = v;
-    }
-  }
+  try_flow_cand(uv, fl.xy, 0.0, t, inv, best_err, best_v);
+  try_flow_cand(uv, -fl.zw, 0.0, t, inv, best_err, best_v);
+  try_flow_cand(uv, v2, 0.0, t, inv, best_err, best_v);
+  try_flow_cand(uv, v3, 0.0, t, inv, best_err, best_v);
+  try_flow_cand(uv, float2(0.0, 0.0), zero_bias, t, inv, best_err, best_v);
 
   float3 w0 = tex0.SampleLevel(linSamp, uv - best_v * t * inv, 0).rgb;
   float3 w1 = tex1.SampleLevel(linSamp, uv + best_v * (1.0 - t) * inv, 0).rgb;
@@ -1120,12 +1118,12 @@ struct ArtCnnPipeline {
     ctx->CSSetShaderResources(0, 2, ns);
   }
 
-  void dispatch(ID3D11Device *dev, ID3D11DeviceContext *ctx,
+  bool dispatch(ID3D11Device *dev, ID3D11DeviceContext *ctx,
                 ID3D11ShaderResourceView *src_srv, ID3D11UnorderedAccessView *dst_uav,
                 uint32_t raw_sw, uint32_t raw_sh, uint32_t dw, uint32_t dh,
                 float sharpness, bool split_on, float split_pos, float hdr_scale,
-                uint32_t max_in_w = 1920u, uint32_t max_in_h = 1080u) {
-    if (!ready && !init(dev)) return;
+                uint32_t max_in_w = 0u, uint32_t max_in_h = 0u) {
+    if (!ready && !init(dev)) return false;
     uint32_t nsw = raw_sw, nsh = raw_sh;
     bool need_down = false;
     if (max_in_w > 0 && max_in_h > 0 && (nsw > max_in_w || nsh > max_in_h)) {
@@ -1136,7 +1134,10 @@ struct ArtCnnPipeline {
       nsh = max(64u, ((uint32_t)(nsh * sc)) & ~1u);
       need_down = true;
     }
-    if (!ensure_src(dev, nsw, nsh)) return;
+    if (nsw * 2u > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION || nsh * 2u > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION) {
+      return false;
+    }
+    if (!ensure_src(dev, nsw, nsh)) return false;
 
     D3D11_MAPPED_SUBRESOURCE m = {};
     if (SUCCEEDED(ctx->Map(cb.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
@@ -1183,6 +1184,7 @@ struct ArtCnnPipeline {
     ctx->CSSetUnorderedAccessViews(0, 1, &dst_uav, nullptr);
     ctx->Dispatch((dw + 15) / 16, (dh + 15) / 16, 1);
     unbind(ctx);
+    return true;
   }
 };
 
@@ -1581,6 +1583,31 @@ static std::string json_escape(const std::string &s) {
   return out;
 }
 
+static uint64_t query_free_vram_mb(ID3D11Device *dev) {
+  if (!dev) return UINT64_MAX;
+  ComPtr<IDXGIDevice> ddev;
+  ComPtr<IDXGIAdapter> adap;
+  ComPtr<IDXGIAdapter3> adap3;
+  if (FAILED(dev->QueryInterface(IID_PPV_ARGS(&ddev)))) return UINT64_MAX;
+  if (FAILED(ddev->GetAdapter(&adap))) return UINT64_MAX;
+  if (FAILED(adap.As(&adap3))) return UINT64_MAX;
+  DXGI_QUERY_VIDEO_MEMORY_INFO vmi = {};
+  if (FAILED(adap3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &vmi))) return UINT64_MAX;
+  if (vmi.Budget <= vmi.CurrentUsage) return 0ull;
+  return (vmi.Budget - vmi.CurrentUsage) / (1024ull * 1024ull);
+}
+
+static void emit_engine_notice(const char *level, const std::string &msg_zh, const std::string &msg_en) {
+  std::string msg = "{\"do\":\"engine_notice\",\"level\":\"";
+  msg += json_escape(level ? level : "info");
+  msg += "\",\"msg_zh\":\"";
+  msg += json_escape(msg_zh);
+  msg += "\",\"msg_en\":\"";
+  msg += json_escape(msg_en);
+  msg += "\"}";
+  ps_tell_json(msg.c_str());
+}
+
 static bool probe_nvofa_dll(std::string &detail) {
   wchar_t sysdir[MAX_PATH] = {};
   UINT n = GetSystemDirectoryW(sysdir, MAX_PATH);
@@ -1682,6 +1709,32 @@ static bool save_png_file(const std::string &path, const uint8_t *rgba, uint32_t
   if (!f) return false;
   fwrite(png.data(), 1, png.size(), f);
   fclose(f);
+  return true;
+}
+
+static bool decode_image_file_rgba(const std::string &path, std::vector<uint8_t> &out_rgba, uint32_t &out_w, uint32_t &out_h) {
+  out_rgba.clear();
+  out_w = 0; out_h = 0;
+  CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+  int wn = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
+  if (wn <= 0) return false;
+  std::wstring wpath((size_t)wn, L'\0');
+  MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, &wpath[0], wn);
+  ComPtr<IWICImagingFactory> fac;
+  if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&fac)))) return false;
+  ComPtr<IWICBitmapDecoder> dec;
+  if (FAILED(fac->CreateDecoderFromFilename(wpath.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnLoad, &dec))) return false;
+  ComPtr<IWICBitmapFrameDecode> frame;
+  if (FAILED(dec->GetFrame(0, &frame))) return false;
+  ComPtr<IWICFormatConverter> conv;
+  if (FAILED(fac->CreateFormatConverter(&conv))) return false;
+  if (FAILED(conv->Initialize(frame.Get(), GUID_WICPixelFormat32bppRGBA, WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom))) return false;
+  UINT w = 0, h = 0;
+  if (FAILED(conv->GetSize(&w, &h)) || w < 32 || h < 32) return false;
+  out_rgba.resize((size_t)w * h * 4);
+  if (FAILED(conv->CopyPixels(nullptr, w * 4, (UINT)out_rgba.size(), out_rgba.data()))) return false;
+  out_w = w;
+  out_h = h;
   return true;
 }
 
@@ -1923,7 +1976,7 @@ struct FlowGpuPipeline {
     if (n == 0 || n >= MAX_PATH) return L"";
     std::wstring dir = std::wstring(base) + L"\\PrismScale";
     CreateDirectoryW(dir.c_str(), nullptr);
-    return dir + L"\\prismflow_v1.cso";
+    return dir + L"\\prismflow_v3.cso";
   }
 
   static bool load_disk_cache(std::vector<std::vector<uint8_t>> &out) {
@@ -1985,7 +2038,7 @@ struct FlowGpuPipeline {
       for (int i = 0; i < 7; i++) {
         if (keep_running && !keep_running->load()) return false;
         ComPtr<ID3DBlob> blob, err;
-        UINT flags = (i >= 2 && i <= 4) ? D3DCOMPILE_OPTIMIZATION_LEVEL1 : D3DCOMPILE_OPTIMIZATION_LEVEL3;
+        UINT flags = (i >= 2 && i <= 5) ? D3DCOMPILE_OPTIMIZATION_LEVEL1 : D3DCOMPILE_OPTIMIZATION_LEVEL3;
         if (FAILED(D3DCompile(kHlslFlowSource, src_len, "prismflow.hlsl", nullptr, nullptr, entries[i], "cs_5_0", flags, 0, &blob, &err))) {
           return false;
         }
@@ -2350,8 +2403,20 @@ static LiveConfig parse_live_config(const std::string &cfg_json) {
   cfg.sync_mode = extract_str("sync_mode", "vrr");
   cfg.max_latency = extract_int("max_latency", 1);
   cfg.delay_ms = extract_int("delay_ms", 0);
+  auto extract_float = [&](const std::string &key, float fb) -> float {
+    std::string pat = "\"" + key + "\":";
+    size_t p = cfg_json.find(pat);
+    if (p == std::string::npos) return fb;
+    return (float)atof(cfg_json.c_str() + p + pat.size());
+  };
   cfg.vrr_support = extract_bool("vrr_support", true);
   cfg.cursor_decouple = extract_bool("cursor_decouple", true);
+  cfg.beauty.mode = extract_str("beauty_mode", "off");
+  cfg.beauty.smooth = extract_float("beauty_smooth", 0.0f);
+  cfg.beauty.slim = extract_float("beauty_slim", 0.0f);
+  cfg.beauty.eye = extract_float("beauty_eye", 0.0f);
+  cfg.beauty.bright = extract_float("beauty_bright", 0.0f);
+  cfg.beauty.detail = extract_float("beauty_detail", 0.55f);
 
   size_t sp = cfg_json.find("\"stages\":[");
   if (sp != std::string::npos) {
@@ -2692,21 +2757,56 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
   }
 
   ArtCnnPipeline artcnn_pipe;
+  bool wants_artcnn = false;
   for (const auto &st : cfg.stages) {
     if (!g_engine.running.load()) { ps_tell_json("{\"do\":\"engine_stopped\"}"); return; }
     if (st.kind == "custom") {
       double cms = 0.0; std::string cerr;
       compile_custom_shader_d3d11(dev.Get(), st.custom_path, cs_custom, cms, cerr);
     } else if (st.kind == "artcnn") {
+      wants_artcnn = true;
       artcnn_pipe.init(dev.Get(), &g_engine.running);
     }
   }
   if (!g_engine.running.load()) { ps_tell_json("{\"do\":\"engine_stopped\"}"); return; }
+  if (wants_artcnn && !artcnn_pipe.ready) {
+    emit_engine_notice(
+      "error",
+      "ArtCNN 神经网络超分着色器初始化失败，已停止缩放（未降级回退）。",
+      "ArtCNN neural upscaler failed to initialize; scaling stopped without fallback."
+    );
+    g_engine.running = false;
+    ps_tell_json("{\"do\":\"engine_stopped\"}");
+    return;
+  }
 
   FlowGpuPipeline flow_pipe;
   NvOfaD3D11Pipeline nvofa_pipe;
+  ps_beauty::BeautyGpuPipeline beauty_pipe;
+  ps_beauty::AsyncFaceTracker face_tracker;
   bool fg_enabled = (cfg.fg_engine != "off");
   bool use_nvofa = false;
+  bool beauty_enabled = cfg.beauty.enabled();
+  if (beauty_enabled) {
+    beauty_enabled = beauty_pipe.init(dev.Get(), &g_engine.running);
+    if (beauty_enabled) {
+      if (!face_tracker.start()) {
+        beauty_enabled = false;
+        emit_engine_notice(
+          "warn",
+          "AI 实时美颜模型或 DirectML 运行库未就绪（onnxruntime.dll / models），本次未启用美颜。",
+          "AI Beauty models or DirectML runtime unavailable; beauty disabled for this session."
+        );
+      }
+    } else if (g_engine.running.load()) {
+      emit_engine_notice(
+        "warn",
+        "AI 实时美颜 GPU 着色器初始化失败，本次未启用美颜。",
+        "AI Beauty GPU shader initialization failed; beauty disabled for this session."
+      );
+    }
+  }
+  if (!g_engine.running.load()) { face_tracker.stop(); ps_tell_json("{\"do\":\"engine_stopped\"}"); return; }
 
   MONITORINFO mi = { sizeof(mi) };
   GetMonitorInfoW(mon, &mi);
@@ -2842,6 +2942,13 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
   if (fg_enabled) {
     active_cap_tag += use_nvofa ? " · NvOFA 5.0 HW" : " · PrismFlow OF";
   }
+  if (beauty_enabled) {
+    active_cap_tag += face_tracker.is_dml() ? " · AI Beauty DirectML" : " · AI Beauty";
+  }
+
+  std::vector<uint8_t> track_rgba;
+  std::vector<ps_beauty::DetectedFace> live_faces;
+  uint32_t beauty_frame_idx = 0;
 
   double last_report = ps_now_ms();
   double last_cap_ts = last_report;
@@ -2852,6 +2959,7 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
   ComPtr<ID3D11Texture2D> gdi_tex;
   ComPtr<ID3D11ShaderResourceView> gdi_srv;
   uint32_t cur_sw = 0, cur_sh = 0;
+  uint32_t artcnn_checked_w = 0, artcnn_checked_h = 0;
 
   bool hk_esc_armed = false;
   double loop_start_ms = last_report;
@@ -2954,23 +3062,65 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
     ID3D11Texture2D *final_tex = ping_tex.Get();
     ID3D11ShaderResourceView *final_srv = ping_srv.Get();
 
+    bool stage_aborted = false;
     for (size_t si = 0; si < cfg.stages.size(); si++) {
       const auto &st = cfg.stages[si];
       ID3D11Texture2D *out_t = use_ping ? ping_tex.Get() : pong_tex.Get();
       ID3D11ShaderResourceView *out_s = use_ping ? ping_srv.Get() : pong_srv.Get();
       ID3D11UnorderedAccessView *out_u = use_ping ? ping_uav.Get() : pong_uav.Get();
 
-      if (st.kind == "artcnn" && artcnn_pipe.ready) {
+      if (st.kind == "artcnn") {
+        uint64_t needed_mb = ((uint64_t)cur_in_w * (uint64_t)cur_in_h * 104ull) / (1024ull * 1024ull) + 64ull;
+        if (cur_in_w != artcnn_checked_w || cur_in_h != artcnn_checked_h) {
+          if (cur_in_w * 2u > 16384u || cur_in_h * 2u > 16384u) {
+            char zh[320], en[320];
+            snprintf(zh, sizeof zh, "分辨率超出 D3D11 纹理上限：ArtCNN 2x（%ux%u -> %ux%u）超过 16384 限制，已停止缩放（未降级回退）。", cur_in_w, cur_in_h, cur_in_w * 2u, cur_in_h * 2u);
+            snprintf(en, sizeof en, "Texture limit exceeded: ArtCNN 2x (%ux%u -> %ux%u) exceeds D3D11 16384 max; scaling stopped without fallback.", cur_in_w, cur_in_h, cur_in_w * 2u, cur_in_h * 2u);
+            emit_engine_notice("error", zh, en);
+            g_engine.running = false;
+            stage_aborted = true;
+            break;
+          }
+          uint64_t avail_mb = query_free_vram_mb(dev.Get());
+          if (avail_mb != UINT64_MAX && avail_mb < needed_mb + 256ull) {
+            char zh[384], en[384];
+            snprintf(zh, sizeof zh, "显存不足：ArtCNN 原分辨率超分（%ux%u -> 内部 %ux%u）需约 %llu MB 显存，当前仅余 %llu MB。已停止缩放（未降级回退），请释放显存或改用 NIS / FSR1。",
+              cur_in_w, cur_in_h, cur_in_w * 2u, cur_in_h * 2u, (unsigned long long)needed_mb, (unsigned long long)avail_mb);
+            snprintf(en, sizeof en, "Insufficient VRAM: ArtCNN native-res (%ux%u -> internal %ux%u) needs ~%llu MB, only %llu MB free. Scaling stopped without fallback; free VRAM or switch to NIS / FSR1.",
+              cur_in_w, cur_in_h, cur_in_w * 2u, cur_in_h * 2u, (unsigned long long)needed_mb, (unsigned long long)avail_mb);
+            emit_engine_notice("error", zh, en);
+            g_engine.running = false;
+            stage_aborted = true;
+            break;
+          }
+          if (cur_in_w >= dst_w && cur_in_h >= dst_h) {
+            char zh[384], en[384];
+            snprintf(zh, sizeof zh, "源画面已为原生 %ux%u，ArtCNN 正以全分辨率 2x 神经网络超采样（内部 %ux%u，约占 %llu MB 显存）运行，GPU 负载较高。",
+              cur_in_w, cur_in_h, cur_in_w * 2u, cur_in_h * 2u, (unsigned long long)needed_mb);
+            snprintf(en, sizeof en, "Source is already native %ux%u; ArtCNN is running full-res 2x neural supersampling (%ux%u internal, ~%llu MB VRAM) with higher GPU load.",
+              cur_in_w, cur_in_h, cur_in_w * 2u, cur_in_h * 2u, (unsigned long long)needed_mb);
+            emit_engine_notice("warn", zh, en);
+          }
+          artcnn_checked_w = cur_in_w;
+          artcnn_checked_h = cur_in_h;
+        }
         bool is_last = (si + 1 == cfg.stages.size());
         float hscale = use_hdr ? max(2.0f, (float)(sdr_white_nits / 80.0) * 1.5f) : 1.0f;
-        uint32_t cap_w = fg_enabled ? 1280u : 1920u;
-        uint32_t cap_h = fg_enabled ? 720u : 1080u;
-        artcnn_pipe.dispatch(
+        bool ok = artcnn_pipe.dispatch(
           dev.Get(), ctx.Get(), cur_in, out_u,
           cur_in_w, cur_in_h, dst_w, dst_h, st.param_a,
           is_last && g_engine.split_on.load(), g_engine.split_pos.load(), hscale,
-          cap_w, cap_h
+          0u, 0u
         );
+        if (!ok) {
+          char zh[320], en[320];
+          snprintf(zh, sizeof zh, "ArtCNN 显存纹理分配失败（%ux%u，约需 %llu MB 显存），已停止缩放（未降级回退）。", cur_in_w, cur_in_h, (unsigned long long)needed_mb);
+          snprintf(en, sizeof en, "ArtCNN VRAM texture allocation failed (%ux%u, ~%llu MB needed); scaling stopped without fallback.", cur_in_w, cur_in_h, (unsigned long long)needed_mb);
+          emit_engine_notice("error", zh, en);
+          g_engine.running = false;
+          stage_aborted = true;
+          break;
+        }
       } else if (st.kind == "custom" && cs_custom) {
         D3D11_MAPPED_SUBRESOURCE cm = {};
         if (SUCCEEDED(ctx->Map(cb_custom.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &cm))) {
@@ -2992,9 +3142,11 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
         D3D11_MAPPED_SUBRESOURCE cm = {};
         if (SUCCEEDED(ctx->Map(cb.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &cm))) {
           bool is_last = (si + 1 == cfg.stages.size());
+          uint32_t mode = algo_code_of(st.kind);
+          float sh = st.param_a;
           ScaleConstants sc = {
-            cur_in_w, cur_in_h, dst_w, dst_h, st.param_a,
-            g_engine.split_pos.load(), (is_last && g_engine.split_on.load()) ? 1u : 0u, algo_code_of(st.kind)
+            cur_in_w, cur_in_h, dst_w, dst_h, sh,
+            g_engine.split_pos.load(), (is_last && g_engine.split_on.load()) ? 1u : 0u, mode
           };
           memcpy(cm.pData, &sc, sizeof sc);
           ctx->Unmap(cb.Get(), 0);
@@ -3017,6 +3169,30 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
       final_tex = out_t;
       final_srv = out_s;
       use_ping = !use_ping;
+    }
+    if (stage_aborted) break;
+
+    if (beauty_enabled && beauty_pipe.ready) {
+      float hscale = use_hdr ? max(2.0f, (float)(sdr_white_nits / 80.0) * 1.5f) : 1.0f;
+      if ((beauty_frame_idx++ & 1u) == 0u && face_tracker.is_ready()) {
+        if (beauty_pipe.capture_track_frame(ctx.Get(), final_srv, hscale, track_rgba)) {
+          face_tracker.submit_frame(track_rgba.data(), ps_beauty::BeautyGpuPipeline::kTrackW, ps_beauty::BeautyGpuPipeline::kTrackH);
+        }
+      }
+      face_tracker.get_latest_faces(live_faces);
+      if (!live_faces.empty()) {
+        ID3D11Texture2D *bout_t = use_ping ? ping_tex.Get() : pong_tex.Get();
+        ID3D11ShaderResourceView *bout_s = use_ping ? ping_srv.Get() : pong_srv.Get();
+        ID3D11UnorderedAccessView *bout_u = use_ping ? ping_uav.Get() : pong_uav.Get();
+        beauty_pipe.dispatch(
+          dev.Get(), ctx.Get(), final_srv, bout_u,
+          dst_w, dst_h, work_fmt, cfg.beauty, live_faces,
+          g_engine.split_on.load(), g_engine.split_pos.load(), hscale
+        );
+        final_tex = bout_t;
+        final_srv = bout_s;
+        use_ping = !use_ping;
+      }
     }
     double t_scale = ps_now_ms() - t1;
 
@@ -3145,6 +3321,7 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
     }
   }
 
+  face_tracker.stop();
   wgc.stop();
   if (wait_obj) CloseHandle(wait_obj);
   sc3.Reset(); sc2.Reset(); sc1.Reset();
@@ -3227,11 +3404,159 @@ extern "C" moonbit_bytes_t ps_engine_compile_custom_shader(moonbit_bytes_t path_
     FlowGpuPipeline fp;
     bool fp_ok = fp.init_shaders(dev.Get(), nullptr, false);
     double t3 = ps_now_ms();
+    ps_beauty::BeautyGpuPipeline bp;
+    bool bp_ok = bp.init(dev.Get());
+    double t4 = ps_now_ms();
     ComPtr<IDXGIDevice3> dxgi3;
     if (SUCCEEDED(dev.As(&dxgi3))) dxgi3->Trim();
-    char buf[512];
-    snprintf(buf, sizeof buf, "{\"ok\":%s,\"entry\":\"warm_cache\",\"artcnn_ms\":%.1f,\"flow_nvofa_ms\":%.1f,\"flow_full_ms\":%.1f,\"compile_ms\":%.1f,\"gpu\":\"%s\"}",
-             (ac_ok && fp_fast_ok && fp_ok) ? "true" : "false", t1 - t0, t2 - t1, t3 - t2, t3 - t0, json_escape(gname).c_str());
+    char buf[640];
+    snprintf(buf, sizeof buf, "{\"ok\":%s,\"entry\":\"warm_cache\",\"artcnn_ms\":%.1f,\"flow_nvofa_ms\":%.1f,\"flow_full_ms\":%.1f,\"beauty_ms\":%.1f,\"compile_ms\":%.1f,\"gpu\":\"%s\"}",
+             (ac_ok && fp_fast_ok && fp_ok && bp_ok) ? "true" : "false", t1 - t0, t2 - t1, t3 - t2, t4 - t3, t4 - t0, json_escape(gname).c_str());
+    return make_mb_bytes(buf, strlen(buf));
+  }
+  if (inp.rfind("__bench_beauty__:", 0) == 0) {
+    std::string spec = inp.substr(17);
+    size_t bar = spec.find('|');
+    std::string img_path = (bar != std::string::npos) ? spec.substr(0, bar) : spec;
+    std::string out_dir = (bar != std::string::npos) ? spec.substr(bar + 1) : ".";
+    for (size_t i = 0; i < out_dir.size(); i++) if (out_dir[i] == '\\') out_dir[i] = '/';
+    CreateDirectoryA(out_dir.c_str(), nullptr);
+
+    std::vector<uint8_t> rgba;
+    uint32_t iw = 0, ih = 0;
+    if (!decode_image_file_rgba(img_path, rgba, iw, ih)) {
+      return make_mb_bytes("{\"ok\":false,\"error\":\"decode portrait failed\"}", 44);
+    }
+
+    ps_beauty::FaceTrackerDml tracker;
+    if (!tracker.init()) {
+      char eb[512];
+      snprintf(eb, sizeof eb, "{\"ok\":false,\"error\":\"tracker init: %s\"}", json_escape(tracker.last_err).c_str());
+      return make_mb_bytes(eb, strlen(eb));
+    }
+
+    std::vector<ps_beauty::DetectedFace> faces;
+    double det_ms = 0.0, lm_ms = 0.0;
+    tracker.detect_and_landmarks(rgba.data(), iw, ih, faces, &det_ms, &lm_ms);
+    double det_sum = 0.0, lm_sum = 0.0;
+    const int inf_iters = 8;
+    for (int i = 0; i < inf_iters; i++) {
+      double d1 = 0.0, l1 = 0.0;
+      tracker.detect_and_landmarks(rgba.data(), iw, ih, faces, &d1, &l1);
+      det_sum += d1; lm_sum += l1;
+    }
+    det_ms = det_sum / (double)inf_iters;
+    lm_ms = lm_sum / (double)inf_iters;
+
+    std::vector<uint8_t> lm_vis = rgba;
+    ps_beauty::draw_landmarks_overlay_rgba(lm_vis, iw, ih, faces);
+    save_png_file(out_dir + "/win-beauty-landmarks.png", lm_vis.data(), iw, ih);
+
+    ps_beauty::BeautyGpuPipeline bp;
+    if (!bp.init(dev.Get())) {
+      return make_mb_bytes("{\"ok\":false,\"error\":\"beauty shader init failed\"}", 47);
+    }
+
+    D3D11_TEXTURE2D_DESC stdsc = {};
+    stdsc.Width = iw; stdsc.Height = ih; stdsc.MipLevels = 1; stdsc.ArraySize = 1;
+    stdsc.Format = DXGI_FORMAT_R8G8B8A8_UNORM; stdsc.SampleDesc.Count = 1;
+    stdsc.Usage = D3D11_USAGE_IMMUTABLE; stdsc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    D3D11_SUBRESOURCE_DATA init = { rgba.data(), iw * 4, 0 };
+    ComPtr<ID3D11Texture2D> src_tex, dst_tex, stg_tex;
+    ComPtr<ID3D11ShaderResourceView> src_srv;
+    ComPtr<ID3D11UnorderedAccessView> dst_uav;
+    dev->CreateTexture2D(&stdsc, &init, &src_tex);
+    dev->CreateShaderResourceView(src_tex.Get(), nullptr, &src_srv);
+
+    D3D11_TEXTURE2D_DESC dtd = stdsc;
+    dtd.Usage = D3D11_USAGE_DEFAULT; dtd.BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE;
+    dev->CreateTexture2D(&dtd, nullptr, &dst_tex);
+    dev->CreateUnorderedAccessView(dst_tex.Get(), nullptr, &dst_uav);
+
+    D3D11_TEXTURE2D_DESC stg = dtd;
+    stg.Usage = D3D11_USAGE_STAGING; stg.BindFlags = 0; stg.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    dev->CreateTexture2D(&stg, nullptr, &stg_tex);
+
+    auto read_out = [&](std::vector<uint8_t> &out) {
+      ctx->CopyResource(stg_tex.Get(), dst_tex.Get());
+      D3D11_MAPPED_SUBRESOURCE sm = {};
+      if (SUCCEEDED(ctx->Map(stg_tex.Get(), 0, D3D11_MAP_READ, 0, &sm))) {
+        out.resize((size_t)iw * ih * 4);
+        for (uint32_t y = 0; y < ih; y++) {
+          memcpy(out.data() + (size_t)y * iw * 4, (const uint8_t *)sm.pData + (size_t)y * sm.RowPitch, (size_t)iw * 4);
+        }
+        ctx->Unmap(stg_tex.Get(), 0);
+      }
+    };
+
+    ps_beauty::BeautySettings nat = { "natural", 0.48f, 0.22f, 0.20f, 0.25f, 0.62f };
+    ps_beauty::BeautySettings stu = { "studio",  0.78f, 0.50f, 0.44f, 0.45f, 0.50f };
+
+    bp.dispatch(dev.Get(), ctx.Get(), src_srv.Get(), dst_uav.Get(), iw, ih, DXGI_FORMAT_R8G8B8A8_UNORM, nat, faces, false, 0.5f, 1.0f);
+    std::vector<uint8_t> nat_px, stu_px, ab_px;
+    read_out(nat_px);
+    save_png_file(out_dir + "/win-beauty-natural.png", nat_px.data(), iw, ih);
+
+    bp.dispatch(dev.Get(), ctx.Get(), src_srv.Get(), dst_uav.Get(), iw, ih, DXGI_FORMAT_R8G8B8A8_UNORM, stu, faces, false, 0.5f, 1.0f);
+    ctx->Flush();
+
+    D3D11_QUERY_DESC qd = {};
+    qd.Query = D3D11_QUERY_TIMESTAMP_DISJOINT;
+    ComPtr<ID3D11Query> qdj, q0, q1;
+    dev->CreateQuery(&qd, &qdj);
+    qd.Query = D3D11_QUERY_TIMESTAMP;
+    dev->CreateQuery(&qd, &q0);
+    dev->CreateQuery(&qd, &q1);
+    const int gpu_iters = 20;
+    ctx->Begin(qdj.Get());
+    ctx->End(q0.Get());
+    for (int i = 0; i < gpu_iters; i++) {
+      bp.dispatch(dev.Get(), ctx.Get(), src_srv.Get(), dst_uav.Get(), iw, ih, DXGI_FORMAT_R8G8B8A8_UNORM, stu, faces, false, 0.5f, 1.0f);
+    }
+    ctx->End(q1.Get());
+    ctx->End(qdj.Get());
+    ctx->Flush();
+    D3D11_QUERY_DATA_TIMESTAMP_DISJOINT dj = {};
+    uint64_t ts0 = 0, ts1 = 0;
+    while (ctx->GetData(qdj.Get(), &dj, sizeof dj, 0) == S_FALSE) Sleep(0);
+    while (ctx->GetData(q0.Get(), &ts0, sizeof ts0, 0) == S_FALSE) Sleep(0);
+    while (ctx->GetData(q1.Get(), &ts1, sizeof ts1, 0) == S_FALSE) Sleep(0);
+    double gpu_ms = (!dj.Disjoint && dj.Frequency > 0 && ts1 > ts0)
+      ? (((double)(ts1 - ts0) * 1000.0 / (double)dj.Frequency) / (double)gpu_iters)
+      : 0.0;
+
+    read_out(stu_px);
+    save_png_file(out_dir + "/win-beauty-studio.png", stu_px.data(), iw, ih);
+
+    bp.dispatch(dev.Get(), ctx.Get(), src_srv.Get(), dst_uav.Get(), iw, ih, DXGI_FORMAT_R8G8B8A8_UNORM, stu, faces, true, 0.5f, 1.0f);
+    read_out(ab_px);
+    save_png_file(out_dir + "/win-beauty-ab.png", ab_px.data(), iw, ih);
+
+    uint32_t cmp_w = iw * 2 + 6;
+    std::vector<uint8_t> cmp((size_t)cmp_w * ih * 4, 240);
+    for (uint32_t y = 0; y < ih; y++) {
+      memcpy(cmp.data() + (size_t)y * cmp_w * 4, rgba.data() + (size_t)y * iw * 4, (size_t)iw * 4);
+      memcpy(cmp.data() + ((size_t)y * cmp_w + iw + 6) * 4, stu_px.data() + (size_t)y * iw * 4, (size_t)iw * 4);
+    }
+    save_png_file(out_dir + "/win-beauty-compare.png", cmp.data(), cmp_w, ih);
+
+    double skin_diff = 0.0;
+    if (!stu_px.empty()) {
+      for (size_t i = 0; i < (size_t)iw * ih; i++) {
+        skin_diff += fabs((double)stu_px[i * 4] - (double)rgba[i * 4]);
+      }
+      skin_diff /= (double)((size_t)iw * ih);
+    }
+
+    ComPtr<IDXGIDevice3> dxgi3;
+    if (SUCCEEDED(dev.As(&dxgi3))) dxgi3->Trim();
+    char buf[1024];
+    snprintf(buf, sizeof buf,
+             "{\"ok\":true,\"width\":%u,\"height\":%u,\"faces\":%zu,\"landmarks\":%d,\"using_dml\":%s,\"provider\":\"%s\","
+             "\"blazeface_ms\":%.2f,\"landmarker_ms\":%.2f,\"gpu_beauty_ms\":%.3f,\"mean_delta\":%.2f,\"gpu\":\"%s\"}",
+             iw, ih, faces.size(), faces.empty() ? 0 : faces[0].lm_count,
+             tracker.using_dml ? "true" : "false", json_escape(tracker.provider_name).c_str(),
+             det_ms, lm_ms, gpu_ms, skin_diff, json_escape(gname).c_str());
     return make_mb_bytes(buf, strlen(buf));
   }
   double ms = 0.0;

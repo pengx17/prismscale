@@ -49,6 +49,12 @@ pub struct ScalingProfile {
   pub crop_bottom : Int
   pub split_compare : Bool
   pub split_pos : Double
+  pub beauty_mode : String
+  pub beauty_smooth : Double
+  pub beauty_slim : Double
+  pub beauty_eye : Double
+  pub beauty_bright : Double
+  pub beauty_detail : Double
 }
 
 pub struct LiveWindowInfo {
@@ -375,7 +381,9 @@ fn profile_to_json_with_delay(p : ScalingProfile, delay_ms : Int) -> String {
   sb.write_string("\"cursor_clip\":\{p.cursor_clip},\"cursor_scale\":\{p.cursor_scale},\"cursor_hide\":\{p.cursor_hide},\"cursor_decouple\":\{p.cursor_decouple},")
   sb.write_string("\"gpu_index\":\{p.gpu_index},\"display_index\":\{p.display_index},")
   sb.write_string("\"crop_enabled\":\{p.crop_enabled},\"crop_left\":\{p.crop_left},\"crop_top\":\{p.crop_top},\"crop_right\":\{p.crop_right},\"crop_bottom\":\{p.crop_bottom},")
-  sb.write_string("\"split_compare\":\{p.split_compare},\"split_pos\":\{p.split_pos}}")
+  sb.write_string("\"split_compare\":\{p.split_compare},\"split_pos\":\{p.split_pos},")
+  sb.write_string("\"beauty_mode\":\"\{json_esc(p.beauty_mode)}\",\"beauty_smooth\":\{p.beauty_smooth},\"beauty_slim\":\{p.beauty_slim},")
+  sb.write_string("\"beauty_eye\":\{p.beauty_eye},\"beauty_bright\":\{p.beauty_bright},\"beauty_detail\":\{p.beauty_detail}}")
   sb.to_string()
 }
 
@@ -441,6 +449,12 @@ fn parse_profile_obj(o : json::JsonObject) -> ScalingProfile {
     crop_bottom: jint(o, "crop_bottom", 0),
     split_compare: jbool(o, "split_compare", false),
     split_pos: jnum(o, "split_pos", 0.5),
+    beauty_mode: jstr(o, "beauty_mode", "off"),
+    beauty_smooth: jnum(o, "beauty_smooth", 0.0),
+    beauty_slim: jnum(o, "beauty_slim", 0.0),
+    beauty_eye: jnum(o, "beauty_eye", 0.0),
+    beauty_bright: jnum(o, "beauty_bright", 0.0),
+    beauty_detail: jnum(o, "beauty_detail", 0.55),
   }
 }
 
