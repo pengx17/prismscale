@@ -15,6 +15,7 @@
 #include <windows.graphics.capture.interop.h>
 #include <windows.graphics.directx.direct3d11.h>
 #include <windows.graphics.directx.direct3d11.interop.h>
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <condition_variable>
@@ -51,6 +52,14 @@ struct ScaleConstants {
   uint32_t split_on;
   uint32_t algo_mode;
   float hdr_scale;
+  uint32_t crop_x;
+  uint32_t crop_y;
+  uint32_t crop_w;
+  uint32_t crop_h;
+  uint32_t out_x;
+  uint32_t out_y;
+  uint32_t out_w;
+  uint32_t out_h;
   uint32_t pad0;
   uint32_t pad1;
   uint32_t pad2;
@@ -94,12 +103,15 @@ struct StageSpec {
 
 struct LiveConfig {
   std::vector<StageSpec> stages;
+  std::string scaling_mode = "auto";
   std::string fit_mode = "aspect";
+  float scale_factor = 1.5f;
+  std::string content_restore = "off";
   std::string fg_engine = "off";
   std::string fg_mode = "fixed";
   int fg_multiplier = 2;
   int fg_target_fps = 240;
-  int fg_flow_scale = 75;
+  int fg_flow_scale = 50;
   std::string fg_quality = "balanced";
   bool fg_hud_protect = true;
   std::string capture_api = "wgc";
@@ -108,7 +120,17 @@ struct LiveConfig {
   int max_latency = 1;
   int delay_ms = 0;
   bool vrr_support = true;
+  bool cursor_clip = false;
+  bool cursor_scale = false;
+  bool cursor_hide = false;
   bool cursor_decouple = true;
+  int gpu_index = -1;
+  int display_index = -1;
+  bool crop_enabled = false;
+  int crop_left = 0;
+  int crop_top = 0;
+  int crop_right = 0;
+  int crop_bottom = 0;
   bool split_compare = false;
   float split_pos = 0.5f;
   ps_beauty::BeautySettings beauty;
@@ -129,10 +151,21 @@ cbuffer Params : register(b0) {
   uint split_on;
   uint algo_mode;
   float hdr_scale;
+  uint crop_x;
+  uint crop_y;
+  uint crop_w;
+  uint crop_h;
+  uint out_x;
+  uint out_y;
+  uint out_w;
+  uint out_h;
   uint pad0;
   uint pad1;
   uint pad2;
 };
+
+uint eff_sw() { return (crop_w > 0u) ? crop_w : src_w; }
+uint eff_sh() { return (crop_h > 0u) ? crop_h : src_h; }
 
 float luma(float3 c) { return dot(c, float3(0.299, 0.587, 0.114)); }
 
@@ -144,28 +177,44 @@ float3 to_perc(float3 c) {
 
 float3 from_perc(float3 s, float3 orig) {
   float3 sdr = saturate(s);
-  float3 hdr = sdr * sdr * hdr_scale + max(orig - hdr_scale, 0.0);
+  // Preserve out-of-Rec.709 negative scRGB components and HDR highlights above SDR white.
+  float3 hdr = sdr * sdr * hdr_scale + max(orig - hdr_scale, 0.0) + min(orig, 0.0);
   return (hdr_scale > 1.01) ? hdr : sdr;
 }
 
 float3 fetch_src(int2 p) {
-  p = clamp(p, int2(0, 0), int2((int)src_w - 1, (int)src_h - 1));
-  return srcTex.Load(int3(p, 0)).rgb;
+  int2 lim = int2((int)eff_sw() - 1, (int)eff_sh() - 1);
+  p = clamp(p, int2(0, 0), max(lim, int2(0, 0)));
+  int2 full_p = clamp(int2((int)crop_x, (int)crop_y) + p, int2(0, 0), int2((int)src_w - 1, (int)src_h - 1));
+  return srcTex.Load(int3(full_p, 0)).rgb;
+}
+
+float3 sample_src_lin(float2 uv) {
+  float2 es = float2(eff_sw(), eff_sh());
+  float2 inv_full = 1.0 / float2(src_w, src_h);
+  float2 uv_min = (float2(crop_x, crop_y) + 0.5) * inv_full;
+  float2 uv_max = (float2(crop_x, crop_y) + es - 0.5) * inv_full;
+  float2 mapped = (float2(crop_x, crop_y) + uv * es) * inv_full;
+  return srcTex.SampleLevel(linSamp, clamp(mapped, uv_min, max(uv_min, uv_max)), 0).rgb;
 }
 
 float3 sample_nearest(float2 uv) {
-  int2 p = int2(floor(uv * float2(src_w, src_h)));
+  int2 p = int2(floor(uv * float2(eff_sw(), eff_sh())));
   return fetch_src(p);
 }
 
 float3 sample_integer(uint2 dst_xy) {
-  uint kx = max(1u, dst_w / max(1u, src_w));
-  uint ky = max(1u, dst_h / max(1u, src_h));
+  uint sw0 = eff_sw();
+  uint sh0 = eff_sh();
+  uint ow = (out_w > 0u) ? out_w : dst_w;
+  uint oh = (out_h > 0u) ? out_h : dst_h;
+  uint kx = max(1u, ow / max(1u, sw0));
+  uint ky = max(1u, oh / max(1u, sh0));
   uint k = min(kx, ky);
-  uint rw = src_w * k;
-  uint rh = src_h * k;
-  uint ox = (dst_w > rw) ? (dst_w - rw) / 2 : 0;
-  uint oy = (dst_h > rh) ? (dst_h - rh) / 2 : 0;
+  uint rw = sw0 * k;
+  uint rh = sh0 * k;
+  uint ox = out_x + ((ow > rw) ? (ow - rw) / 2 : 0);
+  uint oy = out_y + ((oh > rh) ? (oh - rh) / 2 : 0);
   if (dst_xy.x < ox || dst_xy.y < oy || dst_xy.x >= ox + rw || dst_xy.y >= oy + rh) {
     return float3(0.0, 0.0, 0.0);
   }
@@ -180,7 +229,7 @@ float catmull_w(float x) {
 }
 
 float3 sample_bicubic(float2 uv) {
-  float2 pos = uv * float2(src_w, src_h) - 0.5;
+  float2 pos = uv * float2(eff_sw(), eff_sh()) - 0.5;
   int2 base = int2(floor(pos));
   float2 f = pos - float2(base);
   float3 acc = 0.0;
@@ -221,7 +270,7 @@ float3 apply_cas_neighborhood(float3 center, float3 n, float3 s, float3 e, float
 }
 
 float3 sample_fsr1(float2 uv) {
-  float2 pos = uv * float2(src_w, src_h) - 0.5;
+  float2 pos = uv * float2(eff_sw(), eff_sh()) - 0.5;
   int2 p = int2(floor(pos));
   float2 f = pos - float2(p);
 
@@ -272,16 +321,16 @@ float3 sample_fsr1(float2 uv) {
 }
 
 float3 sample_nis(float2 uv) {
-  float2 texel = 1.0 / float2(src_w, src_h);
+  float2 texel = 1.0 / float2(eff_sw(), eff_sh());
   float3 base = sample_bicubic(uv);
-  float3 n = srcTex.SampleLevel(linSamp, uv + float2(0, -texel.y), 0).rgb;
-  float3 s = srcTex.SampleLevel(linSamp, uv + float2(0,  texel.y), 0).rgb;
-  float3 e = srcTex.SampleLevel(linSamp, uv + float2( texel.x, 0), 0).rgb;
-  float3 w = srcTex.SampleLevel(linSamp, uv + float2(-texel.x, 0), 0).rgb;
-  float3 ne = srcTex.SampleLevel(linSamp, uv + float2( texel.x, -texel.y), 0).rgb;
-  float3 sw = srcTex.SampleLevel(linSamp, uv + float2(-texel.x,  texel.y), 0).rgb;
-  float3 nw = srcTex.SampleLevel(linSamp, uv + float2(-texel.x, -texel.y), 0).rgb;
-  float3 se = srcTex.SampleLevel(linSamp, uv + float2( texel.x,  texel.y), 0).rgb;
+  float3 n = sample_src_lin(uv + float2(0, -texel.y));
+  float3 s = sample_src_lin(uv + float2(0,  texel.y));
+  float3 e = sample_src_lin(uv + float2( texel.x, 0));
+  float3 w = sample_src_lin(uv + float2(-texel.x, 0));
+  float3 ne = sample_src_lin(uv + float2( texel.x, -texel.y));
+  float3 sw = sample_src_lin(uv + float2(-texel.x,  texel.y));
+  float3 nw = sample_src_lin(uv + float2(-texel.x, -texel.y));
+  float3 se = sample_src_lin(uv + float2( texel.x,  texel.y));
 
   float3 bp = to_perc(base);
   float3 np = to_perc(n), sp = to_perc(s), ep = to_perc(e), wp = to_perc(w);
@@ -308,7 +357,7 @@ float3 sample_nis(float2 uv) {
 }
 
 float3 sample_sgsr(float2 uv) {
-  float2 pos = uv * float2(src_w, src_h) - 0.5;
+  float2 pos = uv * float2(eff_sw(), eff_sh()) - 0.5;
   int2 p = int2(floor(pos));
   float2 f = pos - float2(p);
   float3 c00 = fetch_src(p);
@@ -329,12 +378,12 @@ float3 sample_sgsr(float2 uv) {
 }
 
 float3 sample_anime4k(float2 uv) {
-  float2 texel = 1.0 / float2(src_w, src_h);
+  float2 texel = 1.0 / float2(eff_sw(), eff_sh());
   float3 c = sample_bicubic(uv);
-  float3 n = srcTex.SampleLevel(linSamp, uv + float2(0, -texel.y), 0).rgb;
-  float3 s = srcTex.SampleLevel(linSamp, uv + float2(0,  texel.y), 0).rgb;
-  float3 e = srcTex.SampleLevel(linSamp, uv + float2( texel.x, 0), 0).rgb;
-  float3 w = srcTex.SampleLevel(linSamp, uv + float2(-texel.x, 0), 0).rgb;
+  float3 n = sample_src_lin(uv + float2(0, -texel.y));
+  float3 s = sample_src_lin(uv + float2(0,  texel.y));
+  float3 e = sample_src_lin(uv + float2( texel.x, 0));
+  float3 w = sample_src_lin(uv + float2(-texel.x, 0));
 
   float lc = luma(c), ln = luma(n), ls = luma(s), le = luma(e), lw = luma(w);
   float gx = le - lw;
@@ -352,7 +401,7 @@ float3 sample_anime4k(float2 uv) {
 }
 
 float3 sample_xbr(float2 uv) {
-  float2 pos = uv * float2(src_w, src_h);
+  float2 pos = uv * float2(eff_sw(), eff_sh());
   int2 p = int2(floor(pos));
   float2 f = frac(pos);
 
@@ -382,12 +431,12 @@ float3 sample_xbr(float2 uv) {
 }
 
 float3 sample_cas_only(float2 uv) {
-  float2 texel = 1.0 / float2(src_w, src_h);
-  float3 c = srcTex.SampleLevel(linSamp, uv, 0).rgb;
-  float3 n = srcTex.SampleLevel(linSamp, uv + float2(0, -texel.y), 0).rgb;
-  float3 s = srcTex.SampleLevel(linSamp, uv + float2(0,  texel.y), 0).rgb;
-  float3 e = srcTex.SampleLevel(linSamp, uv + float2( texel.x, 0), 0).rgb;
-  float3 w = srcTex.SampleLevel(linSamp, uv + float2(-texel.x, 0), 0).rgb;
+  float2 texel = 1.0 / float2(eff_sw(), eff_sh());
+  float3 c = sample_src_lin(uv);
+  float3 n = sample_src_lin(uv + float2(0, -texel.y));
+  float3 s = sample_src_lin(uv + float2(0,  texel.y));
+  float3 e = sample_src_lin(uv + float2( texel.x, 0));
+  float3 w = sample_src_lin(uv + float2(-texel.x, 0));
   return apply_cas_neighborhood(c, n, s, e, w, sharpness);
 }
 
@@ -396,9 +445,17 @@ void main(uint3 id : SV_DispatchThreadID) {
   if (id.x >= dst_w || id.y >= dst_h) return;
   uint mode = algo_mode & 0xFFu;
   bool stretch = (algo_mode & 0x100u) != 0u;
-  float2 uv = (float2(id.xy) + 0.5) / float2(dst_w, dst_h);
-  if (mode != 1u && !stretch) {
-    float src_ar = (float)src_w / max(1.0, (float)src_h);
+  uint ox = out_x;
+  uint oy = out_y;
+  uint ow = (out_w > 0u) ? out_w : dst_w;
+  uint oh = (out_h > 0u) ? out_h : dst_h;
+  if (id.x < ox || id.y < oy || id.x >= ox + ow || id.y >= oy + oh) {
+    dstTex[id.xy] = float4(0.0, 0.0, 0.0, 1.0);
+    return;
+  }
+  float2 uv = (float2(id.x - ox, id.y - oy) + 0.5) / float2(ow, oh);
+  if (out_w == 0u && mode != 1u && !stretch) {
+    float src_ar = (float)eff_sw() / max(1.0, (float)eff_sh());
     float dst_ar = (float)dst_w / max(1.0, (float)dst_h);
     if (abs(src_ar - dst_ar) > 0.02) {
       float2 fit_scale = (src_ar > dst_ar) ? float2(1.0, src_ar / dst_ar) : float2(dst_ar / src_ar, 1.0);
@@ -428,12 +485,12 @@ void main(uint3 id : SV_DispatchThreadID) {
     case 0u: col = sample_nearest(uv); break;
     case 1u: col = sample_integer(id.xy); break;
     case 2u: {
-      float2 texel = 1.0 / float2(src_w, src_h);
+      float2 texel = 1.0 / float2(eff_sw(), eff_sh());
       float3 bc = sample_bicubic(uv);
-      float3 n = srcTex.SampleLevel(linSamp, uv + float2(0, -texel.y), 0).rgb;
-      float3 s = srcTex.SampleLevel(linSamp, uv + float2(0,  texel.y), 0).rgb;
-      float3 e = srcTex.SampleLevel(linSamp, uv + float2( texel.x, 0), 0).rgb;
-      float3 w = srcTex.SampleLevel(linSamp, uv + float2(-texel.x, 0), 0).rgb;
+      float3 n = sample_src_lin(uv + float2(0, -texel.y));
+      float3 s = sample_src_lin(uv + float2(0,  texel.y));
+      float3 e = sample_src_lin(uv + float2( texel.x, 0));
+      float3 w = sample_src_lin(uv + float2(-texel.x, 0));
       col = apply_cas_neighborhood(bc, n, s, e, w, sharpness);
       break;
     }
@@ -443,7 +500,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     case 6u: col = sample_anime4k(uv); break;
     case 7u: col = sample_xbr(uv); break;
     case 9u:
-      col = (src_w == dst_w && src_h == dst_h) ? fetch_src(int2(id.xy)) : srcTex.SampleLevel(linSamp, uv, 0).rgb;
+      col = (eff_sw() == ow && eff_sh() == oh) ? fetch_src(int2(id.x - ox, id.y - oy)) : sample_src_lin(uv);
       break;
     default: col = sample_cas_only(uv); break;
   }
@@ -468,92 +525,88 @@ cbuffer ProbeParams : register(b0) {
   uint has_prev;
   float split_pos;
   uint split_on;
+  uint crop_x;
+  uint crop_y;
+  uint crop_w;
+  uint crop_h;
 };
 
-float probe_y(int2 p) {
-  p = clamp(p, int2(0, 0), int2((int)src_w - 1, (int)src_h - 1));
-  float3 c = texA.Load(int3(p, 0)).rgb;
-  float y = dot(c, float3(0.2126, 0.7152, 0.0722));
-  float sdr = saturate(y);
-  float hdr = sqrt(saturate(max(y, 0.0) / max(hdr_scale, 1.0)));
-  return (hdr_scale > 1.01) ? hdr : sdr;
+uint eff_w() { return (crop_w > 0u) ? crop_w : src_w; }
+uint eff_h() { return (crop_h > 0u) ? crop_h : src_h; }
+
+float3 probe_rgb(int2 p) {
+  int2 lim = int2((int)eff_w() - 1, (int)eff_h() - 1);
+  p = clamp(p, int2(0, 0), max(lim, int2(0, 0)));
+  int2 fp = clamp(int2((int)crop_x, (int)crop_y) + p, int2(0, 0), int2((int)src_w - 1, (int)src_h - 1));
+  float3 c = texA.Load(int3(fp, 0)).rgb;
+  if (hdr_scale > 1.01) {
+    float3 cn = max(c, 0.0) / max(hdr_scale, 1.0);
+    return sqrt(saturate(cn / (1.0 + cn * 0.25)));
+  }
+  return saturate(c);
+}
+
+float3 sample_crop_lin(float2 uv) {
+  float2 es = float2(eff_w(), eff_h());
+  float2 inv_full = 1.0 / float2(src_w, src_h);
+  float2 uv_min = (float2(crop_x, crop_y) + 0.5) * inv_full;
+  float2 uv_max = (float2(crop_x, crop_y) + es - 0.5) * inv_full;
+  float2 mapped = (float2(crop_x, crop_y) + uv * es) * inv_full;
+  return texA.SampleLevel(linSamp, clamp(mapped, uv_min, max(uv_min, uv_max)), 0).rgb;
+}
+
+float probe_y_lin(float2 uv) {
+  float3 c = sample_crop_lin(uv);
+  float y = dot(max(c, 0.0), float3(0.2126, 0.7152, 0.0722));
+  if (hdr_scale > 1.01) {
+    float yn = y / max(hdr_scale, 1.0);
+    return sqrt(saturate(yn / (1.0 + yn * 0.25)));
+  }
+  return saturate(y);
 }
 
 groupshared float4 g_acc[256];
 
 [numthreads(16, 16, 1)]
-void CSProbeFrame(uint3 gtid : SV_GroupThreadID, uint gidx : SV_GroupIndex) {
-  float2 base_uv = float2(0.06, 0.06) + (float2(gtid.xy) + 0.25) * (float2(0.88, 0.88) / 16.0);
-  float2 sub = float2(0.88, 0.88) / 32.0;
-  int2 p00 = int2(base_uv * float2(src_w, src_h));
-  int2 p10 = int2((base_uv + float2(sub.x, 0.0)) * float2(src_w, src_h));
-  int2 p01 = int2((base_uv + float2(0.0, sub.y)) * float2(src_w, src_h));
-  int2 p11 = int2((base_uv + sub) * float2(src_w, src_h));
-  float4 cur4 = float4(probe_y(p00), probe_y(p10), probe_y(p01), probe_y(p11));
-  outA[gtid.xy] = cur4;
+void CSDedupTile(uint3 gtid : SV_GroupThreadID, uint gidx : SV_GroupIndex) {
+  float2 tile_sz = 1.0 / 16.0;
+  float2 base_uv = float2(gtid.xy) * tile_sz;
+  float2 sub = tile_sz * 0.5;
+  float2 es = float2(eff_w(), eff_h());
+  float tile_max = 0.0;
+  float tile_ch = 0.0;
+  float tile_sum = 0.0;
 
-  float ch = 0.0;
-  float md = 0.0;
-  if (has_prev != 0) {
-    float4 prev4 = texB.Load(int3(gtid.xy, 0));
-    float4 d4 = abs(cur4 - prev4);
-    ch = (d4.x > 0.011 ? 1.0 : 0.0) + (d4.y > 0.011 ? 1.0 : 0.0) +
-         (d4.z > 0.011 ? 1.0 : 0.0) + (d4.w > 0.011 ? 1.0 : 0.0);
-    md = 0.25 * (d4.x + d4.y + d4.z + d4.w);
-  }
-
-  float edge_hit = 0.0;
-  float soft2_hit = 0.0;
-  float soft3_hit = 0.0;
-  if (src_w >= 1920 && src_h >= 1080 && gtid.y >= 2 && gtid.y <= 13) {
-    int2 best_p = p00;
-    float best_g4 = 0.0;
-    bool best_x = true;
-    int2 cands[2] = { p00, p11 };
+  [unroll]
+  for (int sy = 0; sy < 2; sy++) {
     [unroll]
-    for (int k = 0; k < 2; k++) {
-      int2 q = cands[k];
-      float gx4 = abs(probe_y(q + int2(2, 0)) - probe_y(q - int2(2, 0)));
-      float gy4 = abs(probe_y(q + int2(0, 2)) - probe_y(q - int2(0, 2)));
-      float g4 = max(gx4, gy4);
-      if (g4 > best_g4) {
-        best_g4 = g4;
-        best_p = q;
-        best_x = (gx4 >= gy4);
+    for (int sx = 0; sx < 2; sx++) {
+      float2 uv = base_uv + (float2((float)sx, (float)sy) + 0.5) * sub;
+      int2 p = int2(uv * es);
+      float3 cur = probe_rgb(p);
+      uint2 tc = uint2(gtid.x * 2u + (uint)sx, gtid.y * 2u + (uint)sy);
+      outA[tc] = float4(cur, 1.0);
+      if (has_prev != 0) {
+        float3 prev = texB.Load(int3(tc, 0)).rgb;
+        float d = length(cur - prev);
+        tile_max = max(tile_max, d);
+        if (d > 0.015) tile_ch += 1.0;
+        tile_sum += d;
       }
     }
-    if (best_g4 > 0.055) {
-      int2 ax = best_x ? int2(1, 0) : int2(0, 1);
-      float yc = probe_y(best_p);
-      float g1 = max(abs(probe_y(best_p + ax) - yc), abs(yc - probe_y(best_p - ax)));
-      float g2 = abs(probe_y(best_p + ax) - probe_y(best_p - ax));
-      float g6 = abs(probe_y(best_p + ax * 3) - probe_y(best_p - ax * 3));
-      float r14 = g1 / max(best_g4, 1e-4);
-      float r26 = g2 / max(max(g6, best_g4), 1e-4);
-      edge_hit = 1.0;
-      if (r14 < 0.60) soft2_hit = 1.0;
-      if (r14 < 0.44 && r26 < 0.78) soft3_hit = 1.0;
-    }
   }
-  g_acc[gidx] = float4(ch, md, edge_hit, soft2_hit * 1024.0 + soft3_hit);
+  g_acc[gidx] = float4(tile_max, tile_ch, tile_sum, 0.0);
   GroupMemoryBarrierWithGroupSync();
 
   if (gidx == 0) {
-    float tot_ch = 0.0, tot_md = 0.0, tot_edge = 0.0, tot_s2 = 0.0, tot_s3 = 0.0;
+    float max_d = 0.0, tot_ch = 0.0, tot_sum = 0.0;
     for (uint i = 0; i < 256; i++) {
       float4 v = g_acc[i];
-      tot_ch += v.x;
-      tot_md += v.y;
-      tot_edge += v.z;
-      float s2 = floor(v.w * (1.0 / 1024.0) + 1e-4);
-      tot_s2 += s2;
-      tot_s3 += v.w - s2 * 1024.0;
+      max_d = max(max_d, v.x);
+      tot_ch += v.y;
+      tot_sum += v.z;
     }
-    float ch_ratio = tot_ch / 1024.0;
-    float mean_d = tot_md / 256.0;
-    float s2_ratio = (tot_edge >= 10.0) ? (tot_s2 / tot_edge) : -1.0;
-    float s3_ratio = (tot_edge >= 10.0) ? (tot_s3 / tot_edge) : -1.0;
-    outB[uint2(0, 0)] = float4(ch_ratio, mean_d, s2_ratio, s3_ratio);
+    outB[uint2(0, 0)] = float4(max_d, tot_ch / 1024.0, tot_sum / 1024.0, 0.0);
   }
 }
 
@@ -564,32 +617,31 @@ void CSPreDown(uint3 id : SV_DispatchThreadID) {
   float2 uv = (float2(id.xy) + 0.5) * inv;
   float2 q = inv * 0.25;
   float3 c = 0.25 * (
-    texA.SampleLevel(linSamp, saturate(uv + float2(-q.x, -q.y)), 0).rgb +
-    texA.SampleLevel(linSamp, saturate(uv + float2( q.x, -q.y)), 0).rgb +
-    texA.SampleLevel(linSamp, saturate(uv + float2(-q.x,  q.y)), 0).rgb +
-    texA.SampleLevel(linSamp, saturate(uv + float2( q.x,  q.y)), 0).rgb);
+    sample_crop_lin(saturate(uv + float2(-q.x, -q.y))) +
+    sample_crop_lin(saturate(uv + float2( q.x, -q.y))) +
+    sample_crop_lin(saturate(uv + float2(-q.x,  q.y))) +
+    sample_crop_lin(saturate(uv + float2( q.x,  q.y))));
   outA[id.xy] = float4(c, 1.0);
 }
 
 [numthreads(16, 16, 1)]
 void CSNativeDetailMerge(uint3 id : SV_DispatchThreadID) {
   if (id.x >= dst_w || id.y >= dst_h) return;
-  int2 p = int2(id.xy);
-  float3 orig = texA.Load(int3(clamp(p, int2(0, 0), int2((int)src_w - 1, (int)src_h - 1)), 0)).rgb;
+  float2 uv = (float2(id.xy) + 0.5) / float2(dst_w, dst_h);
+  float3 orig = sample_crop_lin(uv);
   if (split_on != 0) {
     int sx = (int)(split_pos * (float)dst_w);
     if (abs((int)id.x - sx) <= 1) { outA[id.xy] = float4(0.22, 0.74, 0.97, 1.0); return; }
     if ((int)id.x < sx) { outA[id.xy] = float4(orig, 1.0); return; }
   }
-  float3 up = texB.Load(int3(p, 0)).rgb;
-  float yc = probe_y(p);
-  float yl = probe_y(p + int2(-1, 0)), yr = probe_y(p + int2(1, 0));
-  float yu = probe_y(p + int2(0, -1)), yd = probe_y(p + int2(0, 1));
-  float g1x = max(abs(yr - yc), abs(yc - yl));
-  float g1y = max(abs(yd - yc), abs(yc - yu));
-  float g1 = max(g1x, g1y);
-  float g4x = abs(probe_y(p + int2(2, 0)) - probe_y(p + int2(-2, 0)));
-  float g4y = abs(probe_y(p + int2(0, 2)) - probe_y(p + int2(0, -2)));
+  float3 up = texB.Load(int3(id.xy, 0)).rgb;
+  float2 texel = 1.0 / float2(eff_w(), eff_h());
+  float yc = probe_y_lin(uv);
+  float yl = probe_y_lin(uv + float2(-texel.x, 0.0)), yr = probe_y_lin(uv + float2(texel.x, 0.0));
+  float yu = probe_y_lin(uv + float2(0.0, -texel.y)), yd = probe_y_lin(uv + float2(0.0, texel.y));
+  float g1 = max(max(abs(yr - yc), abs(yc - yl)), max(abs(yd - yc), abs(yc - yu)));
+  float g4x = abs(probe_y_lin(uv + float2(2.0 * texel.x, 0.0)) - probe_y_lin(uv + float2(-2.0 * texel.x, 0.0)));
+  float g4y = abs(probe_y_lin(uv + float2(0.0, 2.0 * texel.y)) - probe_y_lin(uv + float2(0.0, -2.0 * texel.y)));
   float g4 = max(g4x, g4y);
   float r14 = g1 / max(g4, 1e-4);
   float native_m = smoothstep(0.055, 0.12, g1) * smoothstep(0.56, 0.78, r14);
@@ -598,24 +650,26 @@ void CSNativeDetailMerge(uint3 id : SV_DispatchThreadID) {
 )HLSL";
 
 struct ProbeResult {
+  float max_tile_diff = 1.0f;
   float changed_ratio = 1.0f;
   float mean_diff = 1.0f;
-  float soft2_ratio = -1.0f;
-  float soft3_ratio = -1.0f;
+  bool valid = false;
 };
 
 struct FrameProbePipeline {
+  static constexpr int kRingSize = 3;
   struct ProbeCB {
     uint32_t src_w, src_h, dst_w, dst_h;
     float hdr_scale;
     uint32_t has_prev;
     float split_pos;
     uint32_t split_on;
+    uint32_t crop_x, crop_y, crop_w, crop_h;
   };
 
-  ComPtr<ID3D11ComputeShader> cs_probe, cs_predown, cs_merge;
+  ComPtr<ID3D11ComputeShader> cs_dedup, cs_predown, cs_merge;
   ComPtr<ID3D11Buffer> cb;
-  ComPtr<ID3D11Texture2D> thumb_prev_tex, thumb_curr_tex, stats_tex, stats_stage;
+  ComPtr<ID3D11Texture2D> thumb_prev_tex, thumb_curr_tex, stats_tex, stats_stage[kRingSize];
   ComPtr<ID3D11ShaderResourceView> thumb_prev_srv;
   ComPtr<ID3D11UnorderedAccessView> thumb_curr_uav, stats_uav;
   ComPtr<ID3D11Texture2D> down_tex;
@@ -623,6 +677,7 @@ struct FrameProbePipeline {
   ComPtr<ID3D11UnorderedAccessView> down_uav;
   uint32_t down_w = 0, down_h = 0;
   DXGI_FORMAT down_fmt = DXGI_FORMAT_UNKNOWN;
+  int ring_idx = 0;
   bool ready = false;
   bool has_prev_thumb = false;
 
@@ -637,7 +692,7 @@ struct FrameProbePipeline {
       if (n == 0 || n >= MAX_PATH) return L"";
       std::wstring dir = std::wstring(base) + L"\\PrismScale";
       CreateDirectoryW(dir.c_str(), nullptr);
-      return dir + L"\\prism_probe_v2.cso";
+      return dir + L"\\prism_probe_v3.cso";
     };
     {
       std::lock_guard<std::mutex> lk(mu);
@@ -648,7 +703,7 @@ struct FrameProbePipeline {
         FILE *f = p.empty() ? nullptr : _wfopen(p.c_str(), L"rb");
         if (f) {
           uint32_t magic = 0, cnt = 0;
-          bool ok = (fread(&magic, 4, 1, f) == 1 && magic == 0x31425250u && fread(&cnt, 4, 1, f) == 1 && cnt == 3u);
+          bool ok = (fread(&magic, 4, 1, f) == 1 && magic == 0x33425250u && fread(&cnt, 4, 1, f) == 1 && cnt == 3u);
           if (ok) {
             blobs.resize(3u);
             for (int i = 0; i < 3; i++) {
@@ -664,7 +719,7 @@ struct FrameProbePipeline {
       }
     }
     if (blobs.size() != 3u) {
-      const char *entries[3] = { "CSProbeFrame", "CSPreDown", "CSNativeDetailMerge" };
+      const char *entries[3] = { "CSDedupTile", "CSPreDown", "CSNativeDetailMerge" };
       blobs.resize(3u);
       for (int i = 0; i < 3; i++) {
         ComPtr<ID3DBlob> b, err;
@@ -682,7 +737,7 @@ struct FrameProbePipeline {
         std::wstring tmp = p + L".tmp";
         FILE *f = _wfopen(tmp.c_str(), L"wb");
         if (f) {
-          uint32_t magic = 0x31425250u, cnt = 3u;
+          uint32_t magic = 0x33425250u, cnt = 3u;
           fwrite(&magic, 4, 1, f);
           fwrite(&cnt, 4, 1, f);
           for (int i = 0; i < 3; i++) {
@@ -695,7 +750,7 @@ struct FrameProbePipeline {
         }
       }
     }
-    if (FAILED(dev->CreateComputeShader(blobs[0].data(), blobs[0].size(), nullptr, &cs_probe))) return false;
+    if (FAILED(dev->CreateComputeShader(blobs[0].data(), blobs[0].size(), nullptr, &cs_dedup))) return false;
     if (FAILED(dev->CreateComputeShader(blobs[1].data(), blobs[1].size(), nullptr, &cs_predown))) return false;
     if (FAILED(dev->CreateComputeShader(blobs[2].data(), blobs[2].size(), nullptr, &cs_merge))) return false;
 
@@ -707,7 +762,7 @@ struct FrameProbePipeline {
     if (FAILED(dev->CreateBuffer(&bd, nullptr, &cb))) return false;
 
     D3D11_TEXTURE2D_DESC td = {};
-    td.Width = 16; td.Height = 16; td.MipLevels = 1; td.ArraySize = 1;
+    td.Width = 32; td.Height = 32; td.MipLevels = 1; td.ArraySize = 1;
     td.Format = DXGI_FORMAT_R32G32B32A32_FLOAT; td.SampleDesc.Count = 1;
     td.Usage = D3D11_USAGE_DEFAULT;
     td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
@@ -721,22 +776,28 @@ struct FrameProbePipeline {
     if (FAILED(dev->CreateTexture2D(&td, nullptr, &stats_tex))) return false;
     if (FAILED(dev->CreateUnorderedAccessView(stats_tex.Get(), nullptr, &stats_uav))) return false;
     td.Usage = D3D11_USAGE_STAGING; td.BindFlags = 0; td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-    if (FAILED(dev->CreateTexture2D(&td, nullptr, &stats_stage))) return false;
+    for (int i = 0; i < kRingSize; i++) {
+      if (FAILED(dev->CreateTexture2D(&td, nullptr, &stats_stage[i]))) return false;
+    }
 
     ready = true;
     return true;
   }
 
-  ProbeResult analyze(ID3D11DeviceContext *ctx, ID3D11ShaderResourceView *src_srv, uint32_t sw, uint32_t sh, float hscale) {
-    ProbeResult out;
-    if (!ready || !src_srv) return out;
+  int submit_dedup(
+    ID3D11DeviceContext *ctx, ID3D11ShaderResourceView *src_srv,
+    uint32_t sw, uint32_t sh, uint32_t cx, uint32_t cy, uint32_t cw, uint32_t ch, float hscale
+  ) {
+    if (!ready || !src_srv) return -1;
+    int slot = ring_idx;
+    ring_idx = (ring_idx + 1) % kRingSize;
     D3D11_MAPPED_SUBRESOURCE m = {};
     if (SUCCEEDED(ctx->Map(cb.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
-      ProbeCB p = { sw, sh, 16u, 16u, hscale, has_prev_thumb ? 1u : 0u, 0.5f, 0u };
+      ProbeCB p = { sw, sh, 32u, 32u, hscale, has_prev_thumb ? 1u : 0u, 0.5f, 0u, cx, cy, cw, ch };
       memcpy(m.pData, &p, sizeof p);
       ctx->Unmap(cb.Get(), 0);
     }
-    ctx->CSSetShader(cs_probe.Get(), nullptr, 0);
+    ctx->CSSetShader(cs_dedup.Get(), nullptr, 0);
     ctx->CSSetConstantBuffers(0, 1, cb.GetAddressOf());
     ID3D11ShaderResourceView *srvs[2] = { src_srv, thumb_prev_srv.Get() };
     ID3D11UnorderedAccessView *uavs[2] = { thumb_curr_uav.Get(), stats_uav.Get() };
@@ -747,17 +808,22 @@ struct FrameProbePipeline {
     ID3D11UnorderedAccessView *nu[2] = { nullptr, nullptr };
     ctx->CSSetShaderResources(0, 2, ns);
     ctx->CSSetUnorderedAccessViews(0, 2, nu, nullptr);
-    ctx->CopyResource(stats_stage.Get(), stats_tex.Get());
+    ctx->CopyResource(stats_stage[slot].Get(), stats_tex.Get());
+    return slot;
+  }
+
+  bool poll_dedup(ID3D11DeviceContext *ctx, int slot, ProbeResult &out) {
+    if (!ready || slot < 0 || slot >= kRingSize) return false;
     D3D11_MAPPED_SUBRESOURCE sm = {};
-    if (SUCCEEDED(ctx->Map(stats_stage.Get(), 0, D3D11_MAP_READ, 0, &sm))) {
-      const float *fp = (const float *)sm.pData;
-      out.changed_ratio = has_prev_thumb ? fp[0] : 1.0f;
-      out.mean_diff = has_prev_thumb ? fp[1] : 1.0f;
-      out.soft2_ratio = fp[2];
-      out.soft3_ratio = fp[3];
-      ctx->Unmap(stats_stage.Get(), 0);
-    }
-    return out;
+    HRESULT hr = ctx->Map(stats_stage[slot].Get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &sm);
+    if (hr == DXGI_ERROR_WAS_STILL_DRAWING || FAILED(hr)) return false;
+    const float *fp = (const float *)sm.pData;
+    out.max_tile_diff = has_prev_thumb ? fp[0] : 1.0f;
+    out.changed_ratio = has_prev_thumb ? fp[1] : 1.0f;
+    out.mean_diff = has_prev_thumb ? fp[2] : 1.0f;
+    out.valid = true;
+    ctx->Unmap(stats_stage[slot].Get(), 0);
+    return true;
   }
 
   void accept_thumb(ID3D11DeviceContext *ctx) {
@@ -768,7 +834,9 @@ struct FrameProbePipeline {
 
   ID3D11ShaderResourceView *run_predown(
     ID3D11Device *dev, ID3D11DeviceContext *ctx, ID3D11SamplerState *samp,
-    ID3D11ShaderResourceView *src_srv, uint32_t sw, uint32_t sh, uint32_t ew, uint32_t eh, DXGI_FORMAT fmt
+    ID3D11ShaderResourceView *src_srv, uint32_t sw, uint32_t sh,
+    uint32_t cx, uint32_t cy, uint32_t cw, uint32_t ch,
+    uint32_t ew, uint32_t eh, DXGI_FORMAT fmt
   ) {
     if (!ready || !src_srv) return nullptr;
     if (down_w != ew || down_h != eh || down_fmt != fmt || !down_tex) {
@@ -784,7 +852,7 @@ struct FrameProbePipeline {
     }
     D3D11_MAPPED_SUBRESOURCE m = {};
     if (SUCCEEDED(ctx->Map(cb.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
-      ProbeCB p = { sw, sh, ew, eh, 1.0f, 0u, 0.5f, 0u };
+      ProbeCB p = { sw, sh, ew, eh, 1.0f, 0u, 0.5f, 0u, cx, cy, cw, ch };
       memcpy(m.pData, &p, sizeof p);
       ctx->Unmap(cb.Get(), 0);
     }
@@ -802,19 +870,21 @@ struct FrameProbePipeline {
   }
 
   void run_native_merge(
-    ID3D11DeviceContext *ctx,
+    ID3D11DeviceContext *ctx, ID3D11SamplerState *samp,
     ID3D11ShaderResourceView *orig_srv, ID3D11ShaderResourceView *up_srv, ID3D11UnorderedAccessView *out_uav,
-    uint32_t sw, uint32_t sh, uint32_t dw, uint32_t dh, float hscale, bool split_on, float split_pos
+    uint32_t sw, uint32_t sh, uint32_t cx, uint32_t cy, uint32_t cw, uint32_t ch,
+    uint32_t dw, uint32_t dh, float hscale, bool split_on, float split_pos
   ) {
     if (!ready || !orig_srv || !up_srv || !out_uav) return;
     D3D11_MAPPED_SUBRESOURCE m = {};
     if (SUCCEEDED(ctx->Map(cb.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
-      ProbeCB p = { sw, sh, dw, dh, hscale, 0u, split_pos, split_on ? 1u : 0u };
+      ProbeCB p = { sw, sh, dw, dh, hscale, 0u, split_pos, split_on ? 1u : 0u, cx, cy, cw, ch };
       memcpy(m.pData, &p, sizeof p);
       ctx->Unmap(cb.Get(), 0);
     }
     ctx->CSSetShader(cs_merge.Get(), nullptr, 0);
     ctx->CSSetConstantBuffers(0, 1, cb.GetAddressOf());
+    ctx->CSSetSamplers(0, 1, &samp);
     ID3D11ShaderResourceView *srvs[2] = { orig_srv, up_srv };
     ctx->CSSetShaderResources(0, 2, srvs);
     ctx->CSSetUnorderedAccessViews(0, 1, &out_uav, nullptr);
@@ -838,29 +908,101 @@ cbuffer HdrParams : register(b0) {
 };
 
 float3 srgb_to_linear(float3 c) {
-  return pow(max(c, 0.0), 2.2);
+  c = max(c, 0.0);
+  float3 lo = c / 12.92;
+  float3 hi = pow((c + 0.055) / 1.055, 2.4);
+  return (c <= 0.04045) ? lo : hi;
 }
 
-[numthreads(16, 16, 1)]
-void CSHdrNorm(uint3 id : SV_DispatchThreadID) {
-  if (id.x >= width || id.y >= height) return;
-  float3 col = srcTex.Load(int3(id.xy, 0)).rgb;
+float4 apply_hdr_norm(float3 col) {
   if (mode == 3) {
-    dstTex[id.xy] = float4(clamp(col, -2.0, 100.0), 1.0);
-    return;
+    return float4(clamp(col, -2.0, 100.0), 1.0);
   }
   if (mode == 2) {
-    dstTex[id.xy] = float4(saturate(col), 1.0);
-    return;
+    return float4(saturate(col), 1.0);
   }
   float3 lin = srgb_to_linear(saturate(col));
   float3 scrgb = lin * max(white_scale, 1.0);
   if (mode == 1) {
     scrgb = scrgb / (1.0 + 0.06 * scrgb);
   }
-  dstTex[id.xy] = float4(scrgb, 1.0);
+  return float4(scrgb, 1.0);
+}
+
+[numthreads(16, 16, 1)]
+void CSHdrNorm(uint3 id : SV_DispatchThreadID) {
+  if (id.x >= width || id.y >= height) return;
+  dstTex[id.xy] = apply_hdr_norm(srcTex.Load(int3(id.xy, 0)).rgb);
+}
+
+struct VsOut {
+  float4 pos : SV_Position;
+};
+
+VsOut VSFullScreen(uint vid : SV_VertexID) {
+  VsOut o;
+  float2 p = float2((vid == 1u) ? 3.0 : -1.0, (vid == 2u) ? -3.0 : 1.0);
+  o.pos = float4(p, 0.0, 1.0);
+  return o;
+}
+
+float4 PSPresent(VsOut inp) : SV_Target {
+  int2 xy = int2(inp.pos.xy);
+  return apply_hdr_norm(srcTex.Load(int3(xy, 0)).rgb);
 }
 )HLSL";
+
+struct PresentBlitPipeline {
+  ComPtr<ID3D11VertexShader> vs;
+  ComPtr<ID3D11PixelShader> ps;
+  ComPtr<ID3D11RasterizerState> rs;
+  ComPtr<ID3D11BlendState> bs;
+  bool ready = false;
+
+  bool init(ID3D11Device *dev) {
+    if (ready) return true;
+    ComPtr<ID3DBlob> vb, pb, err;
+    if (FAILED(D3DCompile(kHlslHdrNormalizeSource, strlen(kHlslHdrNormalizeSource), "present_blit.hlsl", nullptr, nullptr, "VSFullScreen", "vs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL1, 0, &vb, &err))) return false;
+    if (FAILED(D3DCompile(kHlslHdrNormalizeSource, strlen(kHlslHdrNormalizeSource), "present_blit.hlsl", nullptr, nullptr, "PSPresent", "ps_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL1, 0, &pb, &err))) return false;
+    if (FAILED(dev->CreateVertexShader(vb->GetBufferPointer(), vb->GetBufferSize(), nullptr, &vs))) return false;
+    if (FAILED(dev->CreatePixelShader(pb->GetBufferPointer(), pb->GetBufferSize(), nullptr, &ps))) return false;
+    D3D11_RASTERIZER_DESC rd = {};
+    rd.FillMode = D3D11_FILL_SOLID;
+    rd.CullMode = D3D11_CULL_NONE;
+    rd.DepthClipEnable = FALSE;
+    dev->CreateRasterizerState(&rd, &rs);
+    D3D11_BLEND_DESC bd = {};
+    bd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+    dev->CreateBlendState(&bd, &bs);
+    ready = true;
+    return true;
+  }
+
+  void draw_to_backbuffer(
+    ID3D11DeviceContext *ctx, ID3D11RenderTargetView *rtv,
+    ID3D11Buffer *cb_hdr, ID3D11ShaderResourceView *src_s,
+    uint32_t dst_w, uint32_t dst_h
+  ) {
+    if (!ready || !rtv || !src_s) return;
+    D3D11_VIEWPORT vp = { 0.0f, 0.0f, (float)dst_w, (float)dst_h, 0.0f, 1.0f };
+    ctx->IASetInputLayout(nullptr);
+    ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    ctx->RSSetState(rs.Get());
+    ctx->RSSetViewports(1, &vp);
+    float bf[4] = { 0, 0, 0, 0 };
+    ctx->OMSetBlendState(bs.Get(), bf, 0xFFFFFFFFu);
+    ctx->OMSetRenderTargets(1, &rtv, nullptr);
+    ctx->VSSetShader(vs.Get(), nullptr, 0);
+    ctx->PSSetShader(ps.Get(), nullptr, 0);
+    ctx->PSSetConstantBuffers(0, 1, &cb_hdr);
+    ctx->PSSetShaderResources(0, 1, &src_s);
+    ctx->Draw(3, 0);
+    ID3D11ShaderResourceView *ns = nullptr;
+    ID3D11RenderTargetView *nr = nullptr;
+    ctx->PSSetShaderResources(0, 1, &ns);
+    ctx->OMSetRenderTargets(1, &nr, nullptr);
+  }
+};
 
 static const char *kHlslQaRecSource = R"HLSL(
 Texture2D<float4> origTex : register(t0);
@@ -1749,9 +1891,15 @@ cbuffer NvOfCb : register(b0) {
 [numthreads(16, 16, 1)]
 void CSNvOfPrepGray(uint3 id : SV_DispatchThreadID) {
   if (id.x >= out_w || id.y >= out_h) return;
-  float2 uv = (float2(id.xy) + 0.5) / float2(out_w, out_h);
-  float3 c = srcRgb.SampleLevel(linSamp, uv, 0).rgb;
-  float y = dot(max(c, 0.0), float3(0.2126, 0.7152, 0.0722));
+  float2 inv = 1.0 / float2(out_w, out_h);
+  float2 uv = (float2(id.xy) + 0.5) * inv;
+  float2 q = inv * 0.25;
+  float3 c = 0.25 * (
+    max(srcRgb.SampleLevel(linSamp, saturate(uv + float2(-q.x, -q.y)), 0).rgb, 0.0) +
+    max(srcRgb.SampleLevel(linSamp, saturate(uv + float2( q.x, -q.y)), 0).rgb, 0.0) +
+    max(srcRgb.SampleLevel(linSamp, saturate(uv + float2(-q.x,  q.y)), 0).rgb, 0.0) +
+    max(srcRgb.SampleLevel(linSamp, saturate(uv + float2( q.x,  q.y)), 0).rgb, 0.0));
+  float y = dot(c, float3(0.2126, 0.7152, 0.0722));
   if (hdr_on != 0) {
     float hs = max(hdr_scale, 1.0);
     float yn = y / hs;
@@ -1763,8 +1911,14 @@ void CSNvOfPrepGray(uint3 id : SV_DispatchThreadID) {
 [numthreads(16, 16, 1)]
 void CSNvOfPrepBgra(uint3 id : SV_DispatchThreadID) {
   if (id.x >= out_w || id.y >= out_h) return;
-  float2 uv = (float2(id.xy) + 0.5) / float2(out_w, out_h);
-  float3 c = max(srcRgb.SampleLevel(linSamp, uv, 0).rgb, 0.0);
+  float2 inv = 1.0 / float2(out_w, out_h);
+  float2 uv = (float2(id.xy) + 0.5) * inv;
+  float2 q = inv * 0.25;
+  float3 c = 0.25 * (
+    max(srcRgb.SampleLevel(linSamp, saturate(uv + float2(-q.x, -q.y)), 0).rgb, 0.0) +
+    max(srcRgb.SampleLevel(linSamp, saturate(uv + float2( q.x, -q.y)), 0).rgb, 0.0) +
+    max(srcRgb.SampleLevel(linSamp, saturate(uv + float2(-q.x,  q.y)), 0).rgb, 0.0) +
+    max(srcRgb.SampleLevel(linSamp, saturate(uv + float2( q.x,  q.y)), 0).rgb, 0.0));
   if (hdr_on != 0) {
     float hs = max(hdr_scale, 1.0);
     float3 cn = c / hs;
@@ -2546,9 +2700,17 @@ static bool probe_nvofa_dll(std::string &detail) {
   return true;
 }
 
-static double query_sdr_white_nits(bool &out_hdr_active) {
+static double query_sdr_white_nits(bool &out_hdr_active, HMONITOR target_mon = nullptr) {
   out_hdr_active = false;
   double nits = 240.0;
+  wchar_t target_dev[CCHDEVICENAME] = {};
+  if (target_mon) {
+    MONITORINFOEXW mi = {};
+    mi.cbSize = sizeof(mi);
+    if (GetMonitorInfoW(target_mon, &mi)) {
+      wcsncpy(target_dev, mi.szDevice, CCHDEVICENAME - 1);
+    }
+  }
   ComPtr<IDXGIFactory6> fac;
   if (SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&fac)))) {
     ComPtr<IDXGIAdapter1> ad;
@@ -2558,8 +2720,12 @@ static double query_sdr_white_nits(bool &out_hdr_active) {
         ComPtr<IDXGIOutput6> o6;
         if (SUCCEEDED(out.As(&o6))) {
           DXGI_OUTPUT_DESC1 d1 = {};
-          if (SUCCEEDED(o6->GetDesc1(&d1)) && d1.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020) {
-            out_hdr_active = true;
+          if (SUCCEEDED(o6->GetDesc1(&d1))) {
+            if (!target_mon || d1.Monitor == target_mon) {
+              if (d1.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020) {
+                out_hdr_active = true;
+              }
+            }
           }
         }
         out.Reset();
@@ -2572,17 +2738,53 @@ static double query_sdr_white_nits(bool &out_hdr_active) {
     std::vector<DISPLAYCONFIG_PATH_INFO> paths(path_cnt);
     std::vector<DISPLAYCONFIG_MODE_INFO> modes(mode_cnt);
     if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &path_cnt, paths.data(), &mode_cnt, modes.data(), nullptr) == ERROR_SUCCESS) {
+      size_t pick = 0;
+      if (target_dev[0]) {
+        for (size_t i = 0; i < paths.size(); i++) {
+          DISPLAYCONFIG_SOURCE_DEVICE_NAME sdn = {};
+          sdn.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+          sdn.header.size = sizeof(sdn);
+          sdn.header.adapterId = paths[i].sourceInfo.adapterId;
+          sdn.header.id = paths[i].sourceInfo.id;
+          if (DisplayConfigGetDeviceInfo(&sdn.header) == ERROR_SUCCESS &&
+              wcscmp(sdn.viewGdiDeviceName, target_dev) == 0) {
+            pick = i;
+            break;
+          }
+        }
+      }
       DISPLAYCONFIG_SDR_WHITE_LEVEL wl = {};
       wl.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL;
       wl.header.size = sizeof(wl);
-      wl.header.adapterId = paths[0].targetInfo.adapterId;
-      wl.header.id = paths[0].targetInfo.id;
+      wl.header.adapterId = paths[pick].targetInfo.adapterId;
+      wl.header.id = paths[pick].targetInfo.id;
       if (DisplayConfigGetDeviceInfo(&wl.header) == ERROR_SUCCESS && wl.SDRWhiteLevel > 0) {
         nits = (double)wl.SDRWhiteLevel * 80.0 / 1000.0;
       }
     }
   }
   return nits;
+}
+
+static HMONITOR select_monitor_by_index(int display_index) {
+  if (display_index < 0) return nullptr;
+  ComPtr<IDXGIFactory6> fac;
+  if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&fac)))) return nullptr;
+  int idx = 0;
+  ComPtr<IDXGIAdapter1> ad;
+  for (UINT i = 0; fac->EnumAdapters1(i, &ad) != DXGI_ERROR_NOT_FOUND; i++) {
+    ComPtr<IDXGIOutput> out;
+    for (UINT j = 0; ad->EnumOutputs(j, &out) != DXGI_ERROR_NOT_FOUND; j++) {
+      DXGI_OUTPUT_DESC desc = {};
+      if (SUCCEEDED(out->GetDesc(&desc))) {
+        if (idx == display_index) return desc.Monitor;
+        idx++;
+      }
+      out.Reset();
+    }
+    ad.Reset();
+  }
+  return nullptr;
 }
 
 static bool encode_rgba_png(const uint8_t *rgba, uint32_t w, uint32_t h, std::vector<uint8_t> &out_png) {
@@ -3496,9 +3698,10 @@ public:
     ABI::Windows::Graphics::SizeInt32 csz = {};
     if (SUCCEEDED(out_frame->get_ContentSize(&csz)) && csz.Width >= 32 && csz.Height >= 32) {
       if ((uint32_t)csz.Width != width_ || (uint32_t)csz.Height != height_) {
-        width_ = (uint32_t)csz.Width;
-        height_ = (uint32_t)csz.Height;
-        pool_->Recreate(rt_device_.Get(), fmt_, 3, csz);
+        if (SUCCEEDED(pool_->Recreate(rt_device_.Get(), fmt_, 3, csz))) {
+          width_ = (uint32_t)csz.Width;
+          height_ = (uint32_t)csz.Height;
+        }
       }
     }
     ComPtr<ABI::Windows::Graphics::DirectX::Direct3D11::IDirect3DSurface> surf;
@@ -3592,12 +3795,22 @@ static LiveConfig parse_live_config(const std::string &cfg_json) {
     return fb;
   };
 
+  auto extract_float = [&](const std::string &key, float fb) -> float {
+    std::string pat = "\"" + key + "\":";
+    size_t p = cfg_json.find(pat);
+    if (p == std::string::npos) return fb;
+    return (float)atof(cfg_json.c_str() + p + pat.size());
+  };
+
+  cfg.scaling_mode = extract_str("scaling_mode", "auto");
   cfg.fit_mode = extract_str("fit_mode", "aspect");
+  cfg.scale_factor = max(0.5f, min(8.0f, extract_float("scale_factor", 1.5f)));
+  cfg.content_restore = extract_str("content_restore", "off");
   cfg.fg_engine = extract_str("fg_engine", "off");
   cfg.fg_mode = extract_str("fg_mode", "fixed");
   cfg.fg_multiplier = extract_int("fg_multiplier", 2);
   cfg.fg_target_fps = extract_int("fg_target_fps", 240);
-  cfg.fg_flow_scale = extract_int("fg_flow_scale", 75);
+  cfg.fg_flow_scale = extract_int("fg_flow_scale", 50);
   cfg.fg_quality = extract_str("fg_quality", "balanced");
   cfg.fg_hud_protect = extract_bool("fg_hud_protect", true);
   cfg.capture_api = extract_str("capture_api", "wgc");
@@ -3605,14 +3818,18 @@ static LiveConfig parse_live_config(const std::string &cfg_json) {
   cfg.sync_mode = extract_str("sync_mode", "vrr");
   cfg.max_latency = extract_int("max_latency", 1);
   cfg.delay_ms = extract_int("delay_ms", 0);
-  auto extract_float = [&](const std::string &key, float fb) -> float {
-    std::string pat = "\"" + key + "\":";
-    size_t p = cfg_json.find(pat);
-    if (p == std::string::npos) return fb;
-    return (float)atof(cfg_json.c_str() + p + pat.size());
-  };
   cfg.vrr_support = extract_bool("vrr_support", true);
+  cfg.cursor_clip = extract_bool("cursor_clip", false);
+  cfg.cursor_scale = extract_bool("cursor_scale", false);
+  cfg.cursor_hide = extract_bool("cursor_hide", false);
   cfg.cursor_decouple = extract_bool("cursor_decouple", true);
+  cfg.gpu_index = extract_int("gpu_index", -1);
+  cfg.display_index = extract_int("display_index", -1);
+  cfg.crop_enabled = extract_bool("crop_enabled", false);
+  cfg.crop_left = max(0, extract_int("crop_left", 0));
+  cfg.crop_top = max(0, extract_int("crop_top", 0));
+  cfg.crop_right = max(0, extract_int("crop_right", 0));
+  cfg.crop_bottom = max(0, extract_int("crop_bottom", 0));
   cfg.split_compare = extract_bool("split_compare", false);
   cfg.split_pos = max(0.05f, min(0.95f, extract_float("split_pos", 0.5f)));
   cfg.beauty = ps_beauty::BeautySettings::from_preset(extract_str("beauty_mode", "off"));
@@ -3739,7 +3956,7 @@ static bool load_or_compile_core_shaders(
     if (n == 0 || n >= MAX_PATH) return L"";
     std::wstring dir = std::wstring(base) + L"\\PrismScale";
     CreateDirectoryW(dir.c_str(), nullptr);
-    return dir + L"\\upscale_core_v5.cso";
+    return dir + L"\\upscale_core_v6.cso";
   };
   {
     std::lock_guard<std::mutex> lk(mu);
@@ -3819,11 +4036,42 @@ static bool create_d3d11_compute(
   ComPtr<ID3D11Buffer> &cb_custom,
   ComPtr<ID3D11Buffer> &cb_hdr,
   ComPtr<ID3D11SamplerState> &samp,
-  std::string &gpu_name
+  std::string &gpu_name,
+  int gpu_index = -1
 ) {
   D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
   UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
-  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags, &fl, 1, D3D11_SDK_VERSION, &dev, nullptr, &ctx))) {
+  ComPtr<IDXGIAdapter1> chosen_ad;
+  if (gpu_index >= 0) {
+    ComPtr<IDXGIFactory6> fac;
+    if (SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&fac)))) {
+      int hw_idx = 0;
+      std::vector<LUID> seen;
+      ComPtr<IDXGIAdapter1> ad;
+      for (UINT i = 0; fac->EnumAdapters1(i, &ad) != DXGI_ERROR_NOT_FOUND; i++) {
+        DXGI_ADAPTER_DESC1 desc = {};
+        if (SUCCEEDED(ad->GetDesc1(&desc)) && !(desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)) {
+          bool dup = false;
+          for (const auto &s : seen) {
+            if (s.LowPart == desc.AdapterLuid.LowPart && s.HighPart == desc.AdapterLuid.HighPart) { dup = true; break; }
+          }
+          if (!dup) {
+            seen.push_back(desc.AdapterLuid);
+            if (hw_idx == gpu_index) { chosen_ad = ad; break; }
+            hw_idx++;
+          }
+        }
+        ad.Reset();
+      }
+    }
+  }
+  HRESULT hr = chosen_ad
+    ? D3D11CreateDevice(chosen_ad.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, flags, &fl, 1, D3D11_SDK_VERSION, &dev, nullptr, &ctx)
+    : D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags, &fl, 1, D3D11_SDK_VERSION, &dev, nullptr, &ctx);
+  if (FAILED(hr) && chosen_ad) {
+    hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags, &fl, 1, D3D11_SDK_VERSION, &dev, nullptr, &ctx);
+  }
+  if (FAILED(hr)) {
     return false;
   }
   ComPtr<IDXGIDevice> dxgiDev;
@@ -3877,7 +4125,7 @@ static bool dispatch_and_readback(
 ) {
   D3D11_MAPPED_SUBRESOURCE mapped = {};
   if (FAILED(ctx->Map(cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return false;
-  ScaleConstants sc = { sw, sh, dw, dh, sharpness, split_pos, split_on ? 1u : 0u, algo_mode, 1.0f, 0u, 0u, 0u };
+  ScaleConstants sc = { sw, sh, dw, dh, sharpness, split_pos, split_on ? 1u : 0u, algo_mode, 1.0f, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u };
   memcpy(mapped.pData, &sc, sizeof sc);
   ctx->Unmap(cb, 0);
 
@@ -4096,9 +4344,212 @@ static float half_bits_to_float(uint16_t h) {
   return out;
 }
 
+struct ScopedMmcss {
+  HMODULE avrt = nullptr;
+  HANDLE h_task = nullptr;
+  typedef HANDLE (WINAPI *PFN_SetTask)(LPCWSTR, LPDWORD);
+  typedef BOOL (WINAPI *PFN_SetPrio)(HANDLE, int);
+  typedef BOOL (WINAPI *PFN_Revert)(HANDLE);
+  PFN_Revert pRevert = nullptr;
+
+  ScopedMmcss() {
+    avrt = LoadLibraryW(L"avrt.dll");
+    if (avrt) {
+      auto pSet = (PFN_SetTask)GetProcAddress(avrt, "AvSetMmThreadCharacteristicsW");
+      auto pPrio = (PFN_SetPrio)GetProcAddress(avrt, "AvSetMmThreadPriority");
+      pRevert = (PFN_Revert)GetProcAddress(avrt, "AvRevertMmThreadCharacteristics");
+      if (pSet) {
+        DWORD idx = 0;
+        h_task = pSet(L"Games", &idx);
+        if (h_task && pPrio) pPrio(h_task, 2);
+      }
+    }
+  }
+  ~ScopedMmcss() {
+    if (h_task && pRevert) pRevert(h_task);
+    if (avrt) FreeLibrary(avrt);
+  }
+};
+
+struct ScopedCursorClip {
+  bool active = false;
+  RECT cur_rc = {};
+
+  void update(bool want_clip, HWND target, const RECT &cli_rc) {
+    bool ok = want_clip && target && IsWindow(target) && !IsIconic(target) &&
+              GetForegroundWindow() == target &&
+              (cli_rc.right - cli_rc.left) >= 32 && (cli_rc.bottom - cli_rc.top) >= 32;
+    if (ok) {
+      if (!active || cur_rc.left != cli_rc.left || cur_rc.top != cli_rc.top ||
+          cur_rc.right != cli_rc.right || cur_rc.bottom != cli_rc.bottom) {
+        if (ClipCursor(&cli_rc)) {
+          cur_rc = cli_rc;
+          active = true;
+        }
+      }
+    } else if (active) {
+      ClipCursor(nullptr);
+      active = false;
+    }
+  }
+
+  ~ScopedCursorClip() {
+    if (active) ClipCursor(nullptr);
+  }
+};
+
+struct GpuTimerRing {
+  ComPtr<ID3D11Query> disjoint[2], start_q[2], end_q[2];
+  bool armed[2] = { false, false };
+  int slot = 0;
+  double last_ms = 0.0;
+
+  void init(ID3D11Device *dev) {
+    D3D11_QUERY_DESC qd = {};
+    for (int i = 0; i < 2; i++) {
+      qd.Query = D3D11_QUERY_TIMESTAMP_DISJOINT;
+      dev->CreateQuery(&qd, &disjoint[i]);
+      qd.Query = D3D11_QUERY_TIMESTAMP;
+      dev->CreateQuery(&qd, &start_q[i]);
+      dev->CreateQuery(&qd, &end_q[i]);
+    }
+  }
+
+  void begin(ID3D11DeviceContext *ctx) {
+    int prev = slot ^ 1;
+    if (armed[prev] && disjoint[prev] && start_q[prev] && end_q[prev]) {
+      D3D11_QUERY_DATA_TIMESTAMP_DISJOINT dj = {};
+      uint64_t t0 = 0, t1 = 0;
+      if (ctx->GetData(disjoint[prev].Get(), &dj, sizeof dj, D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK &&
+          ctx->GetData(start_q[prev].Get(), &t0, sizeof t0, D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK &&
+          ctx->GetData(end_q[prev].Get(), &t1, sizeof t1, D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK) {
+        if (!dj.Disjoint && dj.Frequency > 0 && t1 >= t0) {
+          double ms = (double)(t1 - t0) * 1000.0 / (double)dj.Frequency;
+          last_ms = (last_ms > 0.0) ? (last_ms * 0.75 + ms * 0.25) : ms;
+        }
+        armed[prev] = false;
+      }
+    }
+    if (!armed[slot] && disjoint[slot] && start_q[slot]) {
+      ctx->Begin(disjoint[slot].Get());
+      ctx->End(start_q[slot].Get());
+    }
+  }
+
+  void end(ID3D11DeviceContext *ctx) {
+    if (!armed[slot] && disjoint[slot] && end_q[slot]) {
+      ctx->End(end_q[slot].Get());
+      ctx->End(disjoint[slot].Get());
+      armed[slot] = true;
+      slot ^= 1;
+    }
+  }
+};
+
+static bool is_browser_hwnd(HWND h) {
+  if (!h || !IsWindow(h)) return false;
+  DWORD pid = 0;
+  GetWindowThreadProcessId(h, &pid);
+  if (!pid) return false;
+  HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+  if (!proc) return false;
+  wchar_t path[MAX_PATH] = {};
+  DWORD len = MAX_PATH;
+  bool hit = false;
+  if (QueryFullProcessImageNameW(proc, 0, path, &len) && len > 0) {
+    const wchar_t *base = wcsrchr(path, L'\\');
+    base = base ? (base + 1) : path;
+    const wchar_t *browsers[] = {
+      L"chrome.exe", L"msedge.exe", L"firefox.exe", L"zen.exe",
+      L"brave.exe", L"opera.exe", L"vivaldi.exe", L"arc.exe"
+    };
+    for (const wchar_t *b : browsers) {
+      if (_wcsicmp(base, b) == 0) { hit = true; break; }
+    }
+  }
+  CloseHandle(proc);
+  return hit;
+}
+
+static void compute_crop_and_output_rect(
+  bool monitor_mode, HWND target, uint32_t tex_w, uint32_t tex_h,
+  uint32_t dst_w, uint32_t dst_h, const LiveConfig &cfg,
+  uint32_t &cx, uint32_t &cy, uint32_t &cw, uint32_t &ch,
+  uint32_t &ox, uint32_t &oy, uint32_t &ow, uint32_t &oh,
+  RECT &client_screen_rc
+) {
+  cx = 0; cy = 0; cw = tex_w; ch = tex_h;
+  client_screen_rc = { 0, 0, 0, 0 };
+
+  if (!monitor_mode && target && IsWindow(target)) {
+    RECT win_rc = {}, cli_rc = {};
+    if (FAILED(DwmGetWindowAttribute(target, DWMWA_EXTENDED_FRAME_BOUNDS, &win_rc, sizeof win_rc))) {
+      GetWindowRect(target, &win_rc);
+    }
+    if (GetClientRect(target, &cli_rc)) {
+      POINT tl = { 0, 0 };
+      ClientToScreen(target, &tl);
+      int cli_w = cli_rc.right - cli_rc.left;
+      int cli_h = cli_rc.bottom - cli_rc.top;
+      client_screen_rc = { tl.x, tl.y, tl.x + cli_w, tl.y + cli_h };
+      int off_x = tl.x - win_rc.left;
+      int off_y = tl.y - win_rc.top;
+      if (cli_w >= 64 && cli_h >= 64 && off_x >= 0 && off_y >= 0 &&
+          (uint32_t)(off_x + cli_w) <= tex_w + 4u && (uint32_t)(off_y + cli_h) <= tex_h + 4u) {
+        cx = (uint32_t)off_x;
+        cy = (uint32_t)off_y;
+        cw = min((uint32_t)cli_w, tex_w - cx);
+        ch = min((uint32_t)cli_h, tex_h - cy);
+      }
+    }
+  }
+
+  if (cfg.crop_enabled) {
+    uint32_t ml = min((uint32_t)cfg.crop_left, cw / 3u);
+    uint32_t mt = min((uint32_t)cfg.crop_top, ch / 3u);
+    uint32_t mr = min((uint32_t)cfg.crop_right, (cw - ml) / 2u);
+    uint32_t mb = min((uint32_t)cfg.crop_bottom, (ch - mt) / 2u);
+    cx += ml; cy += mt;
+    cw = max(32u, cw - ml - mr);
+    ch = max(32u, ch - mt - mb);
+  }
+
+  ox = 0; oy = 0; ow = dst_w; oh = dst_h;
+  if (cfg.scaling_mode == "custom" && cfg.scale_factor > 0.1f) {
+    ow = min(dst_w, max(64u, (uint32_t)llround((double)cw * (double)cfg.scale_factor)));
+    oh = min(dst_h, max(64u, (uint32_t)llround((double)ch * (double)cfg.scale_factor)));
+    ox = (dst_w > ow) ? (dst_w - ow) / 2u : 0u;
+    oy = (dst_h > oh) ? (dst_h - oh) / 2u : 0u;
+  } else if (cfg.fit_mode == "fullscreen") {
+    ox = 0; oy = 0; ow = dst_w; oh = dst_h;
+  } else if (cfg.fit_mode == "integer") {
+    uint32_t k = max(1u, min(dst_w / max(1u, cw), dst_h / max(1u, ch)));
+    ow = min(dst_w, cw * k);
+    oh = min(dst_h, ch * k);
+    ox = (dst_w > ow) ? (dst_w - ow) / 2u : 0u;
+    oy = (dst_h > oh) ? (dst_h - oh) / 2u : 0u;
+  } else {
+    double src_ar = (double)cw / max(1.0, (double)ch);
+    double dst_ar = (double)dst_w / max(1.0, (double)dst_h);
+    if (fabs(src_ar - dst_ar) > 0.015) {
+      if (src_ar > dst_ar) {
+        ow = dst_w;
+        oh = min(dst_h, max(64u, (uint32_t)llround((double)dst_w / src_ar)));
+      } else {
+        oh = dst_h;
+        ow = min(dst_w, max(64u, (uint32_t)llround((double)dst_h * src_ar)));
+      }
+      ox = (dst_w > ow) ? (dst_w - ow) / 2u : 0u;
+      oy = (dst_h > oh) ? (dst_h - oh) / 2u : 0u;
+    }
+  }
+}
+
 static void run_live_loop(int64_t target_id, std::string cfg_json) {
   SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
   ScopedHighResTimer hrt;
+  ScopedMmcss mmcss;
+  ScopedCursorClip cursor_clip_guard;
   LiveConfig cfg = parse_live_config(cfg_json);
   g_engine.split_on = cfg.split_compare;
   g_engine.split_pos = cfg.split_pos;
@@ -4127,9 +4578,12 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
   HWND target = nullptr;
   HMONITOR mon = nullptr;
   if (monitor_mode) {
-    POINT pt = { 0, 0 };
-    GetCursorPos(&pt);
-    mon = MonitorFromPoint(pt, MONITOR_DEFAULTTOPRIMARY);
+    mon = select_monitor_by_index(cfg.display_index);
+    if (!mon) {
+      POINT pt = { 0, 0 };
+      GetCursorPos(&pt);
+      mon = MonitorFromPoint(pt, MONITOR_DEFAULTTOPRIMARY);
+    }
   } else {
     bool self_focused = false, target_min = false;
     target = resolve_active_target(target_id, self_focused, target_min);
@@ -4164,7 +4618,7 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
   }
 
   bool display_hdr = false;
-  double sdr_white_nits = query_sdr_white_nits(display_hdr);
+  double sdr_white_nits = query_sdr_white_nits(display_hdr, mon);
   bool use_hdr = (cfg.hdr_mode == "force_hdr") || (cfg.hdr_mode == "auto" && display_hdr);
 
   ComPtr<ID3D11Device> dev;
@@ -4173,7 +4627,8 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
   ComPtr<ID3D11Buffer> cb, cb_custom, cb_hdr;
   ComPtr<ID3D11SamplerState> samp;
   std::string gpu_name = "D3D11 GPU";
-  if (!create_d3d11_compute(dev, ctx, cs, cs_hdr, cb, cb_custom, cb_hdr, samp, gpu_name)) {
+  if (!create_d3d11_compute(dev, ctx, cs, cs_hdr, cb, cb_custom, cb_hdr, samp, gpu_name, cfg.gpu_index)) {
+    emit_engine_notice("error", "D3D11 GPU 设备初始化失败，已停止缩放。", "D3D11 GPU device initialization failed; scaling stopped.");
     g_engine.running = false;
     ps_tell_json("{\"do\":\"engine_stopped\"}");
     return;
@@ -4182,6 +4637,8 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
   MONITORINFOEXW mi = {};
   mi.cbSize = sizeof(mi);
   GetMonitorInfoW(mon, &mi);
+  char mon_dev_utf8[64] = "Display";
+  WideCharToMultiByte(CP_UTF8, 0, mi.szDevice, -1, mon_dev_utf8, sizeof mon_dev_utf8, nullptr, nullptr);
   int mon_hz = 60;
   {
     DEVMODEW dm = {};
@@ -4289,12 +4746,12 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
   wc.lpszClassName = L"PrismScaleOverlay";
   RegisterClassW(&wc);
 
-  auto apply_overlay_attrs = [&](HWND h, bool set_colorkey) {
+  bool excl_ok = true;
+  auto apply_overlay_attrs = [&](HWND h) {
     if (!h) return;
-    if (set_colorkey) {
-      SetLayeredWindowAttributes(h, RGB(1, 0, 1), 255, LWA_COLORKEY);
+    if (!SetWindowDisplayAffinity(h, WDA_EXCLUDEFROMCAPTURE)) {
+      excl_ok = false;
     }
-    SetWindowDisplayAffinity(h, WDA_EXCLUDEFROMCAPTURE);
     const char *cloak_env = getenv("PRISMSCALE_TEST_CLOAKED");
     if (cloak_env && cloak_env[0] && cloak_env[0] != '0') {
       BOOL cloak = TRUE;
@@ -4309,18 +4766,10 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
   ComPtr<IDCompositionTarget> dcomp_target;
   ComPtr<IDCompositionVisual> dcomp_visual;
   bool using_dcomp = false;
+  bool target_is_browser = (!monitor_mode && is_browser_hwnd(target));
+  bool prefer_hwnd_vrr = ((cfg.sync_mode == "vrr" || cfg.sync_mode == "off") && cfg.vrr_support && !target_is_browser);
 
   HWND ov = nullptr;
-  if (pDCompCreate) {
-    // WS_EX_LAYERED + WS_EX_NOREDIRECTIONBITMAP without SetLayeredWindowAttributes keeps Chromium/Edge occlusion tracking from freezing captured browser windows.
-    ov = CreateWindowExW(
-      WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP,
-      wc.lpszClassName, L"PrismScale Overlay", WS_POPUP,
-      mi.rcMonitor.left, mi.rcMonitor.top, (int)dst_w, (int)dst_h,
-      nullptr, nullptr, wc.hInstance, nullptr
-    );
-    apply_overlay_attrs(ov, false);
-  }
   bool ov_shown = false;
 
   struct ScopedThreadPrio {
@@ -4343,6 +4792,9 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
   ComPtr<IDXGISwapChain3> sc3;
   HANDLE wait_obj = nullptr;
   BOOL allow_tearing = FALSE;
+  HRESULT last_sc_hr = S_OK;
+  UINT max_lat = (UINT)max(1, min(3, cfg.max_latency));
+  UINT buf_cnt = max(3u, max_lat + 1u);
   DXGI_FORMAT sc_fmt = use_hdr ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_R8G8B8A8_UNORM;
   if (SUCCEEDED(dev.As(&dxgiDev)) && SUCCEEDED(dxgiDev->GetAdapter(&adapter)) &&
       SUCCEEDED(adapter->GetParent(IID_PPV_ARGS(&fac2)))) {
@@ -4353,7 +4805,65 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
       fac5->CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING, &allow_tearing, sizeof allow_tearing);
     }
 
-    if (ov && pDCompCreate) {
+    auto make_hwnd_swapchain = [&]() -> bool {
+      // Plain non-layered WS_POPUP is required for Hardware Independent Flip and VRR tearing.
+      ov = CreateWindowExW(
+        WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE,
+        wc.lpszClassName, L"PrismScale Overlay", WS_POPUP,
+        mi.rcMonitor.left, mi.rcMonitor.top, (int)dst_w, (int)dst_h,
+        nullptr, nullptr, wc.hInstance, nullptr
+      );
+      apply_overlay_attrs(ov);
+      if (!ov) return false;
+      auto try_make_sc = [&](DXGI_FORMAT fmt, bool with_wait, bool with_tear) -> bool {
+        DXGI_SWAP_CHAIN_DESC1 sd = {};
+        sd.Width = dst_w;
+        sd.Height = dst_h;
+        sd.Format = fmt;
+        sd.SampleDesc.Count = 1;
+        sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+        sd.BufferCount = buf_cnt;
+        sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+        sd.Flags = (with_wait ? DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT : 0u) |
+                   ((with_tear && allow_tearing) ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0u);
+        last_sc_hr = fac2->CreateSwapChainForHwnd(dev.Get(), ov, &sd, nullptr, nullptr, &sc1);
+        return SUCCEEDED(last_sc_hr);
+      };
+      bool tear_enabled = (allow_tearing != FALSE);
+      bool sc_ok = try_make_sc(sc_fmt, true, tear_enabled);
+      if (!sc_ok && tear_enabled) { tear_enabled = false; sc_ok = try_make_sc(sc_fmt, true, false); }
+      if (!sc_ok) sc_ok = try_make_sc(sc_fmt, false, false);
+      if (sc_ok && use_hdr) {
+        bool cs_ok = SUCCEEDED(sc1.As(&sc3)) && SUCCEEDED(sc3->SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709));
+        if (!cs_ok) {
+          sc3.Reset(); sc1.Reset();
+          use_hdr = false;
+          sc_fmt = DXGI_FORMAT_R8G8B8A8_UNORM;
+          sc_ok = try_make_sc(sc_fmt, true, tear_enabled) || try_make_sc(sc_fmt, false, false);
+        }
+      }
+      if (!sc_ok) {
+        sc3.Reset(); sc1.Reset();
+        DestroyWindow(ov);
+        ov = nullptr;
+        return false;
+      }
+      if (!tear_enabled) allow_tearing = FALSE;
+      using_dcomp = false;
+      return true;
+    };
+
+    auto make_dcomp_swapchain = [&]() -> bool {
+      if (!pDCompCreate) return false;
+      // WS_EX_LAYERED + WS_EX_NOREDIRECTIONBITMAP avoids browser occlusion throttling.
+      ov = CreateWindowExW(
+        WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP,
+        wc.lpszClassName, L"PrismScale Overlay", WS_POPUP,
+        mi.rcMonitor.left, mi.rcMonitor.top, (int)dst_w, (int)dst_h,
+        nullptr, nullptr, wc.hInstance, nullptr
+      );
+      apply_overlay_attrs(ov);
+      if (!ov) return false;
       auto try_make_comp_sc = [&](DXGI_FORMAT fmt, bool with_wait) -> bool {
         DXGI_SWAP_CHAIN_DESC1 sd = {};
         sd.Width = dst_w;
@@ -4361,12 +4871,13 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
         sd.Format = fmt;
         sd.SampleDesc.Count = 1;
         sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-        sd.BufferCount = fg_enabled ? 4u : 3u;
+        sd.BufferCount = buf_cnt;
         sd.Scaling = DXGI_SCALING_STRETCH;
         sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
         sd.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
         sd.Flags = with_wait ? DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT : 0u;
-        return SUCCEEDED(fac2->CreateSwapChainForComposition(dev.Get(), &sd, nullptr, &sc1));
+        last_sc_hr = fac2->CreateSwapChainForComposition(dev.Get(), &sd, nullptr, &sc1);
+        return SUCCEEDED(last_sc_hr);
       };
       bool comp_ok = try_make_comp_sc(sc_fmt, true) || try_make_comp_sc(sc_fmt, false);
       if (comp_ok && use_hdr) {
@@ -4387,61 +4898,51 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
           SUCCEEDED(dcomp_dev->Commit())) {
         using_dcomp = true;
         allow_tearing = FALSE;
-      } else {
-        dcomp_visual.Reset();
-        dcomp_target.Reset();
-        dcomp_dev.Reset();
-        sc3.Reset();
-        sc1.Reset();
-        DestroyWindow(ov);
-        ov = nullptr;
+        return true;
       }
-    }
+      dcomp_visual.Reset(); dcomp_target.Reset(); dcomp_dev.Reset();
+      sc3.Reset(); sc1.Reset();
+      DestroyWindow(ov);
+      ov = nullptr;
+      return false;
+    };
 
-    if (!using_dcomp) {
-      if (!ov) {
-        ov = CreateWindowExW(
-          WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE,
-          wc.lpszClassName, L"PrismScale Overlay", WS_POPUP,
-          mi.rcMonitor.left, mi.rcMonitor.top, (int)dst_w, (int)dst_h,
-          nullptr, nullptr, wc.hInstance, nullptr
-        );
-        apply_overlay_attrs(ov, true);
-      }
-      auto try_make_sc = [&](DXGI_FORMAT fmt, bool with_wait, bool with_tear) -> bool {
-        DXGI_SWAP_CHAIN_DESC1 sd = {};
-        sd.Width = dst_w;
-        sd.Height = dst_h;
-        sd.Format = fmt;
-        sd.SampleDesc.Count = 1;
-        sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-        sd.BufferCount = fg_enabled ? 4u : 3u;
-        sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
-        sd.Flags = (with_wait ? DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT : 0u) |
-                   ((with_tear && allow_tearing) ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0u);
-        return SUCCEEDED(fac2->CreateSwapChainForHwnd(dev.Get(), ov, &sd, nullptr, nullptr, &sc1));
-      };
-      bool tear_enabled = (allow_tearing != FALSE);
-      bool sc_ok = ov && try_make_sc(sc_fmt, true, tear_enabled);
-      if (!sc_ok && ov && tear_enabled) { tear_enabled = false; sc_ok = try_make_sc(sc_fmt, true, false); }
-      if (!sc_ok && ov) { sc_ok = try_make_sc(sc_fmt, false, false); }
-      if (sc_ok && use_hdr) {
-        bool cs_ok = SUCCEEDED(sc1.As(&sc3)) && SUCCEEDED(sc3->SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709));
-        if (!cs_ok) {
-          sc3.Reset(); sc1.Reset();
-          use_hdr = false;
-          sc_fmt = DXGI_FORMAT_R8G8B8A8_UNORM;
-          sc_ok = try_make_sc(sc_fmt, true, tear_enabled) || try_make_sc(sc_fmt, false, false);
-        }
-      }
-      if (!tear_enabled) allow_tearing = FALSE;
+    if (prefer_hwnd_vrr && allow_tearing) {
+      if (!make_hwnd_swapchain()) make_dcomp_swapchain();
+    } else {
+      if (!make_dcomp_swapchain()) make_hwnd_swapchain();
     }
     if (sc1 && SUCCEEDED(sc1.As(&sc2))) {
-      UINT max_lat = fg_enabled ? 4u : (UINT)max(1, min(3, cfg.max_latency));
       sc2->SetMaximumFrameLatency(max_lat);
       wait_obj = sc2->GetFrameLatencyWaitableObject();
     }
   }
+
+  if (!sc1 || !ov) {
+    char zh[320], en[320];
+    snprintf(zh, sizeof zh, "叠加层交换链创建失败（%s %ux%u，HRESULT=0x%08lX），已停止缩放。", mon_dev_utf8, dst_w, dst_h, (unsigned long)last_sc_hr);
+    snprintf(en, sizeof en, "Overlay swapchain creation failed (%s %ux%u, HRESULT=0x%08lX); scaling stopped.", mon_dev_utf8, dst_w, dst_h, (unsigned long)last_sc_hr);
+    emit_engine_notice("error", zh, en);
+    face_tracker.stop();
+    if (wait_obj) CloseHandle(wait_obj);
+    dcomp_visual.Reset(); dcomp_target.Reset(); dcomp_dev.Reset();
+    sc3.Reset(); sc2.Reset(); sc1.Reset();
+    if (ov) DestroyWindow(ov);
+    if (dcomp_dll) FreeLibrary(dcomp_dll);
+    g_engine.running = false;
+    ps_tell_json("{\"do\":\"engine_stopped\"}");
+    return;
+  }
+  if (!excl_ok && monitor_mode) {
+    emit_engine_notice(
+      "warn",
+      "整屏叠加层未能设置 WDA_EXCLUDEFROMCAPTURE，可能发生画面递归，已继续监控。",
+      "Display overlay failed SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE); capture feedback may occur."
+    );
+  }
+
+  PresentBlitPipeline blit_pipe;
+  blit_pipe.init(dev.Get());
 
   auto mk_rw_tex = [&](uint32_t tw, uint32_t th, DXGI_FORMAT fmt, ComPtr<ID3D11Texture2D> &t,
                        ComPtr<ID3D11ShaderResourceView> &s, ComPtr<ID3D11UnorderedAccessView> &u) -> bool {
@@ -4459,23 +4960,25 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
   ComPtr<ID3D11ShaderResourceView> ping_srv, pong_srv, prev_srv, curr_srv, present_srv;
   ComPtr<ID3D11UnorderedAccessView> ping_uav, pong_uav, prev_uav, curr_uav, present_uav;
   bool alloc_ok = mk_rw_tex(dst_w, dst_h, work_fmt, ping_tex, ping_srv, ping_uav) &&
-                  mk_rw_tex(dst_w, dst_h, work_fmt, pong_tex, pong_srv, pong_uav) &&
-                  mk_rw_tex(dst_w, dst_h, sc_fmt, present_tex, present_srv, present_uav);
+                  mk_rw_tex(dst_w, dst_h, work_fmt, pong_tex, pong_srv, pong_uav);
+  if (alloc_ok && !blit_pipe.ready) {
+    alloc_ok = mk_rw_tex(dst_w, dst_h, sc_fmt, present_tex, present_srv, present_uav);
+  }
   if (alloc_ok && fg_enabled) {
     bool fg_tex_ok = mk_rw_tex(dst_w, dst_h, work_fmt, prev_tex, prev_srv, prev_uav) &&
                      mk_rw_tex(dst_w, dst_h, work_fmt, curr_tex, curr_srv, curr_uav);
     if (fg_tex_ok && (cfg.fg_engine == "auto_of" || cfg.fg_engine == "nofa")) {
-      int fscale = max(35, min(100, cfg.fg_flow_scale));
+      int fscale = max(25, min(100, cfg.fg_flow_scale));
       uint32_t ofw = min(dst_w, max(640u, (dst_w * (uint32_t)fscale) / 100u));
       uint32_t ofh = min(dst_h, max(360u, (dst_h * (uint32_t)fscale) / 100u));
-      uint32_t max_ofw = (cfg.fg_quality == "quality") ? 1600u : ((cfg.fg_quality == "performance") ? 960u : 1280u);
+      uint32_t max_ofw = (cfg.fg_quality == "quality") ? 2560u : ((cfg.fg_quality == "performance") ? 1440u : 2048u);
       if (ofw > max_ofw) { ofh = (uint32_t)((uint64_t)ofh * max_ofw / ofw); ofw = max_ofw; }
       NV_OF_PERF_LEVEL pl = (cfg.fg_quality == "performance") ? NV_OF_PERF_LEVEL_FAST : NV_OF_PERF_LEVEL_MEDIUM;
       bool pref_grid4 = false;
       use_nvofa = nvofa_pipe.init(dev.Get(), ctx.Get(), ofw, ofh, pl, pref_grid4);
     }
-    uint32_t fg_fw = use_nvofa ? nvofa_pipe.grid_w : min(640u, dst_w / 2u);
-    uint32_t fg_fh = use_nvofa ? nvofa_pipe.grid_h : min(360u, dst_h / 2u);
+    uint32_t fg_fw = use_nvofa ? nvofa_pipe.grid_w : min(960u, dst_w / 2u);
+    uint32_t fg_fh = use_nvofa ? nvofa_pipe.grid_h : min(540u, dst_h / 2u);
     bool fg_sh_ok = fg_tex_ok && flow_pipe.init_shaders(dev.Get(), &g_engine.running, use_nvofa);
     bool fg_sz_ok = fg_sh_ok && flow_pipe.ensure_size(dev.Get(), dst_w, dst_h, work_fmt, true, !use_nvofa, fg_fw, fg_fh);
     if (!fg_sz_ok && g_engine.running.load()) {
@@ -4507,25 +5010,60 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
     return;
   }
 
+  bool capture_cursor = !cfg.cursor_hide && (cfg.cursor_scale || !cfg.cursor_decouple);
   WgcCaptureSession wgc;
   bool wgc_ok = false;
+  bool wgc_is_fp16 = false;
+  bool wgc_retried_sdr = !use_hdr;
   if (cfg.capture_api != "gdi") {
     wgc_ok = monitor_mode
-      ? wgc.start_monitor(dev.Get(), mon, use_hdr, !cfg.cursor_decouple)
-      : wgc.start(dev.Get(), target, use_hdr, !cfg.cursor_decouple);
+      ? wgc.start_monitor(dev.Get(), mon, use_hdr, capture_cursor)
+      : wgc.start(dev.Get(), target, use_hdr, capture_cursor);
+    wgc_is_fp16 = wgc_ok && use_hdr;
+    if (!wgc_ok && monitor_mode && use_hdr) {
+      wgc_retried_sdr = true;
+      wgc_ok = wgc.start_monitor(dev.Get(), mon, false, capture_cursor);
+      wgc_is_fp16 = false;
+    }
   }
-  bool wgc_is_fp16 = wgc_ok && use_hdr;
-  bool wgc_retried_sdr = !use_hdr;
+  if (monitor_mode && !wgc_ok) {
+    char zh[320], en[320];
+    snprintf(zh, sizeof zh, "整屏 WGC 捕获启动失败（%s），已停止缩放（未空转）。请检查显卡驱动或改选目标窗口。", mon_dev_utf8);
+    snprintf(en, sizeof en, "Full-display WGC capture failed to start on %s; scaling stopped cleanly.", mon_dev_utf8);
+    emit_engine_notice("error", zh, en);
+    face_tracker.stop();
+    if (wait_obj) CloseHandle(wait_obj);
+    dcomp_visual.Reset(); dcomp_target.Reset(); dcomp_dev.Reset();
+    sc3.Reset(); sc2.Reset(); sc1.Reset();
+    if (ov) DestroyWindow(ov);
+    if (dcomp_dll) FreeLibrary(dcomp_dll);
+    g_engine.running = false;
+    ps_tell_json("{\"do\":\"engine_stopped\"}");
+    return;
+  }
+  const char *pres_mode_str = using_dcomp
+    ? ((cfg.sync_mode == "half") ? "DComp Half-VSync" : "DComp VSync")
+    : (allow_tearing ? "HWND Flip VRR" : "HWND Flip VSync");
   auto build_cap_tag = [&](const char *base_tag) -> std::string {
     std::string tag = base_tag;
-    if (fg_enabled) tag += use_nvofa ? " · NvOFA 5.0 HW" : " · PrismFlow OF";
+    tag += " · ";
+    tag += pres_mode_str;
+    if (fg_enabled) {
+      char ofb[64];
+      if (use_nvofa) {
+        snprintf(ofb, sizeof ofb, " · NvOFA %ux%u", nvofa_pipe.grid_w, nvofa_pipe.grid_h);
+      } else {
+        snprintf(ofb, sizeof ofb, " · PrismFlow %ux%u", flow_pipe.fw, flow_pipe.fh);
+      }
+      tag += ofb;
+    }
     if (beauty_enabled) tag += face_tracker.is_dml() ? " · AI Beauty DirectML" : " · AI Beauty";
     return tag;
   };
   std::string active_cap_tag = build_cap_tag(
     wgc_ok
-      ? (monitor_mode ? (wgc_is_fp16 ? "WGC Display FP16 HDR" : "WGC Display Zero-Copy")
-                      : (wgc_is_fp16 ? "WGC Zero-Copy FP16 HDR" : "WGC Zero-Copy"))
+      ? (monitor_mode ? (wgc_is_fp16 ? "WGC Display FP16" : "WGC Display SDR")
+                      : (wgc_is_fp16 ? "WGC Window FP16" : "WGC Window SDR"))
       : "GDI Fallback"
   );
 
@@ -4539,28 +5077,50 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
   double last_present_ms = last_report;
   double last_vram_check = last_report;
   bool vram_low_warned = false;
+  bool artcnn_1to1_notified = false;
   double ema_cap_dt = 16.6;
   int cap_frames = 0, out_frames = 0;
   uint64_t total_cap_frames = 0;
   bool has_prev = false;
   FrameProbePipeline probe_pipe;
   probe_pipe.init(dev.Get());
-  double ema_soft2 = 0.0, ema_soft3 = 0.0;
-  int eff_res_tier = 0;
+  int manual_restore_tier = (cfg.content_restore == "720p") ? 2 : ((cfg.content_restore == "1080p") ? 1 : 0);
   uint64_t dup_frames_seen = 0;
   double last_unique_wall_ms = last_report;
   double last_idle_present_ms = last_report;
+  struct PendingWgc {
+    ComPtr<ABI::Windows::Graphics::Capture::IDirect3D11CaptureFrame> holder;
+    ComPtr<ID3D11Texture2D> frame;
+    ComPtr<ID3D11ShaderResourceView> srv;
+    uint32_t w = 0, h = 0;
+    double ts_ms = -1.0, wall_ms = 0.0;
+    int probe_slot = -1;
+    bool active = false;
+  } pend_wgc;
   ComPtr<ABI::Windows::Graphics::Capture::IDirect3D11CaptureFrame> stashed_holder;
   ComPtr<ID3D11Texture2D> stashed_frame;
   ComPtr<ID3D11ShaderResourceView> stashed_srv;
   uint32_t stashed_w = 0, stashed_h = 0;
   double stashed_ts_ms = -1.0, stashed_wall_ms = 0.0;
-  ProbeResult stashed_probe;
   bool has_stashed = false;
   ComPtr<ID3D11Texture2D> gdi_tex;
   ComPtr<ID3D11ShaderResourceView> gdi_srv;
   uint32_t cur_sw = 0, cur_sh = 0;
   uint32_t artcnn_checked_w = 0, artcnn_checked_h = 0;
+  uint32_t last_algo_in_w = 0, last_algo_in_h = 0, last_crop_w = 0, last_crop_h = 0;
+  GpuTimerRing gpu_scale_timer, gpu_flow_timer;
+  gpu_scale_timer.init(dev.Get());
+  gpu_flow_timer.init(dev.Get());
+  LARGE_INTEGER qpc_freq = {};
+  QueryPerformanceFrequency(&qpc_freq);
+  DXGI_FRAME_STATISTICS prev_fs = {};
+  bool has_prev_fs = false;
+  double displayed_fps = 0.0;
+  uint64_t total_dropped_presents = 0;
+  double ema_present_ms = 0.0;
+  double gap_ring[64] = {};
+  int gap_ring_n = 0, gap_ring_pos = 0;
+  double cont_disp_ms = -1.0;
 
   ComPtr<ID3D11Query> gpu_fence[2];
   ComPtr<ID3D11Query> fg_sync_query;
@@ -4691,6 +5251,7 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
       break;
     }
     if (!monitor_mode && IsIconic(target)) {
+      cursor_clip_guard.update(false, target, {});
       Sleep(16);
       continue;
     }
@@ -4720,7 +5281,7 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
 
     double wgc_ts_ms = -1.0;
     bool from_stash = false;
-    ProbeResult cur_probe;
+    bool skip_dedup = false;
     if (has_stashed && stashed_srv) {
       wgc_holder = stashed_holder;
       wgc_frame = stashed_frame;
@@ -4728,12 +5289,40 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
       sw = stashed_w;
       sh = stashed_h;
       wgc_ts_ms = stashed_ts_ms;
-      cur_probe = stashed_probe;
       stashed_holder.Reset();
       stashed_frame.Reset();
       stashed_srv.Reset();
       has_stashed = false;
       from_stash = true;
+      skip_dedup = true;
+    } else if (pend_wgc.active && pend_wgc.srv) {
+      ProbeResult pr;
+      if (probe_pipe.poll_dedup(ctx.Get(), pend_wgc.probe_slot, pr)) {
+        bool is_dup = (probe_pipe.has_prev_thumb && pr.max_tile_diff < 0.016f && pr.changed_ratio < 0.002f && pr.mean_diff < 0.0018f);
+        if (is_dup) {
+          dup_frames_seen++;
+          pend_wgc.holder.Reset(); pend_wgc.frame.Reset(); pend_wgc.srv.Reset();
+          pend_wgc.active = false;
+          if (ps_now_ms() - last_unique_wall_ms >= 260.0) has_prev = false;
+          if (wgc_ok) wgc.wait_for_frame(2);
+          else Sleep(1);
+          pump_thread_messages();
+          continue;
+        }
+        wgc_holder = pend_wgc.holder;
+        wgc_frame = pend_wgc.frame;
+        frame_srv = pend_wgc.srv;
+        sw = pend_wgc.w;
+        sh = pend_wgc.h;
+        wgc_ts_ms = pend_wgc.ts_ms;
+        pend_wgc.holder.Reset(); pend_wgc.frame.Reset(); pend_wgc.srv.Reset();
+        pend_wgc.active = false;
+        skip_dedup = true;
+      } else {
+        SwitchToThread();
+        pump_thread_messages();
+        continue;
+      }
     } else if (wgc_ok && wgc.try_acquire(wgc_holder, wgc_frame, sw, sh, &wgc_ts_ms) && wgc_frame) {
       if (!fg_enabled) {
         for (int drain = 0; drain < 2; drain++) {
@@ -4812,14 +5401,31 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
       frame_srv = gdi_srv;
     } else {
       double now_w = ps_now_ms();
-      if (wgc_ok && !monitor_mode) {
+      if (wgc_ok && monitor_mode) {
+        if (total_cap_frames == 0 && (now_w - wgc_phase_start_ms) > 650.0) {
+          if (!wgc_retried_sdr) {
+            wgc_retried_sdr = true;
+            wgc_ok = wgc.start_monitor(dev.Get(), mon, false, capture_cursor);
+            wgc_is_fp16 = false;
+            wgc_phase_start_ms = now_w;
+            active_cap_tag = build_cap_tag(wgc_ok ? "WGC Display SDR" : "WGC Failed");
+            if (wgc_ok) continue;
+          }
+          char zh[320], en[320];
+          snprintf(zh, sizeof zh, "整屏捕获首帧超时（%s 未返回画面），已自动停止（未空转）。", mon_dev_utf8);
+          snprintf(en, sizeof en, "Full-display capture timed out waiting for first frame on %s; scaling stopped cleanly.", mon_dev_utf8);
+          emit_engine_notice("error", zh, en);
+          g_engine.running = false;
+          break;
+        }
+      } else if (wgc_ok && !monitor_mode) {
         if (total_cap_frames == 0 && (now_w - wgc_phase_start_ms) > 550.0) {
           if (!wgc_retried_sdr) {
             wgc_retried_sdr = true;
-            wgc_ok = wgc.start(dev.Get(), target, false, !cfg.cursor_decouple);
+            wgc_ok = wgc.start(dev.Get(), target, false, capture_cursor);
             wgc_is_fp16 = false;
             wgc_phase_start_ms = now_w;
-            active_cap_tag = build_cap_tag(wgc_ok ? "WGC Zero-Copy SDR" : "GDI Auto-Fallback");
+            active_cap_tag = build_cap_tag(wgc_ok ? "WGC Window SDR" : "GDI Auto-Fallback");
           } else {
             wgc.stop();
             wgc_ok = false;
@@ -4848,17 +5454,34 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
     double now_cap = from_stash ? stashed_wall_ms : ps_now_ms();
     double t_cap = max(0.0, ps_now_ms() - t0);
     float frame_hscale = (use_hdr && wgc_is_fp16) ? max(1.0f, (float)(sdr_white_nits / 80.0)) : 1.0f;
-    if (!from_stash && probe_pipe.ready) {
-      cur_probe = probe_pipe.analyze(ctx.Get(), frame_srv.Get(), sw, sh, frame_hscale);
-    }
 
+    uint32_t crop_x = 0, crop_y = 0, crop_w = sw, crop_h = sh;
+    uint32_t out_x = 0, out_y = 0, out_w = dst_w, out_h = dst_h;
+    RECT client_screen_rc = {};
+    compute_crop_and_output_rect(
+      monitor_mode, target, sw, sh, dst_w, dst_h, cfg,
+      crop_x, crop_y, crop_w, crop_h, out_x, out_y, out_w, out_h, client_screen_rc
+    );
+    cursor_clip_guard.update(!monitor_mode && cfg.cursor_clip, target, client_screen_rc);
+    last_crop_w = crop_w;
+    last_crop_h = crop_h;
+
+    // Non-blocking async dedup when FG is active: never stall GPU mid-pipeline.
     bool is_idle_passthrough = false;
-    if (fg_enabled && !from_stash && probe_pipe.ready && probe_pipe.has_prev_thumb) {
-      bool is_dup = (cur_probe.changed_ratio < 0.010f && cur_probe.mean_diff < 0.0022f);
-      if (is_dup) {
+    if (fg_enabled && !skip_dedup && probe_pipe.ready && probe_pipe.has_prev_thumb) {
+      int dslot = probe_pipe.submit_dedup(ctx.Get(), frame_srv.Get(), sw, sh, crop_x, crop_y, crop_w, crop_h, frame_hscale);
+      ctx->Flush();
+      ProbeResult pr;
+      double poll_t0 = ps_now_ms();
+      bool got = false;
+      while (g_engine.running.load() && (ps_now_ms() - poll_t0) < 1.2) {
+        if (probe_pipe.poll_dedup(ctx.Get(), dslot, pr)) { got = true; break; }
+        SwitchToThread();
+      }
+      if (got && pr.max_tile_diff < 0.016f && pr.changed_ratio < 0.002f && pr.mean_diff < 0.0018f) {
         dup_frames_seen++;
         double idle_ms = now_cap - last_unique_wall_ms;
-        if (idle_ms < 140.0) {
+        if (idle_ms < 45.0) {
           if (wgc_ok) wgc.wait_for_frame(2);
           else Sleep(1);
           pump_thread_messages();
@@ -4874,10 +5497,12 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
         last_idle_present_ms = now_cap;
         is_idle_passthrough = true;
       }
+    } else if (fg_enabled && !skip_dedup && probe_pipe.ready && !probe_pipe.has_prev_thumb) {
+      probe_pipe.submit_dedup(ctx.Get(), frame_srv.Get(), sw, sh, crop_x, crop_y, crop_w, crop_h, frame_hscale);
     }
 
     if (!is_idle_passthrough) {
-      if (probe_pipe.ready) probe_pipe.accept_thumb(ctx.Get());
+      if (fg_enabled && probe_pipe.ready) probe_pipe.accept_thumb(ctx.Get());
       last_unique_wall_ms = now_cap;
       static thread_local int slow_streak = 0;
       if (total_cap_frames == 0) slow_streak = 0;
@@ -4903,28 +5528,6 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
       last_cap_ts = now_cap;
       cap_frames++;
       total_cap_frames++;
-
-      if (cur_probe.soft2_ratio >= 0.0f && sw >= 2000u && sh >= 1080u && sw >= (dst_w * 85u) / 100u) {
-        if (total_cap_frames <= 4) {
-          ema_soft2 = cur_probe.soft2_ratio;
-          ema_soft3 = cur_probe.soft3_ratio;
-        } else {
-          ema_soft2 = ema_soft2 * 0.84 + cur_probe.soft2_ratio * 0.16;
-          ema_soft3 = ema_soft3 * 0.84 + cur_probe.soft3_ratio * 0.16;
-        }
-        if (eff_res_tier == 2) {
-          if (ema_soft3 < 0.22 && ema_soft2 < 0.36) eff_res_tier = 0;
-          else if (ema_soft3 < 0.26) eff_res_tier = 1;
-        } else if (eff_res_tier == 1) {
-          if (ema_soft3 > 0.36) eff_res_tier = 2;
-          else if (ema_soft2 < 0.32) eff_res_tier = 0;
-        } else {
-          if (ema_soft3 > 0.38) eff_res_tier = 2;
-          else if (ema_soft2 > 0.44) eff_res_tier = 1;
-        }
-      } else if (sw < 2000u || sw < (dst_w * 85u) / 100u) {
-        eff_res_tier = 0;
-      }
     }
 
     if (qa_rec_fp) {
@@ -4960,47 +5563,68 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
       }
     }
 
-    // Multi-stage ping-pong GPU compute pipeline
+    gpu_scale_timer.begin(ctx.Get());
     double t1 = ps_now_ms();
     ID3D11ShaderResourceView *cur_in = frame_srv.Get();
     uint32_t cur_in_w = sw, cur_in_h = sh;
+    uint32_t stage_cx = crop_x, stage_cy = crop_y, stage_cw = crop_w, stage_ch = crop_h;
     bool use_ping = true;
     ID3D11Texture2D *final_tex = ping_tex.Get();
     ID3D11ShaderResourceView *final_srv = ping_srv.Get();
 
     bool used_predown = false;
-    if (probe_pipe.ready && !cfg.stages.empty() && sw >= 2000u && sh >= 1080u && sw >= (dst_w * 85u) / 100u) {
+    if (manual_restore_tier > 0 && probe_pipe.ready && !cfg.stages.empty() && crop_w >= 2000u && crop_h >= 1080u) {
       const std::string &k0 = cfg.stages[0].kind;
       bool eligible = (k0 == "artcnn" || k0 == "nis" || k0 == "fsr1" || k0 == "sgsr" || k0 == "anime4k" || k0 == "bcas");
-      int active_tier = eff_res_tier;
-      if (active_tier == 0 && k0 == "artcnn" && sw > 2560u) active_tier = 1;
-      if (eligible && active_tier > 0) {
-        uint32_t ew = (active_tier == 2) ? max(640u, (dst_w / 3u) & ~1u) : max(960u, (dst_w / 2u) & ~1u);
-        uint32_t eh = (active_tier == 2) ? max(360u, (dst_h / 3u) & ~1u) : max(540u, (dst_h / 2u) & ~1u);
-        ID3D11ShaderResourceView *ds = probe_pipe.run_predown(dev.Get(), ctx.Get(), samp.Get(), frame_srv.Get(), sw, sh, ew, eh, work_fmt);
+      if (eligible) {
+        uint32_t ew = (manual_restore_tier == 2) ? max(640u, (dst_w / 3u) & ~1u) : max(960u, (dst_w / 2u) & ~1u);
+        uint32_t eh = (manual_restore_tier == 2) ? max(360u, (dst_h / 3u) & ~1u) : max(540u, (dst_h / 2u) & ~1u);
+        ID3D11ShaderResourceView *ds = probe_pipe.run_predown(
+          dev.Get(), ctx.Get(), samp.Get(), frame_srv.Get(), sw, sh,
+          crop_x, crop_y, crop_w, crop_h, ew, eh, work_fmt
+        );
         if (ds) {
           cur_in = ds;
           cur_in_w = ew;
           cur_in_h = eh;
+          stage_cx = 0; stage_cy = 0; stage_cw = ew; stage_ch = eh;
           used_predown = true;
         }
       }
     }
+    last_algo_in_w = stage_cw;
+    last_algo_in_h = stage_ch;
 
+    bool direct_to_curr = (fg_enabled && !is_idle_passthrough && curr_tex && !used_predown && !beauty_enabled && cfg.stages.size() == 1u);
     bool stage_aborted = false;
     for (size_t si = 0; si < cfg.stages.size(); si++) {
       const auto &st = cfg.stages[si];
-      ID3D11Texture2D *out_t = use_ping ? ping_tex.Get() : pong_tex.Get();
-      ID3D11ShaderResourceView *out_s = use_ping ? ping_srv.Get() : pong_srv.Get();
-      ID3D11UnorderedAccessView *out_u = use_ping ? ping_uav.Get() : pong_uav.Get();
+      bool is_last = (si + 1 == cfg.stages.size());
+      ID3D11Texture2D *out_t = (direct_to_curr && is_last) ? curr_tex.Get() : (use_ping ? ping_tex.Get() : pong_tex.Get());
+      ID3D11ShaderResourceView *out_s = (direct_to_curr && is_last) ? curr_srv.Get() : (use_ping ? ping_srv.Get() : pong_srv.Get());
+      ID3D11UnorderedAccessView *out_u = (direct_to_curr && is_last) ? curr_uav.Get() : (use_ping ? ping_uav.Get() : pong_uav.Get());
 
-      if (st.kind == "artcnn") {
-        uint64_t needed_mb = ((uint64_t)cur_in_w * (uint64_t)cur_in_h * 104ull) / (1024ull * 1024ull) + 64ull;
-        if (cur_in_w != artcnn_checked_w || cur_in_h != artcnn_checked_h) {
-          if (cur_in_w * 2u > 16384u || cur_in_h * 2u > 16384u) {
+      std::string eff_kind = st.kind;
+      if (eff_kind == "artcnn" && stage_cw > 2560u && !used_predown) {
+        // Native 4K 1:1 cannot run 2x ArtCNN without 8K 35ms blowup; fall back cleanly to 1:1 NIS sharpen and inform user once.
+        eff_kind = "nis";
+        if (!artcnn_1to1_notified) {
+          artcnn_1to1_notified = true;
+          emit_engine_notice(
+            "info",
+            "当前源画面已是原生 4K（1:1），ArtCNN 仅在低于 4K 的窗口或开启「低清全屏还原」时启用；本次以 1:1 锐化透传以保帧率。",
+            "Source is already native 4K (1:1); ArtCNN runs on sub-4K windows or manual 720p/1080p restore. Using 1:1 sharpen passthrough."
+          );
+        }
+      }
+
+      if (eff_kind == "artcnn") {
+        uint64_t needed_mb = ((uint64_t)stage_cw * (uint64_t)stage_ch * 104ull) / (1024ull * 1024ull) + 64ull;
+        if (stage_cw != artcnn_checked_w || stage_ch != artcnn_checked_h) {
+          if (stage_cw * 2u > 16384u || stage_ch * 2u > 16384u) {
             char zh[320], en[320];
-            snprintf(zh, sizeof zh, "分辨率超出 D3D11 纹理上限：ArtCNN 2x（%ux%u -> %ux%u）超过 16384 限制，已停止缩放（未降级回退）。", cur_in_w, cur_in_h, cur_in_w * 2u, cur_in_h * 2u);
-            snprintf(en, sizeof en, "Texture limit exceeded: ArtCNN 2x (%ux%u -> %ux%u) exceeds D3D11 16384 max; scaling stopped without fallback.", cur_in_w, cur_in_h, cur_in_w * 2u, cur_in_h * 2u);
+            snprintf(zh, sizeof zh, "分辨率超出 D3D11 纹理上限：ArtCNN 2x（%ux%u -> %ux%u）超过 16384 限制，已停止缩放（未降级回退）。", stage_cw, stage_ch, stage_cw * 2u, stage_ch * 2u);
+            snprintf(en, sizeof en, "Texture limit exceeded: ArtCNN 2x (%ux%u -> %ux%u) exceeds D3D11 16384 max; scaling stopped without fallback.", stage_cw, stage_ch, stage_cw * 2u, stage_ch * 2u);
             emit_engine_notice("error", zh, en);
             g_engine.running = false;
             stage_aborted = true;
@@ -5010,35 +5634,43 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
           if (avail_mb != UINT64_MAX && avail_mb < needed_mb + 256ull) {
             char zh[384], en[384];
             snprintf(zh, sizeof zh, "显存不足：ArtCNN 原分辨率超分（%ux%u -> 内部 %ux%u）需约 %llu MB 显存，当前仅余 %llu MB。已停止缩放（未降级回退），请释放显存或改用 NIS / FSR1。",
-              cur_in_w, cur_in_h, cur_in_w * 2u, cur_in_h * 2u, (unsigned long long)needed_mb, (unsigned long long)avail_mb);
+              stage_cw, stage_ch, stage_cw * 2u, stage_ch * 2u, (unsigned long long)needed_mb, (unsigned long long)avail_mb);
             snprintf(en, sizeof en, "Insufficient VRAM: ArtCNN native-res (%ux%u -> internal %ux%u) needs ~%llu MB, only %llu MB free. Scaling stopped without fallback; free VRAM or switch to NIS / FSR1.",
-              cur_in_w, cur_in_h, cur_in_w * 2u, cur_in_h * 2u, (unsigned long long)needed_mb, (unsigned long long)avail_mb);
+              stage_cw, stage_ch, stage_cw * 2u, stage_ch * 2u, (unsigned long long)needed_mb, (unsigned long long)avail_mb);
             emit_engine_notice("error", zh, en);
             g_engine.running = false;
             stage_aborted = true;
             break;
           }
-          artcnn_checked_w = cur_in_w;
-          artcnn_checked_h = cur_in_h;
+          artcnn_checked_w = stage_cw;
+          artcnn_checked_h = stage_ch;
         }
-        bool is_last = (si + 1 == cfg.stages.size());
+        ID3D11ShaderResourceView *art_in = cur_in;
+        uint32_t art_w = cur_in_w, art_h = cur_in_h;
+        if ((stage_cx != 0 || stage_cy != 0 || stage_cw != cur_in_w || stage_ch != cur_in_h) && probe_pipe.ready) {
+          ID3D11ShaderResourceView *cropped = probe_pipe.run_predown(
+            dev.Get(), ctx.Get(), samp.Get(), cur_in, cur_in_w, cur_in_h,
+            stage_cx, stage_cy, stage_cw, stage_ch, stage_cw, stage_ch, work_fmt
+          );
+          if (cropped) { art_in = cropped; art_w = stage_cw; art_h = stage_ch; }
+        }
         float hscale = (use_hdr && wgc_is_fp16) ? max(1.0f, (float)(sdr_white_nits / 80.0)) : 1.0f;
         bool ok = artcnn_pipe.dispatch(
-          dev.Get(), ctx.Get(), cur_in, out_u,
-          cur_in_w, cur_in_h, dst_w, dst_h, st.param_a,
+          dev.Get(), ctx.Get(), art_in, out_u,
+          art_w, art_h, dst_w, dst_h, st.param_a,
           is_last && !used_predown && !beauty_enabled && g_engine.split_on.load(), g_engine.split_pos.load(), hscale,
           0u, 0u
         );
         if (!ok) {
           char zh[320], en[320];
-          snprintf(zh, sizeof zh, "ArtCNN 显存纹理分配失败（%ux%u，约需 %llu MB 显存），已停止缩放（未降级回退）。", cur_in_w, cur_in_h, (unsigned long long)needed_mb);
-          snprintf(en, sizeof en, "ArtCNN VRAM texture allocation failed (%ux%u, ~%llu MB needed); scaling stopped without fallback.", cur_in_w, cur_in_h, (unsigned long long)needed_mb);
+          snprintf(zh, sizeof zh, "ArtCNN 显存纹理分配失败（%ux%u，约需 %llu MB 显存），已停止缩放（未降级回退）。", art_w, art_h, (unsigned long long)needed_mb);
+          snprintf(en, sizeof en, "ArtCNN VRAM texture allocation failed (%ux%u, ~%llu MB needed); scaling stopped without fallback.", art_w, art_h, (unsigned long long)needed_mb);
           emit_engine_notice("error", zh, en);
           g_engine.running = false;
           stage_aborted = true;
           break;
         }
-      } else if (st.kind == "custom" && cs_custom) {
+      } else if (eff_kind == "custom" && cs_custom) {
         D3D11_MAPPED_SUBRESOURCE cm = {};
         if (SUCCEEDED(ctx->Map(cb_custom.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &cm))) {
           CustomConstants cc = { cur_in_w, cur_in_h, dst_w, dst_h, st.param_a, st.param_b, (float)(now_cap * 0.001), 0u };
@@ -5058,14 +5690,17 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
       } else {
         D3D11_MAPPED_SUBRESOURCE cm = {};
         if (SUCCEEDED(ctx->Map(cb.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &cm))) {
-          bool is_last = (si + 1 == cfg.stages.size());
-          uint32_t mode = algo_code_of(st.kind) | ((cfg.fit_mode == "fullscreen") ? 0x100u : 0u);
+          uint32_t mode = algo_code_of(eff_kind) | ((cfg.fit_mode == "fullscreen") ? 0x100u : 0u);
           float sh = st.param_a;
           float s_hscale = (use_hdr && wgc_is_fp16) ? max(1.0f, (float)(sdr_white_nits / 80.0)) : 1.0f;
           ScaleConstants sc = {
             cur_in_w, cur_in_h, dst_w, dst_h, sh,
             g_engine.split_pos.load(), (is_last && !used_predown && !beauty_enabled && g_engine.split_on.load()) ? 1u : 0u, mode,
-            s_hscale, 0u, 0u, 0u
+            s_hscale,
+            stage_cx, stage_cy, stage_cw, stage_ch,
+            (si == 0) ? out_x : 0u, (si == 0) ? out_y : 0u,
+            (si == 0) ? out_w : dst_w, (si == 0) ? out_h : dst_h,
+            0u, 0u, 0u
           };
           memcpy(cm.pData, &sc, sizeof sc);
           ctx->Unmap(cb.Get(), 0);
@@ -5085,6 +5720,7 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
       cur_in = out_s;
       cur_in_w = dst_w;
       cur_in_h = dst_h;
+      stage_cx = 0; stage_cy = 0; stage_cw = dst_w; stage_ch = dst_h;
       final_tex = out_t;
       final_srv = out_s;
       use_ping = !use_ping;
@@ -5096,8 +5732,8 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
       ID3D11ShaderResourceView *mout_s = use_ping ? ping_srv.Get() : pong_srv.Get();
       ID3D11UnorderedAccessView *mout_u = use_ping ? ping_uav.Get() : pong_uav.Get();
       probe_pipe.run_native_merge(
-        ctx.Get(), frame_srv.Get(), final_srv, mout_u,
-        sw, sh, dst_w, dst_h, frame_hscale,
+        ctx.Get(), samp.Get(), frame_srv.Get(), final_srv, mout_u,
+        sw, sh, crop_x, crop_y, crop_w, crop_h, dst_w, dst_h, frame_hscale,
         !beauty_enabled && g_engine.split_on.load(), g_engine.split_pos.load()
       );
       final_tex = mout_t;
@@ -5128,7 +5764,8 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
         use_ping = !use_ping;
       }
     }
-    double t_scale = ps_now_ms() - t1;
+    gpu_scale_timer.end(ctx.Get());
+    double t_scale = (gpu_scale_timer.last_ms > 0.0) ? gpu_scale_timer.last_ms : (ps_now_ms() - t1);
 
     double t_flow = 0.0;
     auto maybe_dump_qa_frame = [&](bool is_synth, float phase, double wall_ms, double dt_ms) {
@@ -5224,15 +5861,19 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
       char row[320];
       snprintf(row, sizeof row,
                "{\"file\":\"%s\",\"kind\":\"%s\",\"phase\":%.3f,\"wall_ms\":%.2f,\"dt_ms\":%.2f,\"src_w\":%u,\"src_h\":%u,\"dst_w\":%u,\"dst_h\":%u,\"beauty_faces\":%u}",
-               fname, is_synth ? "synth" : "real", phase, wall_ms, dt_ms, sw, sh, dst_w, dst_h, last_beauty_faces);
+               fname, is_synth ? "synth" : "real", phase, wall_ms, dt_ms, crop_w, crop_h, dst_w, dst_h, last_beauty_faces);
       sf.meta = row;
       qa_saved.push_back(std::move(sf));
       qa_dump_count++;
     };
 
     auto present_srv_to_swapchain = [&](ID3D11ShaderResourceView *src_s, bool is_synth, float phase) {
+      if (wait_obj && fg_enabled) {
+        MsgWaitForMultipleObjectsEx(1, &wait_obj, 6, QS_ALLINPUT, MWMO_ALERTABLE);
+        pump_thread_messages();
+      }
       ComPtr<ID3D11Texture2D> back;
-      if (present_tex && present_uav && SUCCEEDED(sc1->GetBuffer(0, IID_PPV_ARGS(&back)))) {
+      if (SUCCEEDED(sc1->GetBuffer(0, IID_PPV_ARGS(&back)))) {
         D3D11_MAPPED_SUBRESOURCE hm = {};
         if (SUCCEEDED(ctx->Map(cb_hdr.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &hm))) {
           uint32_t hmode = !use_hdr ? 2u : (wgc_is_fp16 ? 3u : 0u);
@@ -5240,31 +5881,55 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
           memcpy(hm.pData, &hc, sizeof hc);
           ctx->Unmap(cb_hdr.Get(), 0);
         }
-        ctx->CSSetShader(cs_hdr.Get(), nullptr, 0);
-        ctx->CSSetConstantBuffers(0, 1, cb_hdr.GetAddressOf());
-        ctx->CSSetShaderResources(0, 1, &src_s);
-        ctx->CSSetUnorderedAccessViews(0, 1, present_uav.GetAddressOf(), nullptr);
-        ctx->Dispatch((dst_w + 15) / 16, (dst_h + 15) / 16, 1);
-        ID3D11UnorderedAccessView *nu = nullptr;
-        ID3D11ShaderResourceView *ns = nullptr;
-        ctx->CSSetUnorderedAccessViews(0, 1, &nu, nullptr);
-        ctx->CSSetShaderResources(0, 1, &ns);
-        ctx->CopyResource(back.Get(), present_tex.Get());
-        if (!ov_shown && ov) {
-          ShowWindow(ov, SW_SHOWNOACTIVATE);
-          ov_shown = true;
-          ps_tell_json("{\"do\":\"overlay_shown\"}");
+        bool need_qa_copy = (qa_rec_fp != nullptr || !qa_dump_dir.empty());
+        if (need_qa_copy && !present_tex) {
+          mk_rw_tex(dst_w, dst_h, sc_fmt, present_tex, present_srv, present_uav);
         }
-        UINT sync_i = (cfg.sync_mode == "vsync") ? 1u : (cfg.sync_mode == "half" ? 2u : 0u);
-        UINT pflags = (!using_dcomp && sync_i == 0 && cfg.vrr_support && allow_tearing) ? DXGI_PRESENT_ALLOW_TEARING : 0u;
+        if (blit_pipe.ready && !need_qa_copy) {
+          ComPtr<ID3D11RenderTargetView> back_rtv;
+          if (SUCCEEDED(dev->CreateRenderTargetView(back.Get(), nullptr, &back_rtv))) {
+            blit_pipe.draw_to_backbuffer(ctx.Get(), back_rtv.Get(), cb_hdr.Get(), src_s, dst_w, dst_h);
+          }
+        } else if (present_tex && present_uav) {
+          ctx->CSSetShader(cs_hdr.Get(), nullptr, 0);
+          ctx->CSSetConstantBuffers(0, 1, cb_hdr.GetAddressOf());
+          ctx->CSSetShaderResources(0, 1, &src_s);
+          ctx->CSSetUnorderedAccessViews(0, 1, present_uav.GetAddressOf(), nullptr);
+          ctx->Dispatch((dst_w + 15) / 16, (dst_h + 15) / 16, 1);
+          ID3D11UnorderedAccessView *nu = nullptr;
+          ID3D11ShaderResourceView *ns = nullptr;
+          ctx->CSSetUnorderedAccessViews(0, 1, &nu, nullptr);
+          ctx->CSSetShaderResources(0, 1, &ns);
+          ctx->CopyResource(back.Get(), present_tex.Get());
+        }
+        UINT sync_i = 1u;
+        UINT pflags = 0u;
+        if (using_dcomp) {
+          // DComp has no tearing support; always lock to vblank so DWM does not drop/overwrite interval-0 submits.
+          sync_i = (cfg.sync_mode == "half") ? 2u : 1u;
+        } else if ((cfg.sync_mode == "vrr" || cfg.sync_mode == "off") && cfg.vrr_support && allow_tearing) {
+          sync_i = 0u;
+          pflags = DXGI_PRESENT_ALLOW_TEARING;
+        } else {
+          sync_i = (cfg.sync_mode == "half") ? 2u : 1u;
+        }
+        double p_t0 = ps_now_ms();
         HRESULT phr = sc1->Present(sync_i, pflags);
         if (FAILED(phr) && pflags != 0) {
           allow_tearing = FALSE;
-          phr = sc1->Present(sync_i, 0u);
+          sync_i = 1u;
+          phr = sc1->Present(1u, 0u);
         }
+        double p_ms = max(0.0, ps_now_ms() - p_t0);
         if (phr == DXGI_ERROR_DEVICE_REMOVED || phr == DXGI_ERROR_DEVICE_RESET) {
           g_engine.running = false;
         } else if (SUCCEEDED(phr)) {
+          if (!ov_shown && ov) {
+            ShowWindow(ov, SW_SHOWNOACTIVATE);
+            ov_shown = true;
+            ps_tell_json("{\"do\":\"overlay_shown\"}");
+          }
+          ema_present_ms = (ema_present_ms > 0.0) ? (ema_present_ms * 0.8 + p_ms * 0.2) : p_ms;
           out_frames++;
           double now_p = ps_now_ms();
           double dt_p = (prev_present_wall_ms > 0.0) ? (now_p - prev_present_wall_ms) : 0.0;
@@ -5272,116 +5937,195 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
             if (dt_p < min_gap_ms) min_gap_ms = dt_p;
             sum_gap_ms += dt_p;
             gap_count++;
+            gap_ring[gap_ring_pos] = dt_p;
+            gap_ring_pos = (gap_ring_pos + 1) % 64;
+            if (gap_ring_n < 64) gap_ring_n++;
           }
           prev_present_wall_ms = now_p;
           last_present_ms = now_p;
           if (is_synth) total_synth_frames++; else total_real_frames++;
           maybe_dump_qa_frame(is_synth, phase, now_p - loop_start_ms, dt_p);
+        } else {
+          total_dropped_presents++;
         }
       }
     };
 
     if (fg_enabled && !is_idle_passthrough && prev_tex && curr_tex) {
-      ctx->CopyResource(curr_tex.Get(), final_tex);
+      if (final_tex != curr_tex.Get()) {
+        ctx->CopyResource(curr_tex.Get(), final_tex);
+      }
       if (has_prev) {
-        auto pump_wgc_during_fg = [&]() -> bool {
-          if (!wgc_ok || has_stashed || !probe_pipe.ready) return has_stashed;
-          for (int tries = 0; tries < 3; tries++) {
-            ComPtr<ABI::Windows::Graphics::Capture::IDirect3D11CaptureFrame> nh;
-            ComPtr<ID3D11Texture2D> nf;
-            uint32_t nw = 0, nhh = 0;
-            double nts = -1.0;
-            if (!wgc.try_acquire(nh, nf, nw, nhh, &nts) || !nf) break;
-            ComPtr<ID3D11ShaderResourceView> nsrv;
-            if (FAILED(dev->CreateShaderResourceView(nf.Get(), nullptr, &nsrv)) || !nsrv) continue;
-            ProbeResult pr = probe_pipe.analyze(ctx.Get(), nsrv.Get(), nw, nhh, frame_hscale);
-            if (probe_pipe.has_prev_thumb && pr.changed_ratio < 0.010f && pr.mean_diff < 0.0022f) {
-              dup_frames_seen++;
-              continue;
+        auto pump_wgc_async = [&]() -> bool {
+          if (!wgc_ok || has_stashed) return has_stashed;
+          if (pend_wgc.active && pend_wgc.srv) {
+            ProbeResult pr;
+            if (probe_pipe.poll_dedup(ctx.Get(), pend_wgc.probe_slot, pr)) {
+              bool is_dup = (probe_pipe.has_prev_thumb && pr.max_tile_diff < 0.016f && pr.changed_ratio < 0.002f && pr.mean_diff < 0.0018f);
+              if (is_dup) {
+                dup_frames_seen++;
+                pend_wgc.holder.Reset(); pend_wgc.frame.Reset(); pend_wgc.srv.Reset();
+                pend_wgc.active = false;
+              } else {
+                stashed_holder = pend_wgc.holder;
+                stashed_frame = pend_wgc.frame;
+                stashed_srv = pend_wgc.srv;
+                stashed_w = pend_wgc.w;
+                stashed_h = pend_wgc.h;
+                stashed_ts_ms = pend_wgc.ts_ms;
+                stashed_wall_ms = pend_wgc.wall_ms;
+                pend_wgc.holder.Reset(); pend_wgc.frame.Reset(); pend_wgc.srv.Reset();
+                pend_wgc.active = false;
+                has_stashed = true;
+                return true;
+              }
+            } else {
+              return false;
             }
-            stashed_holder = nh;
-            stashed_frame = nf;
-            stashed_srv = nsrv;
-            stashed_w = nw;
-            stashed_h = nhh;
-            stashed_ts_ms = nts;
-            stashed_wall_ms = ps_now_ms();
-            stashed_probe = pr;
-            has_stashed = true;
-            return true;
           }
-          return false;
+          ComPtr<ABI::Windows::Graphics::Capture::IDirect3D11CaptureFrame> nh;
+          ComPtr<ID3D11Texture2D> nf;
+          uint32_t nw = 0, nhh = 0;
+          double nts = -1.0;
+          if (!wgc.try_acquire(nh, nf, nw, nhh, &nts) || !nf) return false;
+          ComPtr<ID3D11ShaderResourceView> nsrv;
+          if (FAILED(dev->CreateShaderResourceView(nf.Get(), nullptr, &nsrv)) || !nsrv) return false;
+          if (probe_pipe.ready) {
+            uint32_t ncx = 0, ncy = 0, ncw = nw, nch = nhh, nox = 0, noy = 0, now2 = dst_w, noh2 = dst_h;
+            RECT ncr = {};
+            compute_crop_and_output_rect(monitor_mode, target, nw, nhh, dst_w, dst_h, cfg, ncx, ncy, ncw, nch, nox, noy, now2, noh2, ncr);
+            int pslot = probe_pipe.submit_dedup(ctx.Get(), nsrv.Get(), nw, nhh, ncx, ncy, ncw, nch, frame_hscale);
+            pend_wgc.holder = nh;
+            pend_wgc.frame = nf;
+            pend_wgc.srv = nsrv;
+            pend_wgc.w = nw;
+            pend_wgc.h = nhh;
+            pend_wgc.ts_ms = nts;
+            pend_wgc.wall_ms = ps_now_ms();
+            pend_wgc.probe_slot = pslot;
+            pend_wgc.active = true;
+            return false;
+          }
+          stashed_holder = nh;
+          stashed_frame = nf;
+          stashed_srv = nsrv;
+          stashed_w = nw;
+          stashed_h = nhh;
+          stashed_ts_ms = nts;
+          stashed_wall_ms = ps_now_ms();
+          has_stashed = true;
+          return true;
         };
 
-        double tf0 = ps_now_ms();
-        float of_hscale = frame_hscale;
-        bool flow_ready = false;
-        if (use_nvofa) {
-          flow_ready = nvofa_pipe.execute_into_flow0(ctx.Get(), prev_srv.Get(), curr_srv.Get(), flow_pipe.flow_uav[0].Get(), flow_pipe.fw, flow_pipe.fh, use_hdr && wgc_is_fp16, false, of_hscale);
-        }
-        if (!flow_ready) {
-          if (flow_pipe.init_shaders(dev.Get(), &g_engine.running, false)) {
-            flow_pipe.ensure_size(dev.Get(), dst_w, dst_h, work_fmt, true, true, flow_pipe.fw, flow_pipe.fh);
-            flow_pipe.run_compute_flow_only(ctx.Get(), prev_srv.Get(), curr_srv.Get(), cfg.fg_hud_protect, of_hscale, true);
-          }
-        }
-        double flow_work_ms = ps_now_ms() - tf0;
+        double src_span = max(3.0, min(100.0, ema_cap_dt));
+        int eff_hz = (cfg.fg_target_fps > 30) ? min(cfg.fg_target_fps, max(60, mon_hz)) : max(60, mon_hz);
+        double disp_dt = 1000.0 / (double)max(60, min(360, eff_hz));
+        bool high_fps_passthrough = (cfg.fg_mode == "adaptive" && src_span <= disp_dt * 1.12);
 
-        double span = max(4.0, min(85.0, ema_cap_dt));
-        double min_step = max(2.0, (1000.0 / (double)max(60, mon_hz)) * 0.78);
-        int total_out = 2;
-        if (cfg.fg_mode == "adaptive") {
-          int eff_hz = (cfg.fg_target_fps > 30) ? min(cfg.fg_target_fps, max(60, mon_hz)) : max(60, mon_hz);
-          double target_dt = 1000.0 / (double)max(60, min(360, eff_hz));
-          int want_out = (int)llround(span / target_dt);
-          total_out = max(2, min(10, want_out));
+        if (high_fps_passthrough) {
+          cont_disp_ms = ps_now_ms() + disp_dt;
+          present_srv_to_swapchain(curr_srv.Get(), false, 1.0f);
         } else {
-          total_out = max(2, min(4, cfg.fg_multiplier));
-        }
-
-        double ideal_step = span / (double)total_out;
-        double lead = min(2.4, ideal_step * 0.55);
-        double anchor = (last_present_ms > 0.0) ? last_present_ms : (now_cap - lead);
-        if (anchor < now_cap - max(lead * 1.8, ideal_step * 1.25)) anchor = now_cap - lead;
-        double deadline = now_cap + max(ideal_step * 0.5, span - lead);
-        double step = (deadline - anchor) / (double)total_out;
-        step = max(min_step, min(ideal_step * 1.03, max(ideal_step * 0.78, step)));
-        double slot_t = anchor;
-
-        for (int k = 1; k < total_out && g_engine.running.load(); k++) {
-          float ph = (float)k / (float)total_out;
-          double ts0 = ps_now_ms();
-          flow_pipe.run_filter_and_synth(ctx.Get(), prev_srv.Get(), curr_srv.Get(), ph, cfg.fg_hud_protect, flow_pipe.synth_uav.Get(), (k == 1) && flow_ready, of_hscale, true);
-          ctx->Flush();
-          flow_work_ms += ps_now_ms() - ts0;
-          pump_wgc_during_fg();
-          slot_t += step;
-          if (slot_t > ps_now_ms() && !(has_stashed && (ps_now_ms() - last_present_ms) >= ideal_step * 0.72)) {
-            qpc_pace_until(slot_t, &hrt);
-            pump_thread_messages();
+          gpu_flow_timer.begin(ctx.Get());
+          double tf0 = ps_now_ms();
+          float of_hscale = frame_hscale;
+          bool flow_ready = false;
+          if (use_nvofa) {
+            flow_ready = nvofa_pipe.execute_into_flow0(ctx.Get(), prev_srv.Get(), curr_srv.Get(), flow_pipe.flow_uav[0].Get(), flow_pipe.fw, flow_pipe.fh, use_hdr && wgc_is_fp16, false, of_hscale);
           }
-          if (!g_engine.running.load() || check_emergency_stop()) { g_engine.running = false; break; }
-          present_srv_to_swapchain(flow_pipe.synth_srv.Get(), true, ph);
-        }
-        if (g_engine.running.load()) {
-          slot_t += step;
-          double min_real_t = last_present_ms + max(min_step * 0.72, ideal_step * 0.55);
-          while (g_engine.running.load() && slot_t > ps_now_ms()) {
-            double cur_t = ps_now_ms();
-            if (cur_t >= min_real_t && pump_wgc_during_fg()) break;
-            double rem = slot_t - cur_t;
-            if (rem <= 0.0) break;
-            if (rem > 1.5) hrt.sleep_us((int64_t)(min(rem - 1.0, 1.2) * 1000.0));
-            else SwitchToThread();
-            pump_thread_messages();
+          if (!flow_ready) {
+            if (flow_pipe.init_shaders(dev.Get(), &g_engine.running, false)) {
+              flow_pipe.ensure_size(dev.Get(), dst_w, dst_h, work_fmt, true, true, flow_pipe.fw, flow_pipe.fh);
+              flow_pipe.run_compute_flow_only(ctx.Get(), prev_srv.Get(), curr_srv.Get(), cfg.fg_hud_protect, of_hscale, true);
+            }
           }
-          if (g_engine.running.load()) present_srv_to_swapchain(curr_srv.Get(), false, 1.0f);
+          double flow_work_ms = ps_now_ms() - tf0;
+
+          bool vrr_tearing_now = (!using_dcomp && (cfg.sync_mode == "vrr" || cfg.sync_mode == "off") && cfg.vrr_support && allow_tearing);
+          double pair_start_ms = (last_present_ms > 0.0 && fabs(now_cap - last_present_ms) < src_span * 1.5) ? last_present_ms : now_cap;
+          double pair_end_ms = pair_start_ms + src_span;
+
+          std::vector<float> phases;
+          double step_dt = disp_dt;
+          if (cfg.fg_mode == "adaptive") {
+            if (cont_disp_ms < pair_start_ms || cont_disp_ms > pair_end_ms + disp_dt) {
+              cont_disp_ms = pair_start_ms + disp_dt;
+            }
+            while (cont_disp_ms < pair_end_ms - disp_dt * 0.35 && phases.size() < 9u) {
+              float ph = (float)((cont_disp_ms - pair_start_ms) / max(1.0, src_span));
+              phases.push_back(max(0.03f, min(0.97f, ph)));
+              cont_disp_ms += disp_dt;
+            }
+          } else {
+            int mult = max(2, min(4, cfg.fg_multiplier));
+            step_dt = max(vrr_tearing_now ? (disp_dt * 0.96) : disp_dt, src_span / (double)mult);
+            for (int k = 1; k < mult; k++) {
+              phases.push_back((float)k / (float)mult);
+            }
+          }
+
+          double slot_t = pair_start_ms;
+          bool first_phase = true;
+          for (size_t pi = 0; pi < phases.size() && g_engine.running.load(); pi++) {
+            pump_wgc_async();
+            double now_chk = ps_now_ms();
+            if (has_stashed && (now_chk >= pair_end_ms - step_dt * 0.45 || now_chk > pair_start_ms + src_span * 1.05)) {
+              break;
+            }
+            float ph = phases[pi];
+            double ts0 = ps_now_ms();
+            flow_pipe.run_filter_and_synth(ctx.Get(), prev_srv.Get(), curr_srv.Get(), ph, cfg.fg_hud_protect, flow_pipe.synth_uav.Get(), first_phase && flow_ready, of_hscale, true);
+            if (first_phase) {
+              gpu_flow_timer.end(ctx.Get());
+              first_phase = false;
+            }
+            ctx->Flush();
+            flow_work_ms += ps_now_ms() - ts0;
+            slot_t += step_dt;
+            if (vrr_tearing_now && slot_t > ps_now_ms()) {
+              while (g_engine.running.load() && slot_t > ps_now_ms()) {
+                pump_wgc_async();
+                double rem = slot_t - ps_now_ms();
+                if (rem <= 0.0) break;
+                if (rem > 1.4) hrt.sleep_us((int64_t)(min(rem - 0.9, 1.0) * 1000.0));
+                else SwitchToThread();
+                pump_thread_messages();
+              }
+            }
+            if (!g_engine.running.load() || check_emergency_stop()) { g_engine.running = false; break; }
+            present_srv_to_swapchain(flow_pipe.synth_srv.Get(), true, ph);
+          }
+          if (first_phase) gpu_flow_timer.end(ctx.Get());
+
+          if (g_engine.running.load()) {
+            slot_t += step_dt;
+            if (vrr_tearing_now && slot_t > ps_now_ms()) {
+              double min_real_t = last_present_ms + step_dt * 0.55;
+              while (g_engine.running.load() && slot_t > ps_now_ms()) {
+                double cur_t = ps_now_ms();
+                if (cur_t >= min_real_t && pump_wgc_async()) break;
+                double rem = slot_t - cur_t;
+                if (rem <= 0.0) break;
+                if (rem > 1.4) hrt.sleep_us((int64_t)(min(rem - 0.9, 1.0) * 1000.0));
+                else SwitchToThread();
+                pump_thread_messages();
+              }
+            }
+            if (g_engine.running.load()) {
+              present_srv_to_swapchain(curr_srv.Get(), false, 1.0f);
+              if (cfg.fg_mode == "adaptive") {
+                if (cont_disp_ms < last_present_ms + disp_dt * 0.25) cont_disp_ms = last_present_ms + disp_dt;
+              }
+            }
+          }
+          t_flow = (gpu_flow_timer.last_ms > 0.0) ? gpu_flow_timer.last_ms : flow_work_ms;
         }
-        t_flow = flow_work_ms;
       } else {
         if (g_engine.running.load()) present_srv_to_swapchain(curr_srv.Get(), false, 1.0f);
       }
-      ctx->CopyResource(prev_tex.Get(), curr_tex.Get());
+      std::swap(prev_tex, curr_tex);
+      std::swap(prev_srv, curr_srv);
+      std::swap(prev_uav, curr_uav);
       has_prev = true;
     } else {
       present_srv_to_swapchain(final_srv, false, 1.0f);
@@ -5396,23 +6140,62 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
     if (total_real_frames == 1 || (out_frames >= 6 && now - last_report >= 200.0) || now - last_report >= 450.0) {
       double dt_s = max(0.05, (now - last_report) * 0.001);
       double cfps = (double)cap_frames / dt_s;
-      double ofps = (double)out_frames / dt_s;
+      double present_fps = (double)out_frames / dt_s;
+
+      DXGI_FRAME_STATISTICS fs = {};
+      if (sc1 && SUCCEEDED(sc1->GetFrameStatistics(&fs))) {
+        if (has_prev_fs && fs.PresentCount > prev_fs.PresentCount &&
+            fs.SyncRefreshCount > prev_fs.SyncRefreshCount &&
+            fs.SyncQPCTime.QuadPart > prev_fs.SyncQPCTime.QuadPart && qpc_freq.QuadPart > 0) {
+          uint64_t dp = (uint64_t)(fs.PresentCount - prev_fs.PresentCount);
+          uint64_t dr = (uint64_t)(fs.SyncRefreshCount - prev_fs.SyncRefreshCount);
+          double dt_qpc = (double)(fs.SyncQPCTime.QuadPart - prev_fs.SyncQPCTime.QuadPart) / (double)qpc_freq.QuadPart;
+          if (dt_qpc > 0.05 && dt_qpc < 5.0) {
+            if (dp > dr) total_dropped_presents += (dp - dr);
+            uint64_t disp_n = (dp < dr) ? dp : dr;
+            displayed_fps = (double)disp_n / dt_qpc;
+          }
+        }
+        prev_fs = fs;
+        has_prev_fs = true;
+      }
+      double reported_ofps = (displayed_fps > 1.0) ? displayed_fps : present_fps;
       double vram_est = (fg_enabled ? 54.0 : 28.0) * (use_hdr ? 1.6 : 1.0);
       double avg_g = gap_count > 0 ? (sum_gap_ms / (double)gap_count) : 0.0;
       double min_g = gap_count > 0 ? min_gap_ms : 0.0;
+      double p95_g = avg_g;
+      if (gap_ring_n >= 4) {
+        double tmp[64];
+        for (int gi = 0; gi < gap_ring_n; gi++) tmp[gi] = gap_ring[gi];
+        std::sort(tmp, tmp + gap_ring_n);
+        int idx95 = min(gap_ring_n - 1, (int)((double)gap_ring_n * 0.95));
+        p95_g = tmp[idx95];
+      }
       std::string live_tag = active_cap_tag;
-      if (used_predown) live_tag += (eff_res_tier == 2) ? " · Restored 720p→4K" : " · Restored 1080p→4K";
+      if (used_predown) {
+        live_tag += (manual_restore_tier == 2) ? " · Manual 720p→4K" : " · Manual 1080p→4K";
+      } else if (last_algo_in_w == dst_w && last_algo_in_h == dst_h) {
+        live_tag += " · 1:1 Sharpen";
+      }
       if (dup_frames_seen >= 4) live_tag += " · Dedup";
-      char jbuf[896];
+      char jbuf[1152];
       snprintf(jbuf, sizeof jbuf,
-               "{\"do\":\"telemetry\",\"active\":true,\"src_w\":%u,\"src_h\":%u,\"dst_w\":%u,\"dst_h\":%u,"
-               "\"capture_fps\":%.1f,\"output_fps\":%.1f,\"frame_time_ms\":%.2f,\"capture_ms\":%.2f,"
-               "\"upscale_ms\":%.2f,\"flow_ms\":%.2f,\"present_ms\":0.10,\"vram_mb\":%.1f,\"mpo\":true,\"hdr\":%s,\"dropped\":0,"
-               "\"synth_frames\":%llu,\"real_frames\":%llu,\"min_gap_ms\":%.2f,\"avg_gap_ms\":%.2f,\"beauty_faces\":%u,\"dups\":%llu,\"eff_tier\":%d,\"backend\":\"%s · %s\"}",
-               sw, sh, dst_w, dst_h, cfps, ofps, ofps > 0.1 ? 1000.0 / ofps : 0.0, t_cap, t_scale, t_flow, vram_est,
-               use_hdr ? "true" : "false",
-               (unsigned long long)total_synth_frames, (unsigned long long)total_real_frames, min_g, avg_g, last_beauty_faces,
-               (unsigned long long)dup_frames_seen, eff_res_tier,
+               "{\"do\":\"telemetry\",\"active\":true,\"src_w\":%u,\"src_h\":%u,\"algo_in_w\":%u,\"algo_in_h\":%u,\"dst_w\":%u,\"dst_h\":%u,"
+               "\"capture_fps\":%.1f,\"output_fps\":%.1f,\"present_fps\":%.1f,\"displayed_fps\":%.1f,"
+               "\"frame_time_ms\":%.2f,\"capture_ms\":%.2f,\"upscale_ms\":%.2f,\"flow_ms\":%.2f,\"present_ms\":%.2f,"
+               "\"vram_mb\":%.1f,\"mpo\":%s,\"hdr\":%s,\"dropped\":%llu,\"present_mode\":\"%s\","
+               "\"flow_w\":%u,\"flow_h\":%u,\"synth_frames\":%llu,\"real_frames\":%llu,"
+               "\"min_gap_ms\":%.2f,\"avg_gap_ms\":%.2f,\"p95_gap_ms\":%.2f,\"beauty_faces\":%u,\"dups\":%llu,\"eff_tier\":%d,\"backend\":\"%s · %s\"}",
+               last_crop_w, last_crop_h, last_algo_in_w, last_algo_in_h, dst_w, dst_h,
+               cfps, reported_ofps, present_fps, displayed_fps,
+               reported_ofps > 0.1 ? 1000.0 / reported_ofps : 0.0, t_cap, t_scale, t_flow, ema_present_ms,
+               vram_est, (!using_dcomp && allow_tearing) ? "true" : "false", use_hdr ? "true" : "false",
+               (unsigned long long)total_dropped_presents, pres_mode_str,
+               fg_enabled ? (use_nvofa ? nvofa_pipe.grid_w : flow_pipe.fw) : 0u,
+               fg_enabled ? (use_nvofa ? nvofa_pipe.grid_h : flow_pipe.fh) : 0u,
+               (unsigned long long)total_synth_frames, (unsigned long long)total_real_frames,
+               min_g, avg_g, p95_g, last_beauty_faces,
+               (unsigned long long)dup_frames_seen, manual_restore_tier,
                live_tag.c_str(), gpu_name.c_str());
       {
         std::lock_guard<std::mutex> lk(g_engine.telemetry_mu);
@@ -5806,6 +6589,106 @@ extern "C" moonbit_bytes_t ps_engine_compile_custom_shader(moonbit_bytes_t path_
              iw, ih, faces.size(), faces.empty() ? 0 : faces[0].lm_count,
              tracker.using_dml ? "true" : "false", json_escape(tracker.provider_name).c_str(),
              det_ms, lm_ms, gpu_ms, skin_diff, json_escape(gname).c_str());
+    return make_mb_bytes(buf, strlen(buf));
+  }
+  if (inp == "__v10_self_test__") {
+    FrameProbePipeline pp;
+    PresentBlitPipeline bp;
+    bool probe_ok = pp.init(dev.Get());
+    bool blit_ok = bp.init(dev.Get());
+    const uint32_t tw = 256u, th = 256u;
+    std::vector<uint8_t> imgA((size_t)tw * th * 4, 0), imgB((size_t)tw * th * 4, 0);
+    for (size_t i = 0; i < (size_t)tw * th; i++) {
+      imgA[i * 4 + 0] = 128; imgA[i * 4 + 1] = 64; imgA[i * 4 + 2] = 32; imgA[i * 4 + 3] = 255;
+      imgB[i * 4 + 0] = 128; imgB[i * 4 + 1] = 64; imgB[i * 4 + 2] = 32; imgB[i * 4 + 3] = 255;
+    }
+    for (uint32_t y = 224; y < 256; y++) {
+      for (uint32_t x = 224; x < 256; x++) {
+        size_t p = ((size_t)y * tw + x) * 4;
+        imgB[p + 0] = 250; imgB[p + 1] = 240; imgB[p + 2] = 230; imgB[p + 3] = 255;
+      }
+    }
+    D3D11_TEXTURE2D_DESC td = {};
+    td.Width = tw; td.Height = th; td.MipLevels = 1; td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_R8G8B8A8_UNORM; td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT; td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    D3D11_SUBRESOURCE_DATA sdA = { imgA.data(), tw * 4, 0 };
+    D3D11_SUBRESOURCE_DATA sdB = { imgB.data(), tw * 4, 0 };
+    ComPtr<ID3D11Texture2D> tA, tB, tOut, tRt, tRtStg;
+    ComPtr<ID3D11ShaderResourceView> sA, sB;
+    ComPtr<ID3D11UnorderedAccessView> uOut;
+    ComPtr<ID3D11RenderTargetView> rtv;
+    bool tex_ok = SUCCEEDED(dev->CreateTexture2D(&td, &sdA, &tA)) &&
+                  SUCCEEDED(dev->CreateTexture2D(&td, &sdB, &tB)) &&
+                  SUCCEEDED(dev->CreateShaderResourceView(tA.Get(), nullptr, &sA)) &&
+                  SUCCEEDED(dev->CreateShaderResourceView(tB.Get(), nullptr, &sB));
+    td.BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE;
+    tex_ok = tex_ok && SUCCEEDED(dev->CreateTexture2D(&td, nullptr, &tOut)) &&
+             SUCCEEDED(dev->CreateUnorderedAccessView(tOut.Get(), nullptr, &uOut));
+    D3D11_TEXTURE2D_DESC rtd = td;
+    rtd.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    rtd.BindFlags = D3D11_BIND_RENDER_TARGET;
+    tex_ok = tex_ok && SUCCEEDED(dev->CreateTexture2D(&rtd, nullptr, &tRt)) &&
+             SUCCEEDED(dev->CreateRenderTargetView(tRt.Get(), nullptr, &rtv));
+    rtd.Usage = D3D11_USAGE_STAGING; rtd.BindFlags = 0; rtd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    tex_ok = tex_ok && SUCCEEDED(dev->CreateTexture2D(&rtd, nullptr, &tRtStg));
+
+    float same_max = -1.0f, diff_max = -1.0f, blit_r = -1.0f;
+    bool predown_ok = false, merge_ok = false;
+    if (probe_ok && blit_ok && tex_ok) {
+      auto poll_sync = [&](int slot, ProbeResult &pr) {
+        ctx->Flush();
+        double t0 = ps_now_ms();
+        while (ps_now_ms() - t0 < 200.0) {
+          if (pp.poll_dedup(ctx.Get(), slot, pr)) return true;
+          SwitchToThread();
+        }
+        return false;
+      };
+      pp.submit_dedup(ctx.Get(), sA.Get(), tw, th, 0, 0, tw, th, 1.0f);
+      pp.accept_thumb(ctx.Get());
+      ProbeResult pr_same, pr_diff;
+      int sl1 = pp.submit_dedup(ctx.Get(), sA.Get(), tw, th, 0, 0, tw, th, 1.0f);
+      if (poll_sync(sl1, pr_same)) same_max = pr_same.max_tile_diff;
+      int sl2 = pp.submit_dedup(ctx.Get(), sB.Get(), tw, th, 0, 0, tw, th, 1.0f);
+      if (poll_sync(sl2, pr_diff)) diff_max = pr_diff.max_tile_diff;
+
+      ID3D11ShaderResourceView *ds = pp.run_predown(dev.Get(), ctx.Get(), samp.Get(), sA.Get(), tw, th, 16, 16, 224, 224, 128, 128, DXGI_FORMAT_R8G8B8A8_UNORM);
+      predown_ok = (ds != nullptr);
+      pp.run_native_merge(ctx.Get(), samp.Get(), sA.Get(), sB.Get(), uOut.Get(), tw, th, 16, 16, 224, 224, tw, th, 1.0f, false, 0.5f);
+      merge_ok = true;
+
+      D3D11_MAPPED_SUBRESOURCE hm = {};
+      if (SUCCEEDED(ctx->Map(cb_h.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &hm))) {
+        HdrConstants hc = { tw, th, 0u, 3.0f };
+        memcpy(hm.pData, &hc, sizeof hc);
+        ctx->Unmap(cb_h.Get(), 0);
+      }
+      bp.draw_to_backbuffer(ctx.Get(), rtv.Get(), cb_h.Get(), sA.Get(), tw, th);
+      ctx->CopyResource(tRtStg.Get(), tRt.Get());
+      D3D11_MAPPED_SUBRESOURCE sm = {};
+      if (SUCCEEDED(ctx->Map(tRtStg.Get(), 0, D3D11_MAP_READ, 0, &sm))) {
+        const uint16_t *hp = (const uint16_t *)sm.pData;
+        blit_r = half_bits_to_float(hp[0]);
+        ctx->Unmap(tRtStg.Get(), 0);
+      }
+    }
+    bool mon_hdr = false;
+    HMONITOR m0 = select_monitor_by_index(0);
+    double white_nits = query_sdr_white_nits(mon_hdr, m0);
+    bool all_ok = probe_ok && blit_ok && tex_ok && predown_ok && merge_ok &&
+                  same_max >= 0.0f && same_max < 0.005f &&
+                  diff_max > 0.30f && blit_r > 0.60f && blit_r < 0.70f;
+    char buf[1024];
+    snprintf(buf, sizeof buf,
+             "{\"ok\":%s,\"probe\":%s,\"blit\":%s,\"predown\":%s,\"merge\":%s,"
+             "\"dedup_same_max\":%.4f,\"dedup_diff_max\":%.4f,\"hdr_blit_r\":%.4f,"
+             "\"mon0_hdr\":%s,\"mon0_white_nits\":%.1f,\"gpu\":\"%s\"}",
+             all_ok ? "true" : "false",
+             probe_ok ? "true" : "false", blit_ok ? "true" : "false",
+             predown_ok ? "true" : "false", merge_ok ? "true" : "false",
+             same_max, diff_max, blit_r,
+             mon_hdr ? "true" : "false", white_nits, json_escape(gname).c_str());
     return make_mb_bytes(buf, strlen(buf));
   }
   double ms = 0.0;

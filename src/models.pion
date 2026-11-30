@@ -21,6 +21,7 @@ pub struct ScalingProfile {
   pub scaling_mode : String
   pub fit_mode : String
   pub scale_factor : Double
+  pub content_restore : String
   pub windowed_mode : Bool
   pub resize_before : Bool
   pub stages : Array[PipelineStage]
@@ -101,19 +102,27 @@ pub struct EngineTelemetry {
   pub target_exe : String
   pub src_w : Int
   pub src_h : Int
+  pub algo_in_w : Int
+  pub algo_in_h : Int
   pub dst_w : Int
   pub dst_h : Int
   pub capture_fps : Double
   pub output_fps : Double
+  pub present_fps : Double
+  pub displayed_fps : Double
   pub frame_time_ms : Double
   pub capture_ms : Double
   pub upscale_ms : Double
   pub flow_ms : Double
   pub present_ms : Double
+  pub p95_gap_ms : Double
+  pub flow_w : Int
+  pub flow_h : Int
   pub vram_mb : Double
   pub mpo_active : Bool
   pub hdr_active : Bool
   pub dropped_frames : Int
+  pub present_mode : String
   pub backend_name : String
   pub error : String
 }
@@ -178,19 +187,27 @@ fn empty_telemetry() -> EngineTelemetry {
     target_exe: "",
     src_w: 0,
     src_h: 0,
+    algo_in_w: 0,
+    algo_in_h: 0,
     dst_w: 0,
     dst_h: 0,
     capture_fps: 0.0,
     output_fps: 0.0,
+    present_fps: 0.0,
+    displayed_fps: 0.0,
     frame_time_ms: 0.0,
     capture_ms: 0.0,
     upscale_ms: 0.0,
     flow_ms: 0.0,
     present_ms: 0.0,
+    p95_gap_ms: 0.0,
+    flow_w: 0,
+    flow_h: 0,
     vram_mb: 0.0,
     mpo_active: false,
     hdr_active: false,
     dropped_frames: 0,
+    present_mode: "",
     backend_name: "Idle (0 MB VRAM)",
     error: "",
   }
@@ -371,7 +388,7 @@ fn profile_to_json_with_delay(p : ScalingProfile, delay_ms : Int) -> String {
   sb.write_string("\"match_exe\":\"\{json_esc(p.match_exe)}\",\"match_title\":\"\{json_esc(p.match_title)}\",")
   sb.write_string("\"auto_scale\":\{p.auto_scale},\"auto_delay_ms\":\{p.auto_delay_ms},")
   sb.write_string("\"scaling_mode\":\"\{json_esc(p.scaling_mode)}\",\"fit_mode\":\"\{json_esc(p.fit_mode)}\",")
-  sb.write_string("\"scale_factor\":\{p.scale_factor},\"windowed_mode\":\{p.windowed_mode},\"resize_before\":\{p.resize_before},")
+  sb.write_string("\"scale_factor\":\{p.scale_factor},\"content_restore\":\"\{json_esc(p.content_restore)}\",\"windowed_mode\":\{p.windowed_mode},\"resize_before\":\{p.resize_before},")
   sb.write_string("\"stages\":[")
   let mut i = 0
   while i < p.stages.length() {
@@ -426,6 +443,7 @@ fn parse_profile_obj(o : json::JsonObject) -> ScalingProfile {
     scaling_mode: jstr(o, "scaling_mode", "auto"),
     fit_mode: jstr(o, "fit_mode", "aspect"),
     scale_factor: jnum(o, "scale_factor", 1.5),
+    content_restore: jstr(o, "content_restore", "off"),
     windowed_mode: jbool(o, "windowed_mode", false),
     resize_before: jbool(o, "resize_before", false),
     stages,
@@ -433,7 +451,7 @@ fn parse_profile_obj(o : json::JsonObject) -> ScalingProfile {
     fg_mode: jstr(o, "fg_mode", "fixed"),
     fg_multiplier: jint(o, "fg_multiplier", 2),
     fg_target_fps: jint(o, "fg_target_fps", 240),
-    fg_flow_scale: jint(o, "fg_flow_scale", 75),
+    fg_flow_scale: jint(o, "fg_flow_scale", 50),
     fg_quality: jstr(o, "fg_quality", "balanced"),
     fg_hud_protect: jbool(o, "fg_hud_protect", true),
     capture_api: jstr(o, "capture_api", "wgc"),
@@ -577,25 +595,36 @@ fn parse_displays_json(raw : String) -> Array[DisplayOutputInfo] {
 }
 
 fn parse_telemetry_obj(o : json::JsonObject) -> EngineTelemetry {
+  let out_fps = jnum(o, "output_fps", 0.0)
+  let sw = jint(o, "src_w", 0)
+  let sh = jint(o, "src_h", 0)
   EngineTelemetry::{
     active: jbool(o, "active", false),
     target_title: jstr(o, "target_title", ""),
     target_exe: jstr(o, "target_exe", ""),
-    src_w: jint(o, "src_w", 0),
-    src_h: jint(o, "src_h", 0),
+    src_w: sw,
+    src_h: sh,
+    algo_in_w: jint(o, "algo_in_w", sw),
+    algo_in_h: jint(o, "algo_in_h", sh),
     dst_w: jint(o, "dst_w", 0),
     dst_h: jint(o, "dst_h", 0),
     capture_fps: jnum(o, "capture_fps", 0.0),
-    output_fps: jnum(o, "output_fps", 0.0),
+    output_fps: out_fps,
+    present_fps: jnum(o, "present_fps", out_fps),
+    displayed_fps: jnum(o, "displayed_fps", out_fps),
     frame_time_ms: jnum(o, "frame_time_ms", 0.0),
     capture_ms: jnum(o, "capture_ms", 0.0),
     upscale_ms: jnum(o, "upscale_ms", 0.0),
     flow_ms: jnum(o, "flow_ms", 0.0),
     present_ms: jnum(o, "present_ms", 0.0),
+    p95_gap_ms: jnum(o, "p95_gap_ms", 0.0),
+    flow_w: jint(o, "flow_w", 0),
+    flow_h: jint(o, "flow_h", 0),
     vram_mb: jnum(o, "vram_mb", 0.0),
     mpo_active: jbool(o, "mpo", false),
     hdr_active: jbool(o, "hdr", false),
     dropped_frames: jint(o, "dropped", 0),
+    present_mode: jstr(o, "present_mode", ""),
     backend_name: jstr(o, "backend", "Idle"),
     error: jstr(o, "error", ""),
   }

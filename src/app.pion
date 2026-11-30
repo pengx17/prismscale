@@ -1188,21 +1188,67 @@ fn build_pipeline_tab(parent : view::View) -> Unit {
 
       build_form_row_live(
         group,
-        fn() { tr("窗口化呈现", "Windowed presentation") },
-        fn() { tr("在可移动的无边框窗口中缩放，不独占整块屏幕", "Scale inside a movable borderless frame instead of taking the entire display") },
+        fn() { tr("自定义倍率", "Custom scale factor") },
+        fn() { tr("缩放模式设为「自定义」时生效（1.2× – 4.0×）", "Applied when Scaling mode is Custom (1.2x – 4.0x)") },
         true,
         fn(right) {
-          let _ = build_flat_toggle(
+          let _ = right.box(fn(vlbl) {
+            let _ = vlbl
+            .width(view::Live::Is(Some(40.0)))
+            .words(
+              view::Live::By(fn() {
+                let _ = profiles_ver.get()
+                let _ = selected_profile_id.get()
+                "\{fmt_1dp(selected_profile().scale_factor)}×"
+              }),
+              look=view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 600, line: 16.0, wrap: false },
+            )
+            .ink(view::Live::By(fn() { lg::surface().ink }))
+          })
+          let _ = right.box(fn(sw) {
+            let _ = sw.width(view::Live::Is(Some(132.0)))
+            let _ = build_flat_slider(
+              sw,
+              fn() {
+                let _ = profiles_ver.get()
+                let _ = selected_profile_id.get()
+                selected_profile().scale_factor
+              },
+              fn(v) {
+                update_selected_profile(fn(p) { ScalingProfile::{ ..p, scale_factor: v } })
+              },
+              fn() { tr("自定义倍率", "Custom scale factor") },
+              least=1.2,
+              most=4.0,
+              step=0.1,
+            )
+          })
+        },
+      )
+
+      build_form_row_live(
+        group,
+        fn() { tr("低清全屏还原", "Stretched video restore") },
+        fn() { tr("仅当整屏捕获已被拉伸全屏的 720p/1080p 视频时手动开启；原生 4K 务必保持关闭", "Manual pre-downscale only for stretched 720p/1080p full-display video; keep Off for native 4K") },
+        true,
+        fn(right) {
+          let _ = build_flat_segmented(
             right,
+            fn() { [tr("关", "Off"), "1080p", "720p"] },
             fn() {
               let _ = profiles_ver.get()
               let _ = selected_profile_id.get()
-              selected_profile().windowed_mode
+              let m = selected_profile().content_restore
+              if m == "1080p" { 1 } else if m == "720p" { 2 } else { 0 }
             },
-            fn(on) {
-              update_selected_profile(fn(p) { ScalingProfile::{ ..p, windowed_mode: on } })
+            fn(idx) {
+              update_selected_profile(fn(p) {
+                let m = if idx == 1 { "1080p" } else if idx == 2 { "720p" } else { "off" }
+                ScalingProfile::{ ..p, content_restore: m }
+              })
             },
-            fn() { tr("窗口化呈现", "Windowed mode") },
+            width=196.0,
+            height=28.0,
           )
         },
       )
@@ -1883,12 +1929,38 @@ fn build_capture_display_tab(parent : view::View) -> Unit {
         fn(g) { "gpu-\{g.index}-\{g.name}" },
         fn(slot, g_sig) {
           let g = g_sig.untracked()
+          let gi = g.index
           let _ = slot.box(fn(row) {
             let _ = row
             .row(view::Live::Is(true))
+            .padding(view::Live::Is((10.0, 7.0, 10.0, 7.0)))
             .gap(view::Live::Is(10.0))
+            .radius(view::Live::Is(8.0))
             .lines_up(view::Live::Is(Some(view::Along::Middle)))
+            .presses(view::Live::Is(true))
+            .cursor(view::Live::Is(Some(view::Cursor::Hand)))
+            .says(view::Live::Is(Some(view::said(view::Role::Button, label="GPU #\{gi}: \{g.name}"))))
+            .ground(view::Live::By(fn() {
+              let _ = profiles_ver.get()
+              let _ = selected_profile_id.get()
+              if selected_profile().gpu_index == gi { accent_blue_soft() } else if row.pointed() { v2_sunken() } else { 0x00000000L }
+            }))
+            .on_press(fn() {
+              update_selected_profile(fn(p) { ScalingProfile::{ ..p, gpu_index: gi } })
+            })
 
+            let _ = row.box(fn(dot) {
+              let _ = dot
+              .width(view::Live::Is(Some(7.0)))
+              .height(view::Live::Is(Some(7.0)))
+              .radius(view::Live::Is(3.5))
+              .shrink(view::Live::Is(0.0))
+              .ground(view::Live::By(fn() {
+                let _ = profiles_ver.get()
+                let _ = selected_profile_id.get()
+                if selected_profile().gpu_index == gi { accent_blue() } else { v2_ink3() }
+              }))
+            })
             let _ = row.box(fn(name) {
               let _ = name
               .grow(view::Live::Is(1.0))
@@ -1900,6 +1972,7 @@ fn build_capture_display_tab(parent : view::View) -> Unit {
             })
             let _ = row.box(fn(meta) {
               let _ = meta
+              .shrink(view::Live::Is(0.0))
               .words(
                 view::Live::Is("\{g.vram_mb} MB · \{if g.supports_nofa { "NVOFA Ready" } else if g.supports_metalfx { "MetalFX Ready" } else { "Compute OF" }}"),
                 look=view::WordsLook::{ ..view::words_plain, size: 11.5, weight: 500, line: 15.0, wrap: false },
@@ -1920,12 +1993,38 @@ fn build_capture_display_tab(parent : view::View) -> Unit {
         fn(d) { "disp-\{d.index}-\{d.width}x\{d.height}" },
         fn(slot, d_sig) {
           let d = d_sig.untracked()
+          let di = d.index
           let _ = slot.box(fn(row) {
             let _ = row
             .row(view::Live::Is(true))
+            .padding(view::Live::Is((10.0, 7.0, 10.0, 7.0)))
             .gap(view::Live::Is(10.0))
+            .radius(view::Live::Is(8.0))
             .lines_up(view::Live::Is(Some(view::Along::Middle)))
+            .presses(view::Live::Is(true))
+            .cursor(view::Live::Is(Some(view::Cursor::Hand)))
+            .says(view::Live::Is(Some(view::said(view::Role::Button, label="Display #\{di}: \{d.name}"))))
+            .ground(view::Live::By(fn() {
+              let _ = profiles_ver.get()
+              let _ = selected_profile_id.get()
+              if selected_profile().display_index == di { accent_blue_soft() } else if row.pointed() { v2_sunken() } else { 0x00000000L }
+            }))
+            .on_press(fn() {
+              update_selected_profile(fn(p) { ScalingProfile::{ ..p, display_index: di } })
+            })
 
+            let _ = row.box(fn(dot) {
+              let _ = dot
+              .width(view::Live::Is(Some(7.0)))
+              .height(view::Live::Is(Some(7.0)))
+              .radius(view::Live::Is(3.5))
+              .shrink(view::Live::Is(0.0))
+              .ground(view::Live::By(fn() {
+                let _ = profiles_ver.get()
+                let _ = selected_profile_id.get()
+                if selected_profile().display_index == di { accent_blue() } else { v2_ink3() }
+              }))
+            })
             let _ = row.box(fn(name) {
               let _ = name
               .grow(view::Live::Is(1.0))
@@ -1937,6 +2036,7 @@ fn build_capture_display_tab(parent : view::View) -> Unit {
             })
             let _ = row.box(fn(meta) {
               let _ = meta
+              .shrink(view::Live::Is(0.0))
               .words(
                 view::Live::Is("\{d.width}×\{d.height} @ \{d.refresh_hz}Hz\{if d.hdr_active { " · HDR" } else { " · SDR" }}"),
                 look=view::WordsLook::{ ..view::words_plain, size: 11.5, weight: 500, line: 15.0, wrap: false },
@@ -4343,11 +4443,13 @@ fn build_v2_bottom_bar(parent : view::View) -> Unit {
               let c = countdown_secs.get()
               if c > 0 {
                 tr("即将开启 · \{c} 秒后生效", "Starting in \{c}s...")
-              } else if scaling_active.get() && t.active && t.capture_fps > 0.5 {
-                let vram_s = if t.vram_mb > 0.5 { tr(" · 显存 \{t.vram_mb.to_int()} MB", " · VRAM \{t.vram_mb.to_int()} MB") } else { "" }
-                tr("增强生效中 · \{t.capture_fps.to_int()} → \{t.output_fps.to_int()} FPS\{vram_s}", "Active · \{t.capture_fps.to_int()} → \{t.output_fps.to_int()} FPS\{vram_s}")
+              } else if scaling_active.get() && t.active && (t.capture_fps > 0.5 || t.output_fps > 0.5) {
+                let pm_s = if t.present_mode != "" { " · \{t.present_mode}" } else { "" }
+                let drop_s = if t.dropped_frames > 0 { tr(" · 掉帧 \{t.dropped_frames}", " · Drop \{t.dropped_frames}") } else { "" }
+                let vram_s = if t.vram_mb > 0.5 { tr(" · \{t.vram_mb.to_int()} MB", " · \{t.vram_mb.to_int()} MB") } else { "" }
+                tr("增强生效中 · \{t.capture_fps.to_int()} → \{t.output_fps.to_int()} FPS\{pm_s}\{drop_s}\{vram_s}", "Active · \{t.capture_fps.to_int()} → \{t.output_fps.to_int()} FPS\{pm_s}\{drop_s}\{vram_s}")
               } else if scaling_active.get() {
-                tr("增强生效中", "Active")
+                tr("正在初始化捕获...", "Initializing capture...")
               } else {
                 tr("待机 · 以下效果同时叠加", "Idle · Effects stack simultaneously")
               }

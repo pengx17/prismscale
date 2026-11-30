@@ -333,8 +333,7 @@ fn start_scaling_now(instant : Bool) -> Unit {
       countdown_secs.set(0)
       scaling_active.set(true)
       ps_set_tray_active(1)
-      banner_text.set("")
-      if p.draw_hud { show_hud_window() }
+      banner_text.set(tr_now("正在初始化画面捕获，等待首帧呈现...", "Initializing capture, waiting for first frame..."))
     }
   } else {
     let hk = hotkey_label.untracked()
@@ -496,10 +495,10 @@ fn handle_native_message(payload : String) -> Unit {
       if secs > 0 {
         banner_text.set(tr_now("请切到目标游戏或视频窗口 — \{secs} 秒后自动开启...", "Switch to your game or video window — scaling starts in \{secs}s..."))
       } else {
-        banner_text.set("")
+        banner_level.set("info")
+        banner_text.set(tr_now("正在初始化画面捕获，等待首帧呈现...", "Initializing capture, waiting for first frame..."))
         scaling_active.set(true)
         ps_set_tray_active(1)
-        if selected_profile().draw_hud { show_hud_window() }
         sync_tray_menu()
       }
       ps_invalidate(0)
@@ -509,16 +508,26 @@ fn handle_native_message(payload : String) -> Unit {
       if wid == hud_wid.v { hide_hud_window() }
     }
     "overlay_shown" => {
+      if banner_level.untracked() == "info" {
+        banner_text.set("")
+      }
       if selected_profile().draw_hud {
         show_hud_window()
         if hud_wid.v > 0 { ps_raise_hud(hud_wid.v) }
       }
+      ps_invalidate(0)
     }
     "telemetry" => {
       let t = parse_telemetry_obj(o)
       telemetry_ref.v = t
       countdown_secs.set(0)
       scaling_active.set(t.active)
+      if t.active && banner_level.untracked() == "info" {
+        let cur_b = banner_text.untracked()
+        if cur_b.contains("正在初始化") || cur_b.contains("Initializing capture") {
+          banner_text.set("")
+        }
+      }
       telemetry_ver.set(telemetry_ver.untracked() + 1)
       if t.frame_time_ms > 0.0 {
         push_frametime_sample(t.frame_time_ms)
@@ -589,19 +598,27 @@ fn seed_live_demo_telemetry() -> Unit {
     target_exe: "eldenring.exe",
     src_w: 1920,
     src_h: 1080,
+    algo_in_w: 1920,
+    algo_in_h: 1080,
     dst_w: 3840,
     dst_h: 2160,
     capture_fps: 120.0,
     output_fps: 240.0,
+    present_fps: 240.0,
+    displayed_fps: 240.0,
     frame_time_ms: 4.16,
     capture_ms: 0.14,
     upscale_ms: 0.34,
     flow_ms: 0.42,
     present_ms: 0.11,
+    p95_gap_ms: 4.35,
+    flow_w: 960,
+    flow_h: 540,
     vram_mb: 38.4,
     mpo_active: true,
     hdr_active: true,
     dropped_frames: 0,
+    present_mode: "HWND-VRR",
     backend_name: gpu_backend_label.untracked(),
     error: "",
   }

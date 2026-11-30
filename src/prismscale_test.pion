@@ -108,10 +108,22 @@ test "phase 2 capabilities, fg benchmark json, and custom shader stage roundtrip
   debug_assert(fg_items[1].hud_psnr_db > 50.0, "hud protected psnr high")
 
   let custom_st = PipelineStage::{ id: "c1", kind: "custom", enabled: true, param_a: 0.7, param_b: 0.0, custom_path: "shaders/prism_vibrance_scanline.hlsl" }
-  let prof = ScalingProfile::{ ..default_profiles()[0], stages: [custom_st] }
+  let prof = ScalingProfile::{ ..default_profiles()[0], stages: [custom_st], content_restore: "1080p", gpu_index: 1, display_index: 1 }
   let rt = parse_profiles_json(profiles_to_json([prof]))
   debug_assert(rt.length() == 1 && rt[0].stages[0].kind == "custom", "custom stage kind preserved")
   debug_assert(rt[0].stages[0].custom_path == "shaders/prism_vibrance_scanline.hlsl", "custom path preserved")
+  debug_assert(rt[0].content_restore == "1080p", "content_restore roundtrip")
+  debug_assert(rt[0].gpu_index == 1 && rt[0].display_index == 1, "gpu/display index roundtrip")
+
+  let tel_raw = "{\"active\":true,\"src_w\":1920,\"src_h\":1080,\"algo_in_w\":1920,\"algo_in_h\":1080,\"dst_w\":3840,\"dst_h\":2160,\"capture_fps\":60.0,\"output_fps\":120.0,\"present_fps\":120.2,\"displayed_fps\":119.8,\"p95_gap_ms\":8.5,\"flow_w\":960,\"flow_h\":540,\"dropped\":2,\"present_mode\":\"HWND-VRR\"}"
+  match json_of(tel_raw) {
+    Some(json::Json::Object(to)) => {
+      let tel = parse_telemetry_obj(to)
+      debug_assert(tel.algo_in_w == 1920 && tel.flow_w == 960 && tel.dropped_frames == 2, "v10 telemetry fields")
+      debug_assert(tel.present_mode == "HWND-VRR" && tel.displayed_fps > 119.0 && tel.p95_gap_ms > 8.0, "v10 telemetry timing")
+    }
+    _ => debug_assert(false, "telemetry json parse")
+  }
 }
 
 test "floating telemetry hud has zero nested glass" {

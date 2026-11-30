@@ -232,6 +232,8 @@ int32_t ps_start(void) {
     }
     if (RegisterHotKey(tray_hwnd, PS_HOTKEY_ID, MOD_CONTROL | MOD_ALT, 'S')) {
       hotkey_on = 1;
+    } else {
+      ps_tell_json("{\"do\":\"engine_notice\",\"level\":\"warn\",\"msg_zh\":\"全局快捷键 Ctrl+Alt+S 注册失败（可能被其他软件占用），仍可通过界面按钮或托盘开启缩放。\",\"msg_en\":\"Global hotkey Ctrl+Alt+S could not be registered (already in use); use the Start button or tray menu.\"}");
     }
   }
   HWND main_h = (HWND)mb_app_hwnd_of(0);
@@ -558,6 +560,7 @@ static BOOL CALLBACK enum_win_cb(HWND h, LPARAM lp) {
 }
 
 moonbit_bytes_t ps_list_windows(void) {
+  DPI_AWARENESS_CONTEXT prev_dpi = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
   EnumCtx ctx;
   ctx.cap = 2048;
   ctx.len = 0;
@@ -568,6 +571,7 @@ moonbit_bytes_t ps_list_windows(void) {
   json_append_raw(&ctx.buf, &ctx.len, &ctx.cap, "[");
   EnumWindows(enum_win_cb, (LPARAM)&ctx);
   json_append_raw(&ctx.buf, &ctx.len, &ctx.cap, "]");
+  if (prev_dpi) SetThreadDpiAwarenessContext(prev_dpi);
   moonbit_bytes_t out = ps_bytes(ctx.buf, ctx.len);
   free(ctx.buf);
   return out;
@@ -646,8 +650,14 @@ moonbit_bytes_t ps_list_displays(void) {
       DEVMODEW dm;
       memset(&dm, 0, sizeof dm);
       dm.dmSize = sizeof dm;
-      if (EnumDisplaySettingsW(desc.DeviceName, ENUM_CURRENT_SETTINGS, &dm) && dm.dmDisplayFrequency > 0) {
-        hz = (int)dm.dmDisplayFrequency;
+      if (EnumDisplaySettingsW(desc.DeviceName, ENUM_CURRENT_SETTINGS, &dm)) {
+        if (dm.dmPelsWidth > 0 && dm.dmPelsHeight > 0) {
+          w = (int)dm.dmPelsWidth;
+          h = (int)dm.dmPelsHeight;
+        }
+        if (dm.dmDisplayFrequency > 0) {
+          hz = (int)dm.dmDisplayFrequency;
+        }
       }
       int hdr = 0;
       IDXGIOutput6 *out6 = NULL;
