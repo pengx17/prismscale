@@ -15,9 +15,9 @@ pub fn build_hud_content(root : view::View) -> Unit {
     .lines_up(view::Live::Is(Some(view::Along::Middle)))
     .ground(view::Live::Is(0x0B101AD8L))
     .edge(view::Live::Is((1.0, 0xFFFFFF2AL)))
-    .on_drag(fn(ev) {
-      match ev {
-        view::DragEvent::Start(_, _, _) => {
+    .on_drag(fn(ev : view::Drag) {
+      match ev.kind {
+        view::DragIs::Down => {
           if hud_wid.v > 0 { ps_move_window(hud_wid.v) }
         }
         _ => ()

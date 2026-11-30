@@ -861,7 +861,7 @@ pub fn main(_world : World) -> Int {
   if snap_gpu_dir != "" {
     hostapi::window_hold()
   }
-  hostapi::window_setup(90.0, 60.0, 1040.0, 680.0, false)
+  hostapi::window_setup(90.0, 60.0, 1040.0, 680.0, inset=false)
 
   let booted : signals::Ref[Bool] = signals::ref_new(false)
   let snap_step : signals::Ref[Int] = signals::ref_new(0)

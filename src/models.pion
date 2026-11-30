@@ -1,5 +1,6 @@
 import "json"
 
+#derive(Eq)
 pub struct PipelineStage {
   pub id : String
   pub kind : String
@@ -9,6 +10,7 @@ pub struct PipelineStage {
   pub custom_path : String
 }
 
+#derive(Eq)
 pub struct ScalingProfile {
   pub id : String
   pub name : String
@@ -57,6 +59,7 @@ pub struct ScalingProfile {
   pub beauty_detail : Double
 }
 
+#derive(Eq)
 pub struct LiveWindowInfo {
   pub handle : Int64
   pub pid : Int
@@ -67,6 +70,7 @@ pub struct LiveWindowInfo {
   pub dpi : Int
 }
 
+#derive(Eq)
 pub struct GpuAdapterInfo {
   pub index : Int
   pub name : String
@@ -76,6 +80,7 @@ pub struct GpuAdapterInfo {
   pub supports_metalfx : Bool
 }
 
+#derive(Eq)
 pub struct DisplayOutputInfo {
   pub index : Int
   pub name : String
@@ -113,6 +118,7 @@ pub struct EngineTelemetry {
   pub error : String
 }
 
+#derive(Eq)
 pub struct BenchResultItem {
   pub algo : String
   pub label : String
@@ -125,6 +131,7 @@ pub struct BenchResultItem {
   pub out_path : String
 }
 
+#derive(Eq)
 pub struct FgBenchResultItem {
   pub engine : String
   pub label : String

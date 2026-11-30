@@ -47,7 +47,7 @@ test "main console passes apple ui audit in simple mode and all pro tabs" {
     let t = ui::Tester::tree(fn(root) {
       ui::set_tree_theme(fn() { lg::ui_theme() })
       build_main_window(root)
-    }, width=1040.0, height=680.0, dark=dark)
+    }, w=1040.0, h=680.0, dark=dark)
     lg::assert_apple_ui(t, label=lbl)
   }
 
@@ -120,7 +120,7 @@ test "floating telemetry hud has zero nested glass" {
   let t = ui::Tester::tree(fn(root) {
     ui::set_tree_theme(fn() { lg::ui_theme() })
     build_hud_content(root)
-  }, width=hud_win_w, height=hud_win_h, dark=true)
+  }, w=hud_win_w, h=hud_win_h, dark=true)
   lg::assert_no_nested_glass(t, label="prismscale-hud", allow_large_overlay=true)
 }
 
@@ -148,7 +148,7 @@ test "settings page and zh/en localization pass apple ui audit and roundtrip jso
     let t = ui::Tester::tree(fn(root) {
       ui::set_tree_theme(fn() { lg::ui_theme() })
       build_main_window(root)
-    }, width=1040.0, height=680.0, dark=dark)
+    }, w=1040.0, h=680.0, dark=dark)
     lg::assert_apple_ui(t, label=lbl)
   }
 
@@ -162,13 +162,13 @@ test "settings page and zh/en localization pass apple ui audit and roundtrip jso
   let t_en_q = ui::Tester::tree(fn(root) {
     ui::set_tree_theme(fn() { lg::ui_theme() })
     build_main_window(root)
-  }, width=1040.0, height=680.0, dark=true)
+  }, w=1040.0, h=680.0, dark=true)
   lg::assert_apple_ui(t_en_q, label="prismscale-v2-home-en-dark")
   nav_page.set(1)
   let t_en_b = ui::Tester::tree(fn(root) {
     ui::set_tree_theme(fn() { lg::ui_theme() })
     build_main_window(root)
-  }, width=1040.0, height=680.0, dark=true)
+  }, w=1040.0, h=680.0, dark=true)
   lg::assert_apple_ui(t_en_b, label="prismscale-v2-beauty-en-dark")
   nav_page.set(0)
   reset_default_settings()
