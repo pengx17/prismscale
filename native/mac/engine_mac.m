@@ -1608,3 +1608,7 @@ moonbit_bytes_t ps_engine_vram_info(void) {
 void ps_engine_set_hud_style(int32_t style) {
   (void)style;
 }
+
+void ps_engine_set_hud_corner(int32_t corner) {
+  (void)corner;
+}

@@ -148,6 +148,7 @@ struct LiveConfig {
   int hud_style = 1;
   int hud_corner = 0;
   bool rtx_truehdr = false;
+  bool lang_en = false;
   ps_beauty::BeautySettings beauty;
 };
 
@@ -1103,22 +1104,63 @@ float4 PSPresent(VsOut inp) : SV_Target {
   float4 c = apply_hdr_norm(srcTex.Load(int3(xy, 0)).rgb);
   return composite_gpu_hud(c, xy);
 }
+
+RWTexture2D<float> lumaOut : register(u1);
+
+[numthreads(1, 1, 1)]
+void CSHudLuma(uint3 id : SV_DispatchThreadID) {
+  if (hud_on == 0u || hud_w == 0u || hud_h == 0u) return;
+  float acc = 0.0;
+  [unroll]
+  for (uint iy = 0u; iy < 4u; iy++) {
+    uint sy = min(height - 1u, hud_y + (hud_h * (iy * 2u + 1u)) / 8u);
+    [unroll]
+    for (uint ix = 0u; ix < 8u; ix++) {
+      uint sx = min(width - 1u, hud_x + (hud_w * (ix * 2u + 1u)) / 16u);
+      float3 rgb = srcTex.Load(int3(sx, sy, 0)).rgb;
+      float3 sdr = (mode == 3u) ? pow(saturate(max(rgb, 0.0) / max(white_scale, 1.0)), 1.0 / 2.2) : saturate(rgb);
+      acc += dot(sdr, float3(0.2126, 0.7152, 0.0722));
+    }
+  }
+  lumaOut[uint2(0, 0)] = acc * (1.0 / 32.0);
+}
 )HLSL";
 
 struct PresentBlitPipeline {
   ComPtr<ID3D11VertexShader> vs;
   ComPtr<ID3D11PixelShader> ps;
+  ComPtr<ID3D11ComputeShader> cs_luma;
+  ComPtr<ID3D11Texture2D> luma_tex, luma_stage[2];
+  ComPtr<ID3D11UnorderedAccessView> luma_uav;
   ComPtr<ID3D11RasterizerState> rs;
   ComPtr<ID3D11BlendState> bs;
+  int luma_slot = 0;
+  bool luma_primed = false;
+  float last_luma = 0.15f;
+  bool dark_ink = false;
   bool ready = false;
 
   bool init(ID3D11Device *dev) {
     if (ready) return true;
-    ComPtr<ID3DBlob> vb, pb, err;
+    ComPtr<ID3DBlob> vb, pb, lb, err;
     if (FAILED(D3DCompile(kHlslHdrNormalizeSource, strlen(kHlslHdrNormalizeSource), "present_blit.hlsl", nullptr, nullptr, "VSFullScreen", "vs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL1, 0, &vb, &err))) return false;
     if (FAILED(D3DCompile(kHlslHdrNormalizeSource, strlen(kHlslHdrNormalizeSource), "present_blit.hlsl", nullptr, nullptr, "PSPresent", "ps_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL1, 0, &pb, &err))) return false;
     if (FAILED(dev->CreateVertexShader(vb->GetBufferPointer(), vb->GetBufferSize(), nullptr, &vs))) return false;
     if (FAILED(dev->CreatePixelShader(pb->GetBufferPointer(), pb->GetBufferSize(), nullptr, &ps))) return false;
+    if (SUCCEEDED(D3DCompile(kHlslHdrNormalizeSource, strlen(kHlslHdrNormalizeSource), "present_blit.hlsl", nullptr, nullptr, "CSHudLuma", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL1, 0, &lb, &err))) {
+      if (SUCCEEDED(dev->CreateComputeShader(lb->GetBufferPointer(), lb->GetBufferSize(), nullptr, &cs_luma))) {
+        D3D11_TEXTURE2D_DESC td = {};
+        td.Width = 1; td.Height = 1; td.MipLevels = 1; td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_R32_FLOAT; td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_DEFAULT; td.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+        if (SUCCEEDED(dev->CreateTexture2D(&td, nullptr, &luma_tex))) {
+          dev->CreateUnorderedAccessView(luma_tex.Get(), nullptr, &luma_uav);
+        }
+        td.Usage = D3D11_USAGE_STAGING; td.BindFlags = 0; td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        dev->CreateTexture2D(&td, nullptr, &luma_stage[0]);
+        dev->CreateTexture2D(&td, nullptr, &luma_stage[1]);
+      }
+    }
     D3D11_RASTERIZER_DESC rd = {};
     rd.FillMode = D3D11_FILL_SOLID;
     rd.CullMode = D3D11_CULL_NONE;
@@ -1129,6 +1171,38 @@ struct PresentBlitPipeline {
     dev->CreateBlendState(&bd, &bs);
     ready = true;
     return true;
+  }
+
+  void sample_hud_luma(ID3D11DeviceContext *ctx, ID3D11Buffer *cb_hdr, ID3D11ShaderResourceView *src_s) {
+    if (!cs_luma || !luma_uav || !luma_stage[0] || !luma_stage[1] || !src_s) return;
+    int wi = luma_slot;
+    int ri = 1 - luma_slot;
+    ctx->CSSetShader(cs_luma.Get(), nullptr, 0);
+    ctx->CSSetConstantBuffers(0, 1, &cb_hdr);
+    ctx->CSSetShaderResources(0, 1, &src_s);
+    ID3D11UnorderedAccessView *uavs[2] = { nullptr, luma_uav.Get() };
+    ctx->CSSetUnorderedAccessViews(0, 2, uavs, nullptr);
+    ctx->Dispatch(1, 1, 1);
+    ID3D11UnorderedAccessView *nu[2] = { nullptr, nullptr };
+    ID3D11ShaderResourceView *ns = nullptr;
+    ctx->CSSetUnorderedAccessViews(0, 2, nu, nullptr);
+    ctx->CSSetShaderResources(0, 1, &ns);
+    ctx->CopyResource(luma_stage[wi].Get(), luma_tex.Get());
+    luma_slot = ri;
+    if (!luma_primed) {
+      luma_primed = true;
+      return;
+    }
+    D3D11_MAPPED_SUBRESOURCE rm = {};
+    if (SUCCEEDED(ctx->Map(luma_stage[ri].Get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &rm))) {
+      float lv = *(const float *)rm.pData;
+      ctx->Unmap(luma_stage[ri].Get(), 0);
+      if (lv >= 0.0f && lv <= 1.0f) {
+        last_luma = lv;
+        if (!dark_ink && lv > 0.60f) dark_ink = true;
+        else if (dark_ink && lv < 0.46f) dark_ink = false;
+      }
+    }
   }
 
   void draw_to_backbuffer(
@@ -3999,6 +4073,7 @@ static LiveConfig parse_live_config(const std::string &cfg_json) {
   else cfg.hud_style = ps_hud::HUD_MINIMAL;
   cfg.hud_corner = (extract_str("hud_corner", "top_left") == "top_right") ? 1 : 0;
   cfg.rtx_truehdr = extract_bool("rtx_truehdr", false);
+  cfg.lang_en = (extract_str("lang", "zh") == "en");
   cfg.beauty = ps_beauty::BeautySettings::from_preset(extract_str("beauty_mode", "off"));
   if (cfg.beauty.mode != "off") {
     auto opt_f = [&](const char *k, float &dst) {
@@ -4103,6 +4178,8 @@ struct LiveEngine {
   std::atomic<bool> split_on{false};
   std::atomic<float> split_pos{0.5f};
   std::atomic<int32_t> hud_style{ps_hud::HUD_MINIMAL};
+  std::atomic<int32_t> hud_corner{0};
+  std::atomic<bool> lang_en{false};
   std::atomic<int32_t> upscaler_cycle_req{0};
   std::mutex toast_mu;
   std::string toast_text;
@@ -4747,6 +4824,8 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
   g_engine.split_on = cfg.split_compare;
   g_engine.split_pos = cfg.split_pos;
   g_engine.hud_style = cfg.draw_hud ? cfg.hud_style : ps_hud::HUD_OFF;
+  g_engine.hud_corner = cfg.hud_corner;
+  g_engine.lang_en = cfg.lang_en;
   g_engine.upscaler_cycle_req = 0;
   {
     std::lock_guard<std::mutex> lk(g_engine.toast_mu);
@@ -4864,7 +4943,7 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
   for (const auto &st : cfg.stages) {
     if (st.kind == "artcnn") wants_artcnn_pre = true;
   }
-  bool fg_want = (cfg.fg_engine != "off");
+  bool fg_want = (cfg.fg_mode != "off" && cfg.fg_engine != "off");
   bool beauty_want = cfg.beauty.enabled();
   uint64_t pre_needed_mb = estimate_pipeline_vram_mb(
     est_src_w, est_src_h, dst_w, dst_h, use_hdr,
@@ -5313,6 +5392,13 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
   int auto_video_tier = 0, auto_video_cand = 0, auto_video_streak = 0;
   uint64_t last_vidper_cap = 0;
   std::string live_primary_kind = cfg.stages.empty() ? "passthrough" : cfg.stages[0].kind;
+  if (live_primary_kind == "rtx_vsr" && !vsr_pipe.supported) {
+    if (artcnn_pipe.init(dev.Get(), &g_engine.running)) {
+      live_primary_kind = "artcnn";
+    } else {
+      live_primary_kind = "nis";
+    }
+  }
   double hud_cap_fps = 0.0, hud_out_fps = 0.0, hud_frame_ms = 0.0;
   std::string hud_badge = (!using_dcomp && allow_tearing) ? "VRR" : "VSync";
   bool truehdr_ran_frame = false;
@@ -5810,7 +5896,8 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
     int cyc_req = g_engine.upscaler_cycle_req.exchange(0);
     if (cyc_req > 0 && !cfg.stages.empty()) {
       static const char *kCycOrder[5] = { "rtx_vsr", "artcnn", "nis", "fsr1", "passthrough" };
-      static const char *kCycNames[5] = { "RTX VSR", "ArtCNN", "NIS", "FSR 1.0", "直通" };
+      static const char *kCycNamesZh[5] = { "RTX VSR", "ArtCNN", "NIS", "FSR 1.0", "直通" };
+      static const char *kCycNamesEn[5] = { "RTX VSR", "ArtCNN", "NIS", "FSR 1.0", "Off" };
       int cur_i = 2;
       for (int k = 0; k < 5; k++) if (live_primary_kind == kCycOrder[k]) { cur_i = k; break; }
       for (int step = 0; step < cyc_req; step++) {
@@ -5821,7 +5908,10 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
         }
       }
       live_primary_kind = kCycOrder[cur_i];
-      set_live_toast(kCycNames[cur_i]);
+      set_live_toast(g_engine.lang_en.load() ? kCycNamesEn[cur_i] : kCycNamesZh[cur_i]);
+      char ujb[96];
+      snprintf(ujb, sizeof ujb, "{\"do\":\"upscaler_changed\",\"kind\":\"%s\"}", kCycOrder[cur_i]);
+      ps_tell_json(ujb);
     }
 
     if (auto_video_mode && probe_pipe.ready && crop_w >= 2000u && crop_h >= 1080u &&
@@ -6184,6 +6274,7 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
       qa_dump_count++;
     };
 
+    uint64_t hud_luma_tick = 0;
     auto present_srv_to_swapchain = [&](ID3D11ShaderResourceView *src_s, bool is_synth, float phase) {
       if (wait_obj && fg_enabled) {
         MsgWaitForMultipleObjectsEx(1, &wait_obj, 6, QS_ALLINPUT, MWMO_ALERTABLE);
@@ -6196,7 +6287,8 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
         if (hud_ov.ready) {
           ps_hud::HudState hst;
           hst.style = g_engine.hud_style.load();
-          hst.corner = cfg.hud_corner;
+          hst.corner = g_engine.hud_corner.load();
+          hst.dark_ink = blit_pipe.dark_ink;
           hst.cap_fps = (int)llround(hud_cap_fps);
           hst.out_fps = (int)llround(hud_out_fps);
           hst.fg_on = fg_enabled;
@@ -6213,6 +6305,9 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
           HdrConstants hc = { dst_w, dst_h, hmode, (float)(sdr_white_nits / 80.0), hx, hy, hw, hh, hud_ok ? 1u : 0u, 1.0f, 0u, 0u };
           memcpy(hm.pData, &hc, sizeof hc);
           ctx->Unmap(cb_hdr.Get(), 0);
+        }
+        if (hud_ok && blit_pipe.ready && ((hud_luma_tick++ % 6u) == 0u)) {
+          blit_pipe.sample_hud_luma(ctx.Get(), cb_hdr.Get(), src_s);
         }
         bool need_qa_copy = (qa_rec_fp != nullptr || !qa_dump_dir.empty());
         if (need_qa_copy && !present_tex) {
@@ -6367,7 +6462,7 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
             }
           }
         }
-        int eff_hz = (cfg.fg_target_fps > 30) ? min(cfg.fg_target_fps, max(60, mon_hz)) : max(60, mon_hz);
+        int eff_hz = (cfg.fg_mode == "adaptive" && cfg.fg_target_fps > 30) ? min(cfg.fg_target_fps, max(60, mon_hz)) : max(60, mon_hz);
         double disp_dt = 1000.0 / (double)max(60, min(360, eff_hz));
         bool high_fps_passthrough = (cfg.fg_mode == "adaptive" && src_span <= disp_dt * 1.12);
 
@@ -6699,20 +6794,29 @@ extern "C" void ps_engine_set_hud_style(int32_t style) {
   g_engine.hud_style = clamped;
 }
 
+extern "C" void ps_engine_set_hud_corner(int32_t corner) {
+  g_engine.hud_corner = (corner == 1) ? 1 : 0;
+}
+
 extern "C" void ps_engine_hot_action(int32_t action) {
   if (!g_engine.running.load()) return;
+  bool en = g_engine.lang_en.load();
   if (action == 1) {
     bool next = !g_engine.split_on.load();
     g_engine.split_on = next;
-    set_live_toast(next ? "分屏：开" : "分屏：关");
+    set_live_toast(en ? (next ? "Split: On" : "Split: Off") : (next ? "分屏：开" : "分屏：关"));
+    char sjb[64];
+    snprintf(sjb, sizeof sjb, "{\"do\":\"split_state\",\"on\":%s}", next ? "true" : "false");
+    ps_tell_json(sjb);
   } else if (action == 2) {
     int cur = g_engine.hud_style.load();
     int next = (cur == ps_hud::HUD_MINIMAL) ? ps_hud::HUD_DETAIL
       : ((cur == ps_hud::HUD_DETAIL) ? ps_hud::HUD_OFF : ps_hud::HUD_MINIMAL);
     g_engine.hud_style = next;
-    const char *names[3] = { "帧率：关", "帧率：极简", "帧率：详情" };
+    const char *names_zh[3] = { "帧率：关", "帧率：极简", "帧率：详情" };
+    const char *names_en[3] = { "FPS: Off", "FPS: Minimal", "FPS: Detail" };
     const char *keys[3] = { "off", "minimal", "pro" };
-    set_live_toast(names[next]);
+    set_live_toast(en ? names_en[next] : names_zh[next]);
     char jb[96];
     snprintf(jb, sizeof jb, "{\"do\":\"hud_style\",\"style\":\"%s\"}", keys[next]);
     ps_tell_json(jb);
@@ -7123,9 +7227,14 @@ extern "C" moonbit_bytes_t ps_engine_compile_custom_shader(moonbit_bytes_t path_
     bool hud_init = hov.init(dev.Get()) && bp.init(dev.Get());
     uint32_t hx = 0, hy = 0, hw = 0, hh = 0;
     ps_hud::HudState hst;
-    hst.style = ps_hud::HUD_PRO; hst.cap_fps = 60; hst.out_fps = 120; hst.fg_on = true;
-    hst.frame_ms = 4.1; hst.is_vrr = true; hst.badge = "VRR · VSR";
+    hst.style = ps_hud::HUD_DETAIL; hst.cap_fps = 60; hst.out_fps = 120; hst.fg_on = true;
+    hst.frame_ms = 4.1; hst.is_vrr = true; hst.badge = "VSR";
     bool hud_upd = hud_init && hov.update(ctx.Get(), hst, 1920u, 1080u, hx, hy, hw, hh);
+    hst.dark_ink = true;
+    uint32_t hx2 = 0, hy2 = 0, hw2 = 0, hh2 = 0;
+    hud_upd = hud_upd && hov.update(ctx.Get(), hst, 1920u, 1080u, hx2, hy2, hw2, hh2) && bp.cs_luma != nullptr;
+    ps_beauty::BeautyGpuPipeline bp_chk;
+    hud_upd = hud_upd && bp_chk.init(dev.Get());
 
     // 2. RTX VSR + TrueHDR D3D11 verification
     ps_vsr::RtxVsrPipeline vsr;
@@ -7657,6 +7766,23 @@ extern "C" moonbit_bytes_t ps_engine_preview_png(moonbit_bytes_t algo_mb, double
     sscanf(params.c_str(), "%31[^,],%d", pbuf, &show_lm);
     g_beauty_preview.request_async(key, pbuf, show_lm != 0);
     return make_mb_bytes("", 0);
+  }
+  if (algo.rfind("beauty_custom:", 0) == 0) {
+    char pbuf[32] = "lv2";
+    int sm = 48, dt = 68, br = 30, sl = 20, ey = 16, show_lm = 0;
+    sscanf(algo.c_str() + 14, "%31[^,],%d,%d,%d,%d,%d,%d", pbuf, &sm, &dt, &br, &sl, &ey, &show_lm);
+    ps_beauty::BeautySettings bs = ps_beauty::BeautySettings::from_preset(pbuf);
+    bs.smooth = max(0.0f, min(1.0f, (float)sm / 100.0f));
+    bs.detail = max(0.0f, min(1.0f, (float)dt / 100.0f));
+    bs.bright = max(0.0f, min(1.0f, (float)br / 100.0f));
+    bs.slim = max(0.0f, min(1.0f, (float)sl / 100.0f));
+    bs.slim_cheek = bs.slim * 0.68f;
+    bs.slim_nose = bs.slim * 0.58f;
+    bs.eye = max(0.0f, min(1.0f, (float)ey / 100.0f));
+    bs.iris_bright = max(bs.iris_bright, bs.eye * 1.4f);
+    std::vector<uint8_t> jpg;
+    if (!g_beauty_preview.render_png(bs, false, 0.5f, show_lm != 0, jpg)) return make_mb_bytes("", 0);
+    return make_mb_bytes(jpg.data(), jpg.size());
   }
   if (algo.rfind("beauty:", 0) == 0) {
     char pbuf[32] = "lv2";

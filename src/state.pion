@@ -3,31 +3,55 @@ import "signals"
 import "ui"
 import "view"
 
-let app_version : String = "0.2.0"
+let app_version : String = "0.3.0"
 
 let app_dark : signals::Signal[Bool] = signals::signal(false)
 let app_lang : signals::Signal[String] = signals::signal("zh")
-let settings_open : signals::Signal[Bool] = signals::signal(false)
-let startup_pro_mode : signals::Signal[Bool] = signals::signal(false)
 let countdown_delay_secs : signals::Signal[Int] = signals::signal(5)
 let hud_corner : signals::Signal[Int] = signals::signal(0)
 let hud_style : signals::Signal[String] = signals::signal("minimal")
 let auto_attached_hwnd : signals::Ref[Int64] = signals::ref_new(0L)
 let tray_ready : signals::Signal[Bool] = signals::signal(false)
 let app_logo_ready : signals::Signal[Bool] = signals::signal(false)
-let platform_os : signals::Signal[String] = signals::signal("Desktop")
+let platform_os : signals::Signal[String] = signals::signal("Windows")
 let platform_arch : signals::Signal[String] = signals::signal("native")
-let gpu_backend_label : signals::Signal[String] = signals::signal("D3D11 / Metal")
+let gpu_backend_label : signals::Signal[String] = signals::signal("D3D11")
 
 let profiles_ref : signals::Ref[Array[ScalingProfile]] = signals::ref_new(default_profiles())
 let profiles_ver : signals::Signal[Int] = signals::signal(0)
 let selected_profile_id : signals::Signal[String] = signals::signal("default")
-let profile_search_field : ui::Field = ui::Field::new()
+let running_profile_id : signals::Signal[String] = signals::signal("default")
+let running_profile_snap : signals::Ref[ScalingProfile] = signals::ref_new(default_profiles()[0])
+let running_target_hwnd : signals::Ref[Int64] = signals::ref_new(0L)
+let running_dirty : signals::Signal[Bool] = signals::signal(false)
+let running_split_active : signals::Signal[Bool] = signals::signal(false)
+let live_upscaler_override : signals::Signal[String] = signals::signal("")
 
-// Main pane mode & tabs: pro_mode=false shows Simple Mode; pro_mode=true shows 4 tabs
-let pro_mode : signals::Signal[Bool] = signals::signal(false)
-let nav_page : signals::Signal[Int] = signals::signal(0)
-let active_tab : signals::Signal[Int] = signals::signal(0)
+let last_fg_hwnd : signals::Ref[Int64] = signals::ref_new(0L)
+let last_fg_exe : signals::Ref[String] = signals::ref_new("")
+let last_fg_title : signals::Ref[String] = signals::ref_new("")
+
+let ui_page : signals::Signal[String] = signals::signal("profile")
+let fg_more_open : signals::Signal[Bool] = signals::signal(false)
+let pic_more_open : signals::Signal[Bool] = signals::signal(false)
+let cap_more_open : signals::Signal[Bool] = signals::signal(false)
+let rule_edit_open : signals::Signal[Bool] = signals::signal(false)
+let win_picker_open : signals::Signal[Bool] = signals::signal(false)
+let perf_tab : signals::Signal[Int] = signals::signal(0)
+let perf_inspect_open : signals::Signal[Bool] = signals::signal(false)
+let new_prof_win_idx : signals::Signal[Int] = signals::signal(0)
+let new_prof_tpl_idx : signals::Signal[Int] = signals::signal(0)
+let editing_target_fps : signals::Signal[Bool] = signals::signal(false)
+
+let rule_name_field : ui::Field = ui::Field::new()
+let rule_exe_field : ui::Field = ui::Field::new()
+let rule_title_field : ui::Field = ui::Field::new()
+let target_fps_field : ui::Field = ui::Field::new()
+let crop_top_field : ui::Field = ui::Field::new(text="0")
+let crop_bottom_field : ui::Field = ui::Field::new(text="0")
+let crop_left_field : ui::Field = ui::Field::new(text="0")
+let crop_right_field : ui::Field = ui::Field::new(text="0")
+
 let banner_text : signals::Signal[String] = signals::signal("")
 let banner_level : signals::Signal[String] = signals::signal("info")
 
@@ -47,12 +71,7 @@ let countdown_secs : signals::Signal[Int] = signals::signal(0)
 let telemetry_ref : signals::Ref[EngineTelemetry] = signals::ref_new(empty_telemetry())
 let telemetry_ver : signals::Signal[Int] = signals::signal(0)
 
-let frametime_history_ref : signals::Ref[Array[Double]] = signals::ref_new([
-  4.1, 4.2, 4.0, 4.1, 4.3, 4.2, 4.1, 4.0, 4.1, 4.2,
-  4.1, 4.4, 4.2, 4.1, 4.0, 4.1, 4.2, 4.1, 4.0, 4.2,
-  4.1, 4.1, 4.2, 4.3, 4.1, 4.0, 4.1, 4.2, 4.1, 4.1,
-  4.0, 4.2,
-])
+let frametime_history_ref : signals::Ref[Array[Double]] = signals::ref_new([])
 let frametime_ver : signals::Signal[Int] = signals::signal(0)
 
 let bench_items_ref : signals::Ref[Array[BenchResultItem]] = signals::ref_new([])
@@ -61,11 +80,10 @@ let fg_bench_items_ref : signals::Ref[Array[FgBenchResultItem]] = signals::ref_n
 let fg_bench_ver : signals::Signal[Int] = signals::signal(0)
 let capabilities_ref : signals::Ref[EngineCapabilities] = signals::ref_new(empty_capabilities())
 let capabilities_ver : signals::Signal[Int] = signals::signal(0)
-let custom_shader_status : signals::Signal[String] = signals::signal("Built-in Vibrance + Scanline shader ready for hot-load")
+let custom_shader_status : signals::Signal[String] = signals::signal("")
 let preview_image_key : signals::Signal[String] = signals::signal("")
 let fg_preview_image_key : signals::Signal[String] = signals::signal("")
 let fg_preview_mode : signals::Signal[String] = signals::signal("quad")
-let preview_algo_idx : signals::Signal[Int] = signals::signal(0)
 let preview_split_ratio : signals::Signal[Double] = signals::signal(0.5)
 let beauty_raw_key : signals::Signal[String] = signals::signal("")
 let beauty_preview_key : signals::Signal[String] = signals::signal("")
@@ -73,13 +91,11 @@ let beauty_cached_keys : signals::Ref[Array[String]] = signals::ref_new([])
 let beauty_preview_split : signals::Signal[Double] = signals::signal(0.5)
 let beauty_preview_show_lm : signals::Signal[Bool] = signals::signal(false)
 let beauty_hold_raw : signals::Signal[Bool] = signals::signal(false)
-let beauty_preview_seq : signals::Ref[Int] = signals::ref_new(0)
 
 let hud_wid : signals::Ref[Int] = signals::ref_new(0)
 let hud_visible : signals::Signal[Bool] = signals::signal(false)
 
 let hotkey_label : signals::Signal[String] = signals::signal("Ctrl+Alt+S")
-let auto_start_enabled : signals::Signal[Bool] = signals::signal(false)
 let minimize_to_tray : signals::Signal[Bool] = signals::signal(true)
 
 fn v2_bg() -> Int64 { if lg::is_dark() { 0x17191DFFL } else { 0xF5F6F8FFL } }
@@ -90,7 +106,7 @@ fn v2_border() -> Int64 { if lg::is_dark() { 0x30343CFFL } else { 0xE1E4EAFFL } 
 fn v2_hairline() -> Int64 { if lg::is_dark() { 0x282C33FFL } else { 0xECEEF2FFL } }
 fn v2_ink() -> Int64 { if lg::is_dark() { 0xECEEF1FFL } else { 0x1A1D21FFL } }
 fn v2_ink2() -> Int64 { if lg::is_dark() { 0xA3ABB7FFL } else { 0x5C6470FFL } }
-fn v2_ink3() -> Int64 { if lg::is_dark() { 0x737B87FFL } else { 0x8B93A0FFL } }
+fn v2_ink3() -> Int64 { if lg::is_dark() { 0x8A93A0FFL } else { 0x737B87FFL } }
 fn v2_accent() -> Int64 { if lg::is_dark() { 0x4DA3F0FFL } else { 0x1273D4FFL } }
 fn v2_accent_ink() -> Int64 { if lg::is_dark() { 0x0B1622FFL } else { 0xFFFFFFFFL } }
 fn v2_accent_soft() -> Int64 { if lg::is_dark() { 0x1B3148FFL } else { 0xE5F0FBFFL } }
@@ -98,54 +114,23 @@ fn v2_ok() -> Int64 { if lg::is_dark() { 0x3CCB7AFFL } else { 0x12A150FFL } }
 fn v2_danger() -> Int64 { if lg::is_dark() { 0xF06A6AFFL } else { 0xD93A3AFFL } }
 fn v2_danger_soft() -> Int64 { if lg::is_dark() { 0x3A1F21FFL } else { 0xFDECECFFL } }
 fn v2_danger_border() -> Int64 { if lg::is_dark() { 0x5A2B2EFFL } else { 0xF5C6C6FFL } }
-fn v2_warn() -> Int64 { if lg::is_dark() { 0xFBBF24FFL } else { 0xB45309FFL } }
+fn v2_warn() -> Int64 { if lg::is_dark() { 0xFBBF24FFL } else { 0x9A4A06FFL } }
 fn v2_warn_soft() -> Int64 { if lg::is_dark() { 0x362B14FFL } else { 0xFEF3C7FFL } }
 fn v2_warn_border() -> Int64 { if lg::is_dark() { 0x634A1AFFL } else { 0xFCD34DFFL } }
+fn v2_thumb() -> Int64 { if lg::is_dark() { 0x3A404BFFL } else { 0xFFFFFFFFL } }
+fn v2_thumb_edge() -> Int64 { if lg::is_dark() { 0x4A5260FFL } else { 0xCBD2DCFFL } }
+fn v2_rail_hover() -> Int64 { if lg::is_dark() { 0xFFFFFF0DL } else { 0x0000000DL } }
+fn v2_avatar_bg() -> Int64 { if lg::is_dark() { 0x242830FFL } else { 0xDDE1E7FFL } }
 
-fn accent_blue() -> Int64 { v2_accent() }
-
-fn accent_blue_soft() -> Int64 {
-  if lg::is_dark() { 0x38BDF824L } else { 0x0284C71AL }
+fn tr(zh : String, en : String) -> String {
+  if app_lang.get() == "zh" { zh } else { en }
 }
 
-fn accent_emerald() -> Int64 {
-  if lg::is_dark() { 0x34D399FFL } else { 0x059669FFL }
+fn tr_now(zh : String, en : String) -> String {
+  if app_lang.untracked() == "zh" { zh } else { en }
 }
 
-fn accent_emerald_soft() -> Int64 {
-  if lg::is_dark() { 0x34D39924L } else { 0x0596691AL }
-}
-
-fn accent_amber() -> Int64 {
-  if lg::is_dark() { 0xFBBF24FFL } else { 0xD97706FFL }
-}
-
-fn accent_amber_soft() -> Int64 {
-  if lg::is_dark() { 0xFBBF2422L } else { 0xD9770618L }
-}
-
-fn accent_red() -> Int64 {
-  if lg::is_dark() { 0xF87171FFL } else { 0xDC2626FFL }
-}
-
-fn accent_red_soft() -> Int64 {
-  if lg::is_dark() { 0xF8717122L } else { 0xDC262618L }
-}
-
-fn glass_ink_primary() -> Int64 {
-  if lg::is_dark() { 0xF5F7FAFFL } else { 0x111827FFL }
-}
-
-fn glass_ink_secondary() -> Int64 {
-  if lg::is_dark() { 0xC8D0DCFFL } else { 0x4B5563FFL }
-}
-
-fn glass_ink_tertiary() -> Int64 {
-  if lg::is_dark() { 0x8A95A5FFL } else { 0x6B7280FFL }
-}
-
-fn selected_profile() -> ScalingProfile {
-  let id = selected_profile_id.untracked()
+fn find_profile_by_id(id : String) -> ScalingProfile {
   let all = profiles_ref.v
   let mut i = 0
   while i < all.length() {
@@ -155,8 +140,19 @@ fn selected_profile() -> ScalingProfile {
   if all.length() > 0 { all[0] } else { default_profiles()[0] }
 }
 
-fn update_selected_profile(f : (ScalingProfile) -> ScalingProfile) -> Unit {
-  let id = selected_profile_id.untracked()
+fn selected_profile() -> ScalingProfile {
+  find_profile_by_id(selected_profile_id.untracked())
+}
+
+fn running_profile() -> ScalingProfile {
+  if scaling_active.untracked() {
+    running_profile_snap.v
+  } else {
+    find_profile_by_id(running_profile_id.untracked())
+  }
+}
+
+fn update_profile_by_id(id : String, f : (ScalingProfile) -> ScalingProfile, mark_dirty : Bool) -> Unit {
   let all = profiles_ref.v
   let next : Array[ScalingProfile] = []
   let mut i = 0
@@ -170,55 +166,340 @@ fn update_selected_profile(f : (ScalingProfile) -> ScalingProfile) -> Unit {
   }
   profiles_ref.v = next
   profiles_ver.set(profiles_ver.untracked() + 1)
+  if mark_dirty && scaling_active.untracked() && id == running_profile_id.untracked() {
+    running_dirty.set(true)
+  }
   persist_profiles()
 }
 
-fn add_new_profile() -> Unit {
-  let n = profiles_ref.v.length() + 1
-  let id = "profile-\{n}"
-  let base = selected_profile()
-  let created = ScalingProfile::{
-    ..base,
-    id,
-    name: "Profile \{n}",
-    match_exe: "",
-    match_title: "",
-  }
-  let next : Array[ScalingProfile] = []
-  let all = profiles_ref.v
-  let mut i = 0
-  while i < all.length() {
-    next.push(all[i])
-    i += 1
-  }
-  next.push(created)
-  profiles_ref.v = next
+fn update_selected_profile(f : (ScalingProfile) -> ScalingProfile) -> Unit {
+  update_profile_by_id(selected_profile_id.untracked(), f, true)
+}
+
+fn update_selected_profile_live(f : (ScalingProfile) -> ScalingProfile) -> Unit {
+  update_profile_by_id(selected_profile_id.untracked(), f, false)
+}
+
+fn sync_profile_fields() -> Unit {
+  let p = selected_profile()
+  rule_name_field.set(profile_display_name_now(p))
+  rule_exe_field.set(p.match_exe)
+  rule_title_field.set(p.match_title)
+  crop_top_field.set("\{p.crop_top}")
+  crop_bottom_field.set("\{p.crop_bottom}")
+  crop_left_field.set("\{p.crop_left}")
+  crop_right_field.set("\{p.crop_right}")
+}
+
+fn select_profile_by_id(id : String) -> Unit {
   selected_profile_id.set(id)
-  profiles_ver.set(profiles_ver.untracked() + 1)
-  persist_profiles()
+  ui_page.set("profile")
+  fg_more_open.set(false)
+  pic_more_open.set(false)
+  cap_more_open.set(false)
+  rule_edit_open.set(false)
+  editing_target_fps.set(false)
+  sync_profile_fields()
 }
 
-fn delete_selected_profile() -> Unit {
-  let id = selected_profile_id.untracked()
-  if id == "default" { return }
-  let all = profiles_ref.v
-  let next : Array[ScalingProfile] = []
+fn parse_nonneg_int(s : String, fallback : Int) -> Int {
+  let b = s.to_bytes()
+  if b.length() == 0 { return fallback }
+  let mut v = 0
+  let mut got = false
   let mut i = 0
-  while i < all.length() {
-    if all[i].id != id { next.push(all[i]) }
+  while i < b.length() {
+    let c = b[i].to_int()
+    if c >= 48 && c <= 57 {
+      v = v * 10 + (c - 48)
+      got = true
+    } else if c != 32 {
+      break
+    }
     i += 1
   }
-  if next.length() == 0 {
-    profiles_ref.v = default_profiles()
-  } else {
-    profiles_ref.v = next
-  }
-  selected_profile_id.set(profiles_ref.v[0].id)
-  profiles_ver.set(profiles_ver.untracked() + 1)
-  persist_profiles()
+  if got { v } else { fallback }
 }
 
-fn add_pipeline_stage(kind : String) -> Unit {
+fn selected_display_info(p : ScalingProfile) -> DisplayOutputInfo {
+  let ds = displays_ref.v
+  if ds.length() == 0 {
+    return DisplayOutputInfo::{
+      index: 0,
+      name: "1",
+      width: 3840,
+      height: 2160,
+      refresh_hz: 240,
+      hdr_active: true,
+    }
+  }
+  let idx = if p.display_index >= 0 && p.display_index < ds.length() { p.display_index } else { 0 }
+  ds[idx]
+}
+
+fn selected_display_hz(p : ScalingProfile) -> Int {
+  let hz = selected_display_info(p).refresh_hz
+  if hz >= 60 { hz } else { 60 }
+}
+
+fn selected_display_hdr(p : ScalingProfile) -> Bool {
+  if displays_ref.v.length() == 0 { return true }
+  selected_display_info(p).hdr_active
+}
+
+fn selected_gpu_info(p : ScalingProfile) -> GpuAdapterInfo {
+  let gs = gpus_ref.v
+  if gs.length() == 0 {
+    return GpuAdapterInfo::{
+      index: 0,
+      name: "GPU",
+      vram_mb: 0,
+      vendor: "",
+      supports_nofa: false,
+      supports_metalfx: false,
+    }
+  }
+  let idx = if p.gpu_index >= 0 && p.gpu_index < gs.length() { p.gpu_index } else { 0 }
+  gs[idx]
+}
+
+fn selected_gpu_supports_rtx(p : ScalingProfile) -> Bool {
+  if gpus_ref.v.length() == 0 { return true }
+  let g = selected_gpu_info(p)
+  str_contains_ci(g.name, "rtx")
+}
+
+fn clamp_target_fps(p : ScalingProfile, v : Int) -> Int {
+  let hi = selected_display_hz(p)
+  if v < 60 { 60 } else if v > hi { hi } else { v }
+}
+
+fn fg_is_enabled(p : ScalingProfile) -> Bool {
+  p.fg_mode != "off" && p.fg_engine != "off"
+}
+
+fn fg_mode_seg_idx(p : ScalingProfile) -> Int {
+  if !fg_is_enabled(p) {
+    0
+  } else if p.fg_mode == "fixed" {
+    1
+  } else {
+    2
+  }
+}
+
+fn set_fg_mode(mode : String) -> Unit {
+  update_selected_profile(fn(p) {
+    let eng = if p.fg_engine == "off" { "auto_of" } else { p.fg_engine }
+    ScalingProfile::{ ..p, fg_mode: mode, fg_engine: eng }
+  })
+}
+
+fn set_fg_target_fps(v : Int) -> Unit {
+  update_selected_profile(fn(p) {
+    let clamped = clamp_target_fps(p, v)
+    let eng = if p.fg_engine == "off" { "auto_of" } else { p.fg_engine }
+    ScalingProfile::{ ..p, fg_engine: eng, fg_mode: "adaptive", fg_target_fps: clamped, fg_last_target: clamped }
+  })
+}
+
+fn toggle_follow_display_hz() -> Unit {
+  update_selected_profile(fn(p) {
+    let eng = if p.fg_engine == "off" { "auto_of" } else { p.fg_engine }
+    if p.fg_target_fps <= 30 {
+      let restored = clamp_target_fps(p, if p.fg_last_target >= 60 { p.fg_last_target } else { 120 })
+      ScalingProfile::{ ..p, fg_engine: eng, fg_mode: "adaptive", fg_target_fps: restored, fg_last_target: restored }
+    } else {
+      let saved = clamp_target_fps(p, p.fg_target_fps)
+      ScalingProfile::{ ..p, fg_engine: eng, fg_mode: "adaptive", fg_target_fps: 0, fg_last_target: saved }
+    }
+  })
+}
+
+fn set_fg_multiplier(mult : Int) -> Unit {
+  let m = if mult < 2 { 2 } else if mult > 4 { 4 } else { mult }
+  update_selected_profile(fn(p) {
+    let eng = if p.fg_engine == "off" { "auto_of" } else { p.fg_engine }
+    ScalingProfile::{ ..p, fg_engine: eng, fg_mode: "fixed", fg_multiplier: m }
+  })
+}
+
+fn set_fg_engine_kind(eng : String) -> Unit {
+  update_selected_profile(fn(p) {
+    ScalingProfile::{ ..p, fg_engine: eng }
+  })
+}
+
+fn fg_engine_seg_idx(p : ScalingProfile) -> Int {
+  if p.fg_engine == "prismflow" {
+    1
+  } else if p.fg_engine == "dml_rife" || p.fg_engine == "rife" {
+    2
+  } else {
+    0
+  }
+}
+
+fn fg_quality_seg_idx(p : ScalingProfile) -> Int {
+  if p.fg_quality == "performance" {
+    0
+  } else if p.fg_quality == "quality" {
+    2
+  } else {
+    1
+  }
+}
+
+fn primary_stage_kind(p : ScalingProfile) -> String {
+  let mut i = 0
+  while i < p.stages.length() {
+    let s = p.stages[i]
+    if s.enabled && s.kind != "cas" && s.kind != "custom" {
+      return s.kind
+    }
+    i += 1
+  }
+  "off"
+}
+
+fn primary_upscaler_seg_idx(p : ScalingProfile) -> Int {
+  let k = primary_stage_kind(p)
+  if k == "off" {
+    0
+  } else if k == "rtx_vsr" {
+    1
+  } else if k == "artcnn" {
+    2
+  } else if k == "nis" {
+    3
+  } else if k == "fsr1" {
+    4
+  } else if k == "integer" {
+    5
+  } else {
+    -1
+  }
+}
+
+fn other_upscaler_seg_idx(p : ScalingProfile) -> Int {
+  let k = primary_stage_kind(p)
+  if k == "sgsr" {
+    0
+  } else if k == "anime4k" {
+    1
+  } else if k == "bcas" {
+    2
+  } else if k == "xbr" {
+    3
+  } else if k == "nearest" {
+    4
+  } else {
+    -1
+  }
+}
+
+fn set_primary_upscaler_kind(kind : String) -> Unit {
+  update_selected_profile(fn(p) {
+    if kind == "off" {
+      let next : Array[PipelineStage] = []
+      let mut i = 0
+      while i < p.stages.length() {
+        let s = p.stages[i]
+        if s.kind == "cas" || s.kind == "custom" {
+          next.push(s)
+        } else {
+          next.push(PipelineStage::{ ..s, enabled: false })
+        }
+        i += 1
+      }
+      return ScalingProfile::{ ..p, stages: next }
+    }
+    let sharp = if kind == "rtx_vsr" || kind == "artcnn" || kind == "integer" || kind == "nearest" || kind == "xbr" {
+      1.0
+    } else if kind == "nis" {
+      0.55
+    } else {
+      0.65
+    }
+    let next : Array[PipelineStage] = [
+      PipelineStage::{ id: "s1", kind, enabled: true, param_a: sharp, param_b: 0.0, custom_path: "" },
+    ]
+    let mut i = 0
+    while i < p.stages.length() {
+      let s = p.stages[i]
+      if s.kind == "cas" || s.kind == "custom" {
+        next.push(s)
+      }
+      i += 1
+    }
+    ScalingProfile::{ ..p, stages: next }
+  })
+}
+
+fn primary_stage_sharpness(p : ScalingProfile) -> Double {
+  let mut i = 0
+  while i < p.stages.length() {
+    let s = p.stages[i]
+    if s.enabled && s.kind != "cas" && s.kind != "custom" {
+      return s.param_a
+    }
+    i += 1
+  }
+  0.55
+}
+
+fn set_primary_stage_sharpness(v : Double) -> Unit {
+  let c = if v < 0.0 { 0.0 } else if v > 1.0 { 1.0 } else { v }
+  update_selected_profile(fn(p) {
+    let next : Array[PipelineStage] = []
+    let mut updated = false
+    let mut i = 0
+    while i < p.stages.length() {
+      let s = p.stages[i]
+      if !updated && s.enabled && s.kind != "cas" && s.kind != "custom" {
+        next.push(PipelineStage::{ ..s, param_a: c })
+        updated = true
+      } else {
+        next.push(s)
+      }
+      i += 1
+    }
+    ScalingProfile::{ ..p, stages: next }
+  })
+}
+
+fn has_cas_enabled(p : ScalingProfile) -> Bool {
+  let mut i = 0
+  while i < p.stages.length() {
+    if p.stages[i].kind == "cas" && p.stages[i].enabled { return true }
+    i += 1
+  }
+  false
+}
+
+fn set_cas_enabled(on : Bool) -> Unit {
+  update_selected_profile(fn(p) {
+    let next : Array[PipelineStage] = []
+    let mut found = false
+    let mut i = 0
+    while i < p.stages.length() {
+      let s = p.stages[i]
+      if s.kind == "cas" {
+        next.push(PipelineStage::{ ..s, enabled: on })
+        found = true
+      } else {
+        next.push(s)
+      }
+      i += 1
+    }
+    if !found && on {
+      next.push(PipelineStage::{ id: "cas", kind: "cas", enabled: true, param_a: 0.35, param_b: 0.0, custom_path: "" })
+    }
+    ScalingProfile::{ ..p, stages: next }
+  })
+}
+
+fn add_custom_shader_stage() -> Unit {
   update_selected_profile(fn(p) {
     let next : Array[PipelineStage] = []
     let mut i = 0
@@ -226,15 +507,15 @@ fn add_pipeline_stage(kind : String) -> Unit {
       next.push(p.stages[i])
       i += 1
     }
-    let sid = "st-\{next.length() + 1}"
-    let default_path = if kind == "custom" {
-      if platform_os.untracked() == "macOS" { "shaders/prism_vibrance_scanline.metal" } else { "shaders/prism_vibrance_scanline.hlsl" }
+    let sid = "custom-\{next.length() + 1}"
+    let default_path = if platform_os.untracked() == "macOS" {
+      "shaders/prism_vibrance_scanline.metal"
     } else {
-      ""
+      "shaders/prism_vibrance_scanline.hlsl"
     }
     next.push(PipelineStage::{
       id: sid,
-      kind,
+      kind: "custom",
       enabled: true,
       param_a: 0.55,
       param_b: 0.0,
@@ -261,101 +542,13 @@ fn toggle_pipeline_stage(idx : Int) -> Unit {
   })
 }
 
-fn cycle_pipeline_stage_kind(idx : Int) -> Unit {
-  update_selected_profile(fn(p) {
-    let next : Array[PipelineStage] = []
-    let mut i = 0
-    while i < p.stages.length() {
-      let s = p.stages[i]
-      if i == idx {
-        next.push(PipelineStage::{ ..s, kind: next_stage_kind(s.kind) })
-      } else {
-        next.push(s)
-      }
-      i += 1
-    }
-    ScalingProfile::{ ..p, stages: next }
-  })
-}
-
-fn set_pipeline_stage_param_a(idx : Int, v : Double) -> Unit {
-  update_selected_profile(fn(p) {
-    let next : Array[PipelineStage] = []
-    let mut i = 0
-    while i < p.stages.length() {
-      let s = p.stages[i]
-      if i == idx {
-        next.push(PipelineStage::{ ..s, param_a: v })
-      } else {
-        next.push(s)
-      }
-      i += 1
-    }
-    ScalingProfile::{ ..p, stages: next }
-  })
-}
-
 fn remove_pipeline_stage(idx : Int) -> Unit {
   update_selected_profile(fn(p) {
-    if p.stages.length() <= 1 { return p }
     let next : Array[PipelineStage] = []
     let mut i = 0
     while i < p.stages.length() {
       if i != idx { next.push(p.stages[i]) }
       i += 1
-    }
-    ScalingProfile::{ ..p, stages: next }
-  })
-}
-
-fn simple_upscale_level(p : ScalingProfile) -> Int {
-  let mut has_on = false
-  let mut sharp = 0.0
-  let mut cas_on = false
-  let mut i = 0
-  while i < p.stages.length() {
-    let s = p.stages[i]
-    if s.enabled {
-      has_on = true
-      if s.kind == "cas" { cas_on = true }
-      if s.param_a > sharp { sharp = s.param_a }
-    }
-    i += 1
-  }
-  if !has_on {
-    0
-  } else if cas_on || sharp >= 0.72 {
-    2
-  } else {
-    1
-  }
-}
-
-fn set_simple_upscale_level(level : Int) -> Unit {
-  update_selected_profile(fn(p) {
-    let next : Array[PipelineStage] = []
-    let mut i = 0
-    while i < p.stages.length() {
-      let s = p.stages[i]
-      if level == 0 {
-        next.push(PipelineStage::{ ..s, enabled: false })
-      } else if level == 1 {
-        if i == 0 {
-          next.push(PipelineStage::{ ..s, enabled: true, param_a: 0.55 })
-        } else {
-          next.push(PipelineStage::{ ..s, enabled: false })
-        }
-      } else {
-        if i == 0 {
-          next.push(PipelineStage::{ ..s, enabled: true, param_a: 0.80 })
-        } else {
-          next.push(PipelineStage::{ ..s, enabled: true })
-        }
-      }
-      i += 1
-    }
-    if next.length() == 0 && level > 0 {
-      next.push(PipelineStage::{ id: "s1", kind: "fsr1", enabled: true, param_a: if level == 2 { 0.80 } else { 0.55 }, param_b: 0.0, custom_path: "" })
     }
     ScalingProfile::{ ..p, stages: next }
   })
@@ -375,90 +568,22 @@ fn set_hud_style_live(style : String) -> Unit {
     hud_style.set(norm)
     persist_settings()
   }
-  update_selected_profile(fn(p) { ScalingProfile::{ ..p, draw_hud: norm != "off" } })
+  update_selected_profile_live(fn(p) { ScalingProfile::{ ..p, draw_hud: norm != "off" } })
   if scaling_active.untracked() {
     ps_engine_set_hud_style(hud_style_code(norm))
   }
 }
 
-fn simple_upscaler_idx(p : ScalingProfile) -> Int {
-  let mut i = 0
-  while i < p.stages.length() {
-    let s = p.stages[i]
-    if s.enabled {
-      if s.kind == "rtx_vsr" { return 1 }
-      if s.kind == "artcnn" || s.kind == "anime4k" { return 2 }
-      if s.kind == "nis" { return 3 }
-      if s.kind == "fsr1" || s.kind == "metalfx" || s.kind == "sgsr" || s.kind == "bcas" { return 4 }
-      if s.kind == "integer" || s.kind == "xbr" || s.kind == "nearest" { return 5 }
-      return 3
-    }
-    i += 1
+fn set_hud_corner_live(corner : Int) -> Unit {
+  let c = if corner == 1 { 1 } else { 0 }
+  hud_corner.set(c)
+  persist_settings()
+  if scaling_active.untracked() {
+    ps_engine_set_hud_corner(c)
   }
-  0
-}
-
-fn set_simple_upscaler_idx(idx : Int) -> Unit {
-  update_selected_profile(fn(p) {
-    if idx == 0 {
-      let next : Array[PipelineStage] = []
-      let mut i = 0
-      while i < p.stages.length() {
-        next.push(PipelineStage::{ ..p.stages[i], enabled: false })
-        i += 1
-      }
-      return ScalingProfile::{ ..p, stages: next }
-    }
-    let kind = if idx == 1 {
-      "rtx_vsr"
-    } else if idx == 2 {
-      "artcnn"
-    } else if idx == 3 {
-      "nis"
-    } else if idx == 4 {
-      "fsr1"
-    } else {
-      "integer"
-    }
-    let sharp = if idx == 1 || idx == 2 || idx == 5 { 1.0 } else if idx == 3 { 0.55 } else { 0.65 }
-    let next : Array[PipelineStage] = [
-      PipelineStage::{ id: "s1", kind, enabled: true, param_a: sharp, param_b: 0.0, custom_path: "" },
-    ]
-    let mut i = 1
-    while i < p.stages.length() {
-      next.push(p.stages[i])
-      i += 1
-    }
-    ScalingProfile::{ ..p, stages: next }
-  })
-}
-
-fn simple_fg_level(p : ScalingProfile) -> Int {
-  if p.fg_engine == "off" {
-    0
-  } else if p.fg_mode == "adaptive" {
-    if p.fg_target_fps > 30 && p.fg_target_fps <= 144 { 1 } else { 4 }
-  } else if p.fg_multiplier >= 3 {
-    3
-  } else {
-    2
+  if hud_wid.v > 0 && hud_visible.untracked() {
+    ps_place_hud(hud_wid.v, c, hud_win_w.to_int(), hud_win_h.to_int(), 1)
   }
-}
-
-fn set_simple_fg_level(level : Int) -> Unit {
-  update_selected_profile(fn(p) {
-    if level == 0 {
-      ScalingProfile::{ ..p, fg_engine: "off" }
-    } else if level == 1 {
-      ScalingProfile::{ ..p, fg_engine: "auto_of", fg_mode: "adaptive", fg_multiplier: 2, fg_target_fps: 120, fg_hud_protect: true }
-    } else if level == 2 {
-      ScalingProfile::{ ..p, fg_engine: "auto_of", fg_mode: "fixed", fg_multiplier: 2, fg_hud_protect: true }
-    } else if level == 3 {
-      ScalingProfile::{ ..p, fg_engine: "auto_of", fg_mode: "fixed", fg_multiplier: 3, fg_hud_protect: true }
-    } else {
-      ScalingProfile::{ ..p, fg_engine: "auto_of", fg_mode: "adaptive", fg_multiplier: 2, fg_target_fps: 0, fg_hud_protect: true }
-    }
-  })
 }
 
 fn simple_beauty_level(p : ScalingProfile) -> Int {
@@ -475,6 +600,20 @@ fn simple_beauty_level(p : ScalingProfile) -> Int {
   }
 }
 
+fn beauty_preset_values(level : Int) -> (Double, Double, Double, Double, Double) {
+  if level == 1 {
+    (0.28, 0.78, 0.16, 0.08, 0.08)
+  } else if level == 2 {
+    (0.48, 0.68, 0.30, 0.20, 0.16)
+  } else if level == 3 {
+    (0.66, 0.58, 0.44, 0.34, 0.26)
+  } else if level >= 4 {
+    (0.80, 0.48, 0.56, 0.48, 0.36)
+  } else {
+    (0.0, 0.65, 0.0, 0.0, 0.0)
+  }
+}
+
 fn beauty_level_short(level : Int) -> String {
   if level == 1 {
     tr("素颜", "Bare")
@@ -485,156 +624,205 @@ fn beauty_level_short(level : Int) -> String {
   } else if level == 4 {
     tr("女团", "Idol")
   } else {
-    tr("原图", "Off")
+    tr("关", "Off")
   }
 }
 
-fn beauty_level_summary(level : Int) -> String {
+fn beauty_level_desc(level : Int) -> String {
   if level == 1 {
-    tr("Lv.1 素颜 — 伪素颜去疲态，轻度匀肤淡化黑眼圈，不动轮廓", "Lv.1 Bare — Subtle tone & under-eye refresh, zero contour change")
+    tr("去疲态、淡黑眼圈，不动五官", "Refresh fatigue & under-eye, keep natural shape")
   } else if level == 2 {
-    tr("Lv.2 水光 — 韩式水光肌：通透匀净，轻收轮廓与自然眼神光", "Lv.2 Glow — Korean glass skin: clear luminous tone & gentle contour")
+    tr("通透匀净，轻收轮廓（推荐）", "Luminous glass skin, gentle contour (Default)")
   } else if level == 3 {
-    tr("Lv.3 精修 — 首尔写真馆：冷调粉白、小 V 脸缩鼻翼、淡化法令纹", "Lv.3 Seoul — Studio cool-porcelain tone, V-jaw, slim nose & clear eyes")
+    tr("冷调粉白，小脸、淡法令纹", "Cool porcelain glow, V-jaw & soft laugh lines")
   } else if level == 4 {
-    tr("Lv.4 女团 — 偶像直拍：舞台水光通透、精致小脸大眼、卧蚕润唇", "Lv.4 Idol — Broadcast stage finish: luminous porcelain, V-line, aegyo-sal & lip tint")
+    tr("舞台妆感，小脸大眼、卧蚕润唇", "Stage glow, refined V-line, bright eyes & lip tint")
   } else {
-    tr("已关闭 — 保留原始画面", "Off — Original unmodified image")
+    tr("不处理人像", "No portrait retouching")
   }
+}
+
+fn abs_f(x : Double) -> Double {
+  if x < 0.0 { -x } else { x }
+}
+
+fn is_beauty_customized(p : ScalingProfile) -> Bool {
+  let lv = simple_beauty_level(p)
+  if lv <= 0 { return false }
+  let (sm, dt, br, sl, ey) = beauty_preset_values(lv)
+  abs_f(p.beauty_smooth - sm) > 0.015 ||
+  abs_f(p.beauty_detail - dt) > 0.015 ||
+  abs_f(p.beauty_bright - br) > 0.015 ||
+  abs_f(p.beauty_slim - sl) > 0.015 ||
+  abs_f(p.beauty_eye - ey) > 0.015
 }
 
 fn set_simple_beauty_level(level : Int) -> Unit {
+  let (sm, dt, br, sl, ey) = beauty_preset_values(level)
+  let mode = if level <= 0 { "off" } else if level == 1 { "lv1" } else if level == 2 { "lv2" } else if level == 3 { "lv3" } else { "lv4" }
   update_selected_profile(fn(p) {
-    if level <= 0 {
-      ScalingProfile::{ ..p, beauty_mode: "off", beauty_smooth: 0.0, beauty_slim: 0.0, beauty_eye: 0.0, beauty_bright: 0.0, beauty_detail: 0.65 }
-    } else if level == 1 {
-      ScalingProfile::{ ..p, beauty_mode: "lv1", beauty_smooth: 0.25, beauty_slim: 0.08, beauty_eye: 0.06, beauty_bright: 0.12, beauty_detail: 0.75 }
-    } else if level == 2 {
-      ScalingProfile::{ ..p, beauty_mode: "lv2", beauty_smooth: 0.45, beauty_slim: 0.18, beauty_eye: 0.14, beauty_bright: 0.28, beauty_detail: 0.65 }
-    } else if level == 3 {
-      ScalingProfile::{ ..p, beauty_mode: "lv3", beauty_smooth: 0.62, beauty_slim: 0.32, beauty_eye: 0.24, beauty_bright: 0.40, beauty_detail: 0.55 }
-    } else {
-      ScalingProfile::{ ..p, beauty_mode: "lv4", beauty_smooth: 0.78, beauty_slim: 0.46, beauty_eye: 0.36, beauty_bright: 0.52, beauty_detail: 0.45 }
+    ScalingProfile::{
+      ..p,
+      beauty_mode: mode,
+      beauty_smooth: sm,
+      beauty_detail: dt,
+      beauty_bright: br,
+      beauty_slim: sl,
+      beauty_eye: ey,
     }
   })
 }
 
-fn active_scene_idx(p : ScalingProfile) -> Int {
-  let u = simple_upscaler_idx(p)
-  let fg = simple_fg_level(p)
-  if u == 3 && fg == 1 {
-    0
-  } else if (u == 1 || u == 2) && (fg == 1 || fg == 2) {
-    1
-  } else if u == 5 && fg == 0 {
-    2
-  } else if u == 3 && fg == 4 {
-    3
-  } else {
-    -1
+fn set_beauty_param(param_idx : Int, pct : Double) -> Unit {
+  let v = if pct < 0.0 { 0.0 } else if pct > 100.0 { 1.0 } else { pct / 100.0 }
+  update_selected_profile(fn(p) {
+    if param_idx == 0 {
+      ScalingProfile::{ ..p, beauty_smooth: v }
+    } else if param_idx == 1 {
+      ScalingProfile::{ ..p, beauty_detail: v }
+    } else if param_idx == 2 {
+      ScalingProfile::{ ..p, beauty_bright: v }
+    } else if param_idx == 3 {
+      ScalingProfile::{ ..p, beauty_slim: v }
+    } else {
+      ScalingProfile::{ ..p, beauty_eye: v }
+    }
+  })
+}
+
+fn reset_beauty_to_preset() -> Unit {
+  let lv = simple_beauty_level(selected_profile())
+  set_simple_beauty_level(lv)
+  if ui_page.untracked() == "beauty" {
+    refresh_beauty_preview()
   }
 }
 
-fn apply_scene_preset(idx : Int) -> Unit {
-  if idx == 0 {
-    set_simple_upscaler_idx(3)
-    set_simple_fg_level(1)
-  } else if idx == 1 {
-    set_simple_upscaler_idx(2)
-    set_simple_fg_level(2)
-  } else if idx == 2 {
-    set_simple_upscaler_idx(5)
-    set_simple_fg_level(0)
-  } else if idx == 3 {
-    set_simple_upscaler_idx(3)
-    set_simple_fg_level(4)
-  }
+fn clear_preview_images_for_test() -> Unit {
+  ui::images_reset()
+  beauty_raw_key.set("")
+  beauty_preview_key.set("")
+  beauty_cached_keys.v = []
+  preview_image_key.set("")
+  fg_preview_image_key.set("")
 }
 
-fn active_config_summary(p : ScalingProfile) -> String {
-  let u = simple_upscaler_idx(p)
-  let up_txt = if u == 1 {
-    if p.rtx_truehdr { tr("RTX VSR + HDR", "RTX VSR + HDR") } else { tr("RTX VSR 超分", "RTX VSR") }
-  } else if u == 2 {
-    tr("ArtCNN 超分", "ArtCNN")
-  } else if u == 3 {
-    tr("NIS 超分", "NIS")
-  } else if u == 4 {
-    tr("FSR 超分", "FSR")
-  } else if u == 5 {
-    tr("整数倍", "Integer")
+fn first_char_avatar(name : String) -> String {
+  let b = name.to_bytes()
+  let n = b.length()
+  if n == 0 { return "P" }
+  let c0 = b[0].to_int()
+  let sb = StringBuilder::new()
+  if c0 < 0x80 {
+    let up = if c0 >= 97 && c0 <= 122 { c0 - 32 } else { c0 }
+    sb.write_char(int_to_char(up))
+  } else if (c0 & 0xE0) == 0xC0 && n >= 2 {
+    let c1 = b[1].to_int()
+    sb.write_char(int_to_char(((c0 & 0x1F) << 6) | (c1 & 0x3F)))
+  } else if (c0 & 0xF0) == 0xE0 && n >= 3 {
+    let c1 = b[1].to_int()
+    let c2 = b[2].to_int()
+    sb.write_char(int_to_char(((c0 & 0x0F) << 12) | ((c1 & 0x3F) << 6) | (c2 & 0x3F)))
+  } else if (c0 & 0xF8) == 0xF0 && n >= 4 {
+    let c1 = b[1].to_int()
+    let c2 = b[2].to_int()
+    let c3 = b[3].to_int()
+    sb.write_char(int_to_char(((c0 & 0x07) << 18) | ((c1 & 0x3F) << 12) | ((c2 & 0x3F) << 6) | (c3 & 0x3F)))
   } else {
-    tr("无超分", "No Upscale")
+    sb.write_char('P')
   }
-  let fg = simple_fg_level(p)
-  let rife_tag = p.fg_engine == "dml_rife"
-  let fg_txt = if fg == 1 {
-    let tf = if p.fg_target_fps > 30 { p.fg_target_fps } else { 120 }
-    if rife_tag { tr(" · RIFE \{tf}帧", " · RIFE \{tf}") } else { tr(" · 目标 \{tf} 帧", " · \{tf} FPS") }
-  } else if fg == 2 {
-    if rife_tag { tr(" · RIFE 2×", " · RIFE 2x") } else { tr(" · 2× 补帧", " · 2x FG") }
-  } else if fg == 3 {
-    if rife_tag { tr(" · RIFE 3×", " · RIFE 3x") } else { tr(" · 3× 补帧", " · 3x FG") }
-  } else if fg == 4 {
-    tr(" · 满刷补帧", " · Max Hz FG")
-  } else {
-    ""
-  }
-  let bl = simple_beauty_level(p)
-  let bt_txt = if bl > 0 {
-    tr(" · 美颜 \{beauty_level_short(bl)}", " · Beauty \{beauty_level_short(bl)}")
-  } else {
-    ""
-  }
-  "\{up_txt}\{fg_txt}\{bt_txt}"
+  sb.to_string()
 }
 
-fn upscaler_pill_short(p : ScalingProfile) -> (Bool, String) {
-  let u = simple_upscaler_idx(p)
-  if u == 1 {
-    (true, "RTX VSR")
-  } else if u == 2 {
-    (true, "ArtCNN")
-  } else if u == 3 {
-    (true, "NIS")
-  } else if u == 4 {
-    (true, "FSR")
-  } else if u == 5 {
-    (true, tr("整数", "Int"))
-  } else {
-    (false, tr("关", "Off"))
+fn strip_exe_ext(exe : String) -> String {
+  let lo = ascii_lower(exe)
+  if lo.contains(".exe") && exe.to_bytes().length() > 4 {
+    let b = exe.to_bytes()
+    let cut = b.length() - 4
+    let sb = StringBuilder::new()
+    let mut i = 0
+    while i < cut {
+      let c = b[i].to_int()
+      if c < 0x80 { sb.write_char(int_to_char(c)) }
+      i += 1
+    }
+    return sb.to_string()
   }
+  exe
 }
 
-fn fg_pill_short(p : ScalingProfile) -> (Bool, String) {
-  let fg = simple_fg_level(p)
-  let rife = p.fg_engine == "dml_rife"
-  if fg == 1 {
-    let tf = if p.fg_target_fps > 30 { p.fg_target_fps } else { 120 }
-    (true, if rife { "RIFE \{tf}" } else { tr("\{tf}帧", "\{tf}") })
-  } else if fg == 2 {
-    (true, if rife { "RIFE 2×" } else { "2×" })
-  } else if fg == 3 {
-    (true, if rife { "RIFE 3×" } else { "3×" })
-  } else if fg == 4 {
-    (true, tr("满刷", "Max"))
+fn create_profile_from_window(win_idx : Int, tpl_idx : Int) -> Unit {
+  let defaults = default_profiles()
+  let base = if tpl_idx == 1 && defaults.length() > 1 {
+    defaults[1]
+  } else if tpl_idx == 2 && defaults.length() > 2 {
+    defaults[2]
+  } else if tpl_idx == 3 {
+    find_profile_by_id("default")
   } else {
-    (false, tr("关", "Off"))
+    defaults[0]
   }
+  let wins = windows_ref.v
+  let (exe, disp_name) = if wins.length() > 0 {
+    let wi = if win_idx >= 0 && win_idx < wins.length() { win_idx } else { 0 }
+    let w = wins[wi]
+    let nm = if w.title != "" {
+      let parts = w.title.split(" — ")
+      if parts.length() > 0 && parts[0] != "" { parts[0] } else { strip_exe_ext(w.exe_name) }
+    } else {
+      strip_exe_ext(w.exe_name)
+    }
+    (w.exe_name, if nm != "" { nm } else { tr_now("新配置", "New Profile") })
+  } else {
+    let n = profiles_ref.v.length() + 1
+    ("", tr_now("配置 \{n}", "Profile \{n}"))
+  }
+  let n = profiles_ref.v.length() + 1
+  let id = "app-\{n}-\{ps_now_ms().to_int()}"
+  let created = ScalingProfile::{
+    ..base,
+    id,
+    name: disp_name,
+    match_exe: exe,
+    match_title: "",
+    auto_scale: exe != "",
+    auto_delay_ms: 0,
+  }
+  let next : Array[ScalingProfile] = []
+  let all = profiles_ref.v
+  let mut i = 0
+  while i < all.length() {
+    next.push(all[i])
+    i += 1
+  }
+  next.push(created)
+  profiles_ref.v = next
+  profiles_ver.set(profiles_ver.untracked() + 1)
+  persist_profiles()
+  select_profile_by_id(id)
 }
 
-fn quality_nav_badge(p : ScalingProfile) -> String {
-  let (u_on, u_s) = upscaler_pill_short(p)
-  let (f_on, f_s) = fg_pill_short(p)
-  if u_on && f_on {
-    "\{u_s}·\{f_s}"
-  } else if u_on {
-    u_s
-  } else if f_on {
-    f_s
-  } else {
-    ""
+fn delete_selected_profile() -> Unit {
+  let id = selected_profile_id.untracked()
+  if id == "default" { return }
+  if scaling_active.untracked() && running_profile_id.untracked() == id {
+    stop_scaling_now()
   }
+  let all = profiles_ref.v
+  let next : Array[ScalingProfile] = []
+  let mut i = 0
+  while i < all.length() {
+    if all[i].id != id { next.push(all[i]) }
+    i += 1
+  }
+  if next.length() == 0 {
+    profiles_ref.v = default_profiles()
+  } else {
+    profiles_ref.v = next
+  }
+  profiles_ver.set(profiles_ver.untracked() + 1)
+  persist_profiles()
+  select_profile_by_id(profiles_ref.v[0].id)
 }
 
 let vram_headroom_mb : Int = 384
@@ -659,7 +847,7 @@ fn estimate_profile_vram_mb(p : ScalingProfile, dst_w : Int, dst_h : Int, hdr : 
     let spx = sw.to_int64() * sh.to_int64()
     bytes += spx * 20L + (spx * 4L) * 16L
   }
-  if p.fg_engine != "off" {
+  if fg_is_enabled(p) {
     bytes += px * bpp * 3L
     let fscale = if p.fg_flow_scale < 35 { 35 } else if p.fg_flow_scale > 100 { 100 } else { p.fg_flow_scale }
     let of_px = (px * fscale.to_int64() * fscale.to_int64()) / 10000L
@@ -687,7 +875,7 @@ fn describe_heavy_features(p : ScalingProfile) -> (String, String) {
     zh.push("ArtCNN 神经超分")
     en.push("ArtCNN")
   }
-  if p.fg_engine != "off" {
+  if fg_is_enabled(p) {
     if p.fg_mode == "adaptive" {
       zh.push("自适应补帧")
       en.push("Adaptive FG")
@@ -728,67 +916,14 @@ fn selected_window_summary() -> String {
   while i < all.length() {
     if all[i].handle == h {
       let w = all[i]
-      return "\{w.title} (\{w.width}×\{w.height})"
+      return if w.title != "" { w.title } else { w.exe_name }
     }
     i += 1
   }
-  "Active foreground window"
-}
-
-fn tr(zh : String, en : String) -> String {
-  if app_lang.get() == "zh" { zh } else { en }
-}
-
-fn tr_now(zh : String, en : String) -> String {
-  if app_lang.untracked() == "zh" { zh } else { en }
-}
-
-fn target_summary_text() -> String {
-  let cap_mode = capture_scope.get()
-  let d = countdown_delay_secs.get()
-  let hk = hotkey_label.get()
-  if cap_mode == "display" {
-    tr("整屏模式 · 直接零拷贝捕获整个显示器", "Full Display · Captures entire monitor directly")
-  } else if cap_mode == "window" && selected_window_handle.get() > 0L {
-    let win_s = selected_window_summary()
-    tr("固定窗口：\{win_s}", "Pinned window: \{win_s}")
+  if all.length() > 0 {
+    if all[0].title != "" { all[0].title } else { all[0].exe_name }
   } else {
-    tr("当前前台窗口 · 切到应用按 \{hk}，或点开始（\{d}秒倒计时）", "Active Window · Press \{hk} in any app, or Start (\{d}s delay)")
-  }
-}
-
-fn app_icon_initial(exe : String, title : String) -> String {
-  let src = if exe != "" { exe } else { title }
-  let b = src.to_bytes()
-  let mut i = 0
-  while i < b.length() {
-    let c = b[i].to_int()
-    if (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) {
-      let up = if c >= 97 && c <= 122 { c - 32 } else { c }
-      let sb = StringBuilder::new()
-      sb.write_char(int_to_char(up))
-      return sb.to_string()
-    }
-    i += 1
-  }
-  "A"
-}
-
-fn app_icon_tint(exe : String) -> Int64 {
-  let b = exe.to_bytes()
-  let mut h = 0
-  let mut i = 0
-  while i < b.length() {
-    h = (h * 31 + b[i].to_int()) & 0x7FFFFFFF
-    i += 1
-  }
-  match h % 6 {
-    0 => 0x0284C7FFL
-    1 => 0x059669FFL
-    2 => 0x7C3AEDFFL
-    3 => 0xD97706FFL
-    4 => 0xDB2777FFL
-    _ => 0x2563EBFFL
+    tr("尚未选择窗口", "No window selected")
   }
 }
 
@@ -824,7 +959,7 @@ fn seed_demo_hardware_if_empty() -> Unit {
     displays_ref.v = [
       DisplayOutputInfo::{
         index: 0,
-        name: "Primary Display 4K HDR",
+        name: "1",
         width: 3840,
         height: 2160,
         refresh_hz: 240,
@@ -835,31 +970,11 @@ fn seed_demo_hardware_if_empty() -> Unit {
   }
   if windows_ref.v.length() == 0 {
     windows_ref.v = [
-      LiveWindowInfo::{ handle: 1001L, pid: 4120, title: "Elden Ring — Borderless", exe_name: "eldenring.exe", width: 1920, height: 1080, dpi: 96 },
-      LiveWindowInfo::{ handle: 1002L, pid: 5310, title: "mpv — Frieren EP01 [1080p]", exe_name: "mpv.exe", width: 1280, height: 720, dpi: 96 },
-      LiveWindowInfo::{ handle: 1003L, pid: 6204, title: "RetroArch — Chrono Trigger", exe_name: "retroarch.exe", width: 512, height: 448, dpi: 96 },
+      LiveWindowInfo::{ handle: 1001L, pid: 4120, title: "艾尔登法环", exe_name: "eldenring.exe", width: 1920, height: 1080, dpi: 96 },
+      LiveWindowInfo::{ handle: 1002L, pid: 5310, title: "葬送的芙莉莲 第 1 集", exe_name: "mpv.exe", width: 1280, height: 720, dpi: 96 },
+      LiveWindowInfo::{ handle: 1003L, pid: 6204, title: "时空之轮", exe_name: "retroarch.exe", width: 512, height: 448, dpi: 96 },
     ]
     windows_ver.set(windows_ver.untracked() + 1)
-  }
-  if bench_items_ref.v.length() == 0 {
-    bench_items_ref.v = [
-      BenchResultItem::{ algo: "fsr1", label: "AMD FSR 1.0 (EASU+RCAS)", src_w: 1280, src_h: 720, dst_w: 2560, dst_h: 1440, gpu_ms: 0.34, psnr_db: 31.8, out_path: "" },
-      BenchResultItem::{ algo: "nis", label: "NVIDIA Image Scaling", src_w: 1280, src_h: 720, dst_w: 2560, dst_h: 1440, gpu_ms: 0.28, psnr_db: 31.4, out_path: "" },
-      BenchResultItem::{ algo: "sgsr", label: "Qualcomm SGSR", src_w: 1280, src_h: 720, dst_w: 2560, dst_h: 1440, gpu_ms: 0.21, psnr_db: 30.9, out_path: "" },
-      BenchResultItem::{ algo: "anime4k", label: "Anime4K Restore+Upscale", src_w: 1280, src_h: 720, dst_w: 2560, dst_h: 1440, gpu_ms: 0.42, psnr_db: 30.2, out_path: "" },
-      BenchResultItem::{ algo: "bcas", label: "Bicubic Catmull-Rom + CAS", src_w: 1280, src_h: 720, dst_w: 2560, dst_h: 1440, gpu_ms: 0.26, psnr_db: 31.5, out_path: "" },
-      BenchResultItem::{ algo: "xbr", label: "Hyllian xBR-lv2", src_w: 1280, src_h: 720, dst_w: 2560, dst_h: 1440, gpu_ms: 0.31, psnr_db: 29.7, out_path: "" },
-      BenchResultItem::{ algo: "integer", label: "Integer Pixel Perfect", src_w: 1280, src_h: 720, dst_w: 2560, dst_h: 1440, gpu_ms: 0.08, psnr_db: 28.4, out_path: "" },
-    ]
-    bench_ver.set(bench_ver.untracked() + 1)
-  }
-  if fg_bench_items_ref.v.length() == 0 {
-    fg_bench_items_ref.v = [
-      FgBenchResultItem::{ engine: "naive_blend", label: "Naive 50/50 Blend (Baseline)", width: 1280, height: 720, gpu_ms: 0.01, psnr_db: 22.8, motion_psnr_db: 17.4, hud_psnr_db: 52.0, hud_mask_pct: 0.0, out_path: "" },
-      FgBenchResultItem::{ engine: "prismflow_no_hud", label: "PrismFlow OF (HUD Protect OFF)", width: 1280, height: 720, gpu_ms: 1.42, psnr_db: 31.2, motion_psnr_db: 30.8, hud_psnr_db: 28.4, hud_mask_pct: 0.0, out_path: "" },
-      FgBenchResultItem::{ engine: "prismflow_hud", label: "PrismFlow OF (HUD Protect ON)", width: 1280, height: 720, gpu_ms: 1.48, psnr_db: 34.9, motion_psnr_db: 31.1, hud_psnr_db: 55.2, hud_mask_pct: 9.4, out_path: "" },
-    ]
-    fg_bench_ver.set(fg_bench_ver.untracked() + 1)
   }
 }
 
@@ -879,12 +994,15 @@ fn load_persisted_profiles() -> Unit {
   if loaded.length() > 0 {
     profiles_ref.v = loaded
     selected_profile_id.set(loaded[0].id)
+    running_profile_id.set(loaded[0].id)
+    running_profile_snap.v = loaded[0]
     profiles_ver.set(profiles_ver.untracked() + 1)
+    sync_profile_fields()
   }
 }
 
 fn settings_to_json() -> String {
-  "{\"lang\":\"\{json_esc(app_lang.untracked())}\",\"dark\":\{app_dark.untracked()},\"startup_pro\":\{startup_pro_mode.untracked()},\"capture_scope\":\"\{json_esc(capture_scope.untracked())}\",\"countdown_delay_secs\":\{countdown_delay_secs.untracked()},\"hud_corner\":\{hud_corner.untracked()},\"hud_style\":\"\{json_esc(hud_style.untracked())}\",\"minimize_to_tray\":\{minimize_to_tray.untracked()}}"
+  "{\"lang\":\"\{json_esc(app_lang.untracked())}\",\"dark\":\{app_dark.untracked()},\"capture_scope\":\"\{json_esc(capture_scope.untracked())}\",\"countdown_delay_secs\":\{countdown_delay_secs.untracked()},\"hud_corner\":\{hud_corner.untracked()},\"hud_style\":\"\{json_esc(hud_style.untracked())}\",\"minimize_to_tray\":\{minimize_to_tray.untracked()}}"
 }
 
 fn apply_settings_json(raw : String) -> Unit {
@@ -895,11 +1013,8 @@ fn apply_settings_json(raw : String) -> Unit {
       let dark = jbool(o, "dark", false)
       app_dark.set(dark)
       lg::set_dark(Some(dark))
-      let sp = jbool(o, "startup_pro", false)
-      startup_pro_mode.set(sp)
-      pro_mode.set(sp)
       let cs = jstr(o, "capture_scope", "active")
-      if cs == "display" || cs == "active" {
+      if cs == "display" || cs == "active" || cs == "window" {
         capture_scope.set(cs)
       }
       let d = jint(o, "countdown_delay_secs", 5)
@@ -935,9 +1050,9 @@ fn reset_default_settings() -> Unit {
   app_lang.set("zh")
   app_dark.set(false)
   lg::set_dark(Some(false))
-  startup_pro_mode.set(false)
   capture_scope.set("active")
   selected_window_handle.set(0L)
+  win_picker_open.set(false)
   countdown_delay_secs.set(5)
   hud_corner.set(0)
   hud_style.set("minimal")

@@ -22,18 +22,16 @@ pub struct ScalingProfile {
   pub fit_mode : String
   pub scale_factor : Double
   pub content_restore : String
-  pub windowed_mode : Bool
-  pub resize_before : Bool
   pub stages : Array[PipelineStage]
   pub fg_engine : String
   pub fg_mode : String
   pub fg_multiplier : Int
   pub fg_target_fps : Int
+  pub fg_last_target : Int
   pub fg_flow_scale : Int
   pub fg_quality : String
   pub fg_hud_protect : Bool
   pub capture_api : String
-  pub queue_target : Int
   pub sync_mode : String
   pub max_latency : Int
   pub vrr_support : Bool
@@ -170,14 +168,14 @@ pub struct EngineCapabilities {
 fn empty_capabilities() -> EngineCapabilities {
   EngineCapabilities::{
     capture_zero_copy: true,
-    capture_label: "Zero-Copy GPU Capture",
+    capture_label: "WGC",
     hdr_scrgb: true,
     sdr_white_nits: 240.0,
-    hw_of_name: "PrismFlow Optical Flow",
+    hw_of_name: "NvOFA",
     hw_of_ready: true,
     custom_shader_ready: true,
     multi_stage_pingpong: true,
-    summary: "Multi-Stage Ping-Pong · Optical Flow FG · HUD Protection",
+    summary: "",
   }
 }
 
@@ -209,7 +207,7 @@ fn empty_telemetry() -> EngineTelemetry {
     hdr_active: false,
     dropped_frames: 0,
     present_mode: "",
-    backend_name: "Idle (0 MB VRAM)",
+    backend_name: "",
     error: "",
   }
 }
@@ -385,11 +383,11 @@ fn profile_to_json(p : ScalingProfile) -> String {
 
 fn profile_to_json_with_delay(p : ScalingProfile, delay_ms : Int) -> String {
   let sb = StringBuilder::new()
-  sb.write_string("{\"id\":\"\{json_esc(p.id)}\",\"name\":\"\{json_esc(p.name)}\",\"delay_ms\":\{delay_ms},")
+  sb.write_string("{\"id\":\"\{json_esc(p.id)}\",\"name\":\"\{json_esc(p.name)}\",\"delay_ms\":\{delay_ms},\"lang\":\"\{json_esc(app_lang.untracked())}\",")
   sb.write_string("\"match_exe\":\"\{json_esc(p.match_exe)}\",\"match_title\":\"\{json_esc(p.match_title)}\",")
   sb.write_string("\"auto_scale\":\{p.auto_scale},\"auto_delay_ms\":\{p.auto_delay_ms},")
   sb.write_string("\"scaling_mode\":\"\{json_esc(p.scaling_mode)}\",\"fit_mode\":\"\{json_esc(p.fit_mode)}\",")
-  sb.write_string("\"scale_factor\":\{p.scale_factor},\"content_restore\":\"\{json_esc(p.content_restore)}\",\"windowed_mode\":\{p.windowed_mode},\"resize_before\":\{p.resize_before},")
+  sb.write_string("\"scale_factor\":\{p.scale_factor},\"content_restore\":\"\{json_esc(p.content_restore)}\",")
   sb.write_string("\"stages\":[")
   let mut i = 0
   while i < p.stages.length() {
@@ -398,9 +396,9 @@ fn profile_to_json_with_delay(p : ScalingProfile, delay_ms : Int) -> String {
     i += 1
   }
   sb.write_string("],\"fg_engine\":\"\{json_esc(p.fg_engine)}\",\"fg_mode\":\"\{json_esc(p.fg_mode)}\",")
-  sb.write_string("\"fg_multiplier\":\{p.fg_multiplier},\"fg_target_fps\":\{p.fg_target_fps},")
+  sb.write_string("\"fg_multiplier\":\{p.fg_multiplier},\"fg_target_fps\":\{p.fg_target_fps},\"fg_last_target\":\{p.fg_last_target},")
   sb.write_string("\"fg_flow_scale\":\{p.fg_flow_scale},\"fg_quality\":\"\{json_esc(p.fg_quality)}\",\"fg_hud_protect\":\{p.fg_hud_protect},")
-  sb.write_string("\"capture_api\":\"\{json_esc(p.capture_api)}\",\"queue_target\":\{p.queue_target},")
+  sb.write_string("\"capture_api\":\"\{json_esc(p.capture_api)}\",")
   sb.write_string("\"sync_mode\":\"\{json_esc(p.sync_mode)}\",\"max_latency\":\{p.max_latency},")
   sb.write_string("\"vrr_support\":\{p.vrr_support},\"hdr_mode\":\"\{json_esc(p.hdr_mode)}\",\"rtx_truehdr\":\{p.rtx_truehdr},\"draw_hud\":\{p.draw_hud},")
   let hc_str = if hud_corner.untracked() == 1 { "top_right" } else { "top_left" }
@@ -408,7 +406,7 @@ fn profile_to_json_with_delay(p : ScalingProfile, delay_ms : Int) -> String {
   sb.write_string("\"cursor_clip\":\{p.cursor_clip},\"cursor_scale\":\{p.cursor_scale},\"cursor_hide\":\{p.cursor_hide},\"cursor_decouple\":\{p.cursor_decouple},")
   sb.write_string("\"gpu_index\":\{p.gpu_index},\"display_index\":\{p.display_index},")
   sb.write_string("\"crop_enabled\":\{p.crop_enabled},\"crop_left\":\{p.crop_left},\"crop_top\":\{p.crop_top},\"crop_right\":\{p.crop_right},\"crop_bottom\":\{p.crop_bottom},")
-  sb.write_string("\"split_compare\":\{p.split_compare},\"split_pos\":\{p.split_pos},")
+  sb.write_string("\"split_compare\":false,\"split_pos\":\{p.split_pos},")
   sb.write_string("\"beauty_mode\":\"\{json_esc(p.beauty_mode)}\",\"beauty_smooth\":\{p.beauty_smooth},\"beauty_slim\":\{p.beauty_slim},")
   sb.write_string("\"beauty_eye\":\{p.beauty_eye},\"beauty_bright\":\{p.beauty_bright},\"beauty_detail\":\{p.beauty_detail}}")
   sb.to_string()
@@ -425,6 +423,20 @@ fn parse_stage_obj(o : json::JsonObject, idx : Int) -> PipelineStage {
   }
 }
 
+fn migrate_builtin_profile_name(id : String, raw_name : String) -> String {
+  if id == "default" && (raw_name == "Default (3D Games)" || raw_name == "Default" || raw_name == "") {
+    "默认"
+  } else if id == "anime" && raw_name == "Anime & Visual Novels" {
+    "动漫与视频"
+  } else if id == "pixel" && raw_name == "Retro & Pixel Art" {
+    "像素与复古"
+  } else if id == "hdr-240" && raw_name == "4K 240Hz Competitive" {
+    "高刷竞技"
+  } else {
+    raw_name
+  }
+}
+
 fn parse_profile_obj(o : json::JsonObject) -> ScalingProfile {
   let raw_stages = jarr(o, "stages")
   let stages : Array[PipelineStage] = []
@@ -436,9 +448,20 @@ fn parse_profile_obj(o : json::JsonObject) -> ScalingProfile {
     }
     i += 1
   }
+  let id = jstr(o, "id", "default")
+  let raw_eng = jstr(o, "fg_engine", "auto_of")
+  let raw_mode = jstr(o, "fg_mode", "adaptive")
+  let (fg_engine, fg_mode) = if raw_eng == "off" {
+    ("auto_of", "off")
+  } else {
+    (raw_eng, if raw_mode == "off" || raw_mode == "fixed" || raw_mode == "adaptive" { raw_mode } else { "adaptive" })
+  }
+  let tf = jint(o, "fg_target_fps", 120)
+  let lt_raw = jint(o, "fg_last_target", if tf > 30 { tf } else { 120 })
+  let fg_last_target = if lt_raw >= 60 { lt_raw } else { 120 }
   ScalingProfile::{
-    id: jstr(o, "id", "default"),
-    name: jstr(o, "name", "Default"),
+    id,
+    name: migrate_builtin_profile_name(id, jstr(o, "name", "默认")),
     match_exe: jstr(o, "match_exe", ""),
     match_title: jstr(o, "match_title", ""),
     auto_scale: jbool(o, "auto_scale", false),
@@ -447,18 +470,16 @@ fn parse_profile_obj(o : json::JsonObject) -> ScalingProfile {
     fit_mode: jstr(o, "fit_mode", "aspect"),
     scale_factor: jnum(o, "scale_factor", 1.5),
     content_restore: jstr(o, "content_restore", "off"),
-    windowed_mode: jbool(o, "windowed_mode", false),
-    resize_before: jbool(o, "resize_before", false),
     stages,
-    fg_engine: jstr(o, "fg_engine", "auto_of"),
-    fg_mode: jstr(o, "fg_mode", "adaptive"),
+    fg_engine,
+    fg_mode,
     fg_multiplier: jint(o, "fg_multiplier", 2),
-    fg_target_fps: jint(o, "fg_target_fps", 120),
+    fg_target_fps: tf,
+    fg_last_target,
     fg_flow_scale: jint(o, "fg_flow_scale", 50),
     fg_quality: jstr(o, "fg_quality", "balanced"),
     fg_hud_protect: jbool(o, "fg_hud_protect", true),
     capture_api: jstr(o, "capture_api", "wgc"),
-    queue_target: jint(o, "queue_target", 1),
     sync_mode: jstr(o, "sync_mode", "vrr"),
     max_latency: jint(o, "max_latency", 1),
     vrr_support: jbool(o, "vrr_support", true),
@@ -476,14 +497,14 @@ fn parse_profile_obj(o : json::JsonObject) -> ScalingProfile {
     crop_top: jint(o, "crop_top", 0),
     crop_right: jint(o, "crop_right", 0),
     crop_bottom: jint(o, "crop_bottom", 0),
-    split_compare: jbool(o, "split_compare", false),
+    split_compare: false,
     split_pos: jnum(o, "split_pos", 0.5),
     beauty_mode: jstr(o, "beauty_mode", "off"),
     beauty_smooth: jnum(o, "beauty_smooth", 0.0),
     beauty_slim: jnum(o, "beauty_slim", 0.0),
     beauty_eye: jnum(o, "beauty_eye", 0.0),
     beauty_bright: jnum(o, "beauty_bright", 0.0),
-    beauty_detail: jnum(o, "beauty_detail", 0.55),
+    beauty_detail: jnum(o, "beauty_detail", 0.65),
   }
 }
 
@@ -582,7 +603,7 @@ fn parse_displays_json(raw : String) -> Array[DisplayOutputInfo] {
           json::Json::Object(o) =>
             out.push(DisplayOutputInfo::{
               index: jint(o, "index", i),
-              name: jstr(o, "name", "Display \{i + 1}"),
+              name: jstr(o, "name", "\{i + 1}"),
               width: jint(o, "w", 1920),
               height: jint(o, "h", 1080),
               refresh_hz: jint(o, "hz", 60),
@@ -629,7 +650,7 @@ fn parse_telemetry_obj(o : json::JsonObject) -> EngineTelemetry {
     hdr_active: jbool(o, "hdr", false),
     dropped_frames: jint(o, "dropped", 0),
     present_mode: jstr(o, "present_mode", ""),
-    backend_name: jstr(o, "backend", "Idle"),
+    backend_name: jstr(o, "backend", ""),
     error: jstr(o, "error", ""),
   }
 }
@@ -670,14 +691,14 @@ fn parse_capabilities_json(raw : String) -> EngineCapabilities {
     Some(json::Json::Object(o)) =>
       EngineCapabilities::{
         capture_zero_copy: jbool(o, "capture_zero_copy", true),
-        capture_label: jstr(o, "capture_label", "GPU Capture"),
+        capture_label: jstr(o, "capture_label", "WGC"),
         hdr_scrgb: jbool(o, "hdr_scrgb", false),
         sdr_white_nits: jnum(o, "sdr_white_nits", 240.0),
-        hw_of_name: jstr(o, "hw_of_name", "PrismFlow Compute OF"),
+        hw_of_name: jstr(o, "hw_of_name", "PrismFlow"),
         hw_of_ready: jbool(o, "hw_of_ready", false),
         custom_shader_ready: jbool(o, "custom_shader_ready", true),
         multi_stage_pingpong: jbool(o, "multi_stage_pingpong", true),
-        summary: jstr(o, "summary", "Multi-Stage Ping-Pong · Optical Flow FG"),
+        summary: jstr(o, "summary", ""),
       }
     _ => empty_capabilities()
   }

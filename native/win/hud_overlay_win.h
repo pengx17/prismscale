@@ -30,6 +30,7 @@ enum HudStyle : int {
 struct HudState {
   int style = HUD_MINIMAL;
   int corner = 0; // 0 = top-left, 1 = top-right
+  bool dark_ink = false;
   int cap_fps = 0;
   int out_fps = 0;
   bool fg_on = false;
@@ -125,8 +126,8 @@ public:
 
     float scale = (std::max)(1.0f, (std::min)(2.5f, (float)dst_h / 1080.0f));
     char key[256];
-    snprintf(key, sizeof key, "%d|%d|%d|%d|%d|%.1f|%d|%d|%s|%s|%.2f",
-             eff_style, st.corner, st.cap_fps, st.out_fps, st.fg_on ? 1 : 0,
+    snprintf(key, sizeof key, "%d|%d|%d|%d|%d|%d|%.1f|%d|%d|%s|%s|%.2f",
+             eff_style, st.corner, st.dark_ink ? 1 : 0, st.cap_fps, st.out_fps, st.fg_on ? 1 : 0,
              st.frame_ms, st.dropped, st.is_vrr ? 1 : 0, st.badge.c_str(), st.toast.c_str(), scale);
 
     if (key != last_key_ || !tex || !srv) {
@@ -188,8 +189,8 @@ public:
 
     const wchar_t *labels[3] = {
       L"旧版 V11 胶囊 Pill（太大太抢眼，已移除）",
-      L"新版 V11.1 · 极简（默认 · 仅小号无框数字）",
-      L"新版 V11.1 · 详情（无框单行 · 含耗时与引擎）"
+      L"V12 · 极简（默认 · 按背景深浅自适应）",
+      L"V12 · 详情（无框单行 · 含耗时与引擎）"
     };
     float ys[3] = { 34.0f, 130.0f, 212.0f };
     for (int i = 0; i < 3; i++) {
@@ -239,13 +240,15 @@ public:
       }
     };
 
-    HudState s1; s1.style = HUD_MINIMAL; s1.cap_fps = 60; s1.out_fps = 120; s1.fg_on = true;
-    HudState s2; s2.style = HUD_DETAIL;  s2.cap_fps = 60; s2.out_fps = 120; s2.fg_on = true; s2.frame_ms = 4.1; s2.is_vrr = true; s2.badge = "VSR";
+    HudState s1; s1.style = HUD_MINIMAL; s1.cap_fps = 60; s1.out_fps = 120; s1.fg_on = true; s1.dark_ink = false;
+    HudState s1l = s1; s1l.dark_ink = true;
+    HudState s2; s2.style = HUD_DETAIL;  s2.cap_fps = 60; s2.out_fps = 120; s2.fg_on = true; s2.frame_ms = 4.1; s2.is_vrr = true; s2.badge = "VSR"; s2.dark_ink = false;
+    HudState s2l = s2; s2l.dark_ink = true;
 
-    composite_style(s1, 36, (int)(ys[1] * 2));
-    composite_style(s1, 676, (int)(ys[1] * 2));
-    composite_style(s2, 36, (int)(ys[2] * 2));
-    composite_style(s2, 676, (int)(ys[2] * 2));
+    composite_style(s1,  36, (int)(ys[1] * 2));
+    composite_style(s1l, 676, (int)(ys[1] * 2));
+    composite_style(s2,  36, (int)(ys[2] * 2));
+    composite_style(s2l, 676, (int)(ys[2] * 2));
 
     ComPtr<IWICStream> st;
     if (FAILED(wic_->CreateStream(&st)) || FAILED(st->InitializeFromFilename(out_png_path.c_str(), GENERIC_WRITE))) return false;
@@ -288,7 +291,7 @@ private:
     th = m.height;
   }
 
-  static void apply_tight_shadow(std::vector<uint8_t> &px, int w, int h, int rad, int off_y, float strength) {
+  static void apply_tight_shadow(std::vector<uint8_t> &px, int w, int h, int rad, int off_y, float strength, bool light_halo) {
     std::vector<float> a0((size_t)w * h, 0.0f), a1((size_t)w * h, 0.0f);
     for (int i = 0; i < w * h; i++) a0[i] = (float)px[i * 4 + 3] / 255.0f;
     for (int pass = 0; pass < 2; pass++) {
@@ -327,7 +330,14 @@ private:
         float sh_a = (sy >= 0 && sy < h) ? (std::min)(1.0f, a0[(size_t)sy * w + x] * strength) : 0.0f;
         uint8_t *p = &px[((size_t)y * w + x) * 4];
         float fg_a = (float)p[3] / 255.0f;
-        float out_a = fg_a + sh_a * (1.0f - fg_a);
+        float add_a = sh_a * (1.0f - fg_a);
+        float out_a = fg_a + add_a;
+        if (light_halo && add_a > 0.001f) {
+          float add_c = add_a * 255.0f;
+          p[0] = (uint8_t)(std::min)(255.0f, (float)p[0] + add_c);
+          p[1] = (uint8_t)(std::min)(255.0f, (float)p[1] + add_c);
+          p[2] = (uint8_t)(std::min)(255.0f, (float)p[2] + add_c);
+        }
         p[3] = (uint8_t)(std::min)(255.0f, out_a * 255.0f + 0.5f);
       }
     }
@@ -415,12 +425,21 @@ private:
     rt_->Clear(D2D1::ColorF(0, 0, 0, 0));
 
     ComPtr<ID2D1SolidColorBrush> br_dim, br_sep, br_hi, br_meta, br_warn, br_toast;
-    rt_->CreateSolidColorBrush(D2D1::ColorF(0.95f, 0.97f, 1.0f, 0.58f), &br_dim);
-    rt_->CreateSolidColorBrush(D2D1::ColorF(0.90f, 0.94f, 1.0f, 0.36f), &br_sep);
-    rt_->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.86f), &br_hi);
-    rt_->CreateSolidColorBrush(D2D1::ColorF(0.92f, 0.95f, 1.0f, 0.62f), &br_meta);
-    rt_->CreateSolidColorBrush(D2D1::ColorF(1.0f, 0.80f, 0.36f, 0.88f), &br_warn);
-    rt_->CreateSolidColorBrush(D2D1::ColorF(0.96f, 0.98f, 1.0f, 0.82f), &br_toast);
+    if (st.dark_ink) {
+      rt_->CreateSolidColorBrush(D2D1::ColorF(0.18f, 0.21f, 0.27f, 0.68f), &br_dim);
+      rt_->CreateSolidColorBrush(D2D1::ColorF(0.24f, 0.28f, 0.35f, 0.44f), &br_sep);
+      rt_->CreateSolidColorBrush(D2D1::ColorF(0.08f, 0.10f, 0.13f, 0.90f), &br_hi);
+      rt_->CreateSolidColorBrush(D2D1::ColorF(0.18f, 0.21f, 0.27f, 0.72f), &br_meta);
+      rt_->CreateSolidColorBrush(D2D1::ColorF(0.68f, 0.34f, 0.02f, 0.92f), &br_warn);
+      rt_->CreateSolidColorBrush(D2D1::ColorF(0.10f, 0.12f, 0.16f, 0.88f), &br_toast);
+    } else {
+      rt_->CreateSolidColorBrush(D2D1::ColorF(0.95f, 0.97f, 1.0f, 0.58f), &br_dim);
+      rt_->CreateSolidColorBrush(D2D1::ColorF(0.90f, 0.94f, 1.0f, 0.36f), &br_sep);
+      rt_->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.86f), &br_hi);
+      rt_->CreateSolidColorBrush(D2D1::ColorF(0.92f, 0.95f, 1.0f, 0.62f), &br_meta);
+      rt_->CreateSolidColorBrush(D2D1::ColorF(1.0f, 0.80f, 0.36f, 0.88f), &br_warn);
+      rt_->CreateSolidColorBrush(D2D1::ColorF(0.96f, 0.98f, 1.0f, 0.82f), &br_toast);
+    }
 
     if (show_hud) {
       float cx = (st.corner == 1) ? (logical_w - hud_item_w + 6.0f) : 6.0f;
@@ -453,8 +472,8 @@ private:
     WICRect wrc = { 0, 0, (INT)tex_w, (INT)tex_h };
     if (FAILED(bmp_->CopyPixels(&wrc, tex_w * 4, (UINT)pixels_.size(), pixels_.data()))) return false;
     int rad = (std::max)(1, (int)llround(1.1 * (double)scale));
-    int oy = (std::max)(1, (int)llround(0.8 * (double)scale));
-    apply_tight_shadow(pixels_, (int)tex_w, (int)drawn_h_, rad, oy, 0.85f);
+    int oy = st.dark_ink ? 0 : (std::max)(1, (int)llround(0.8 * (double)scale));
+    apply_tight_shadow(pixels_, (int)tex_w, (int)drawn_h_, rad, oy, st.dark_ink ? 0.52f : 0.85f, st.dark_ink);
     return true;
   }
 

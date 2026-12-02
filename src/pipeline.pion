@@ -1,232 +1,194 @@
 fn stage_kind_label(kind : String) -> String {
   if kind == "rtx_vsr" {
-    "NVIDIA RTX VSR (AI)"
+    "RTX VSR"
   } else if kind == "artcnn" {
-    "ArtCNN C4F16 (Neural)"
+    "ArtCNN"
   } else if kind == "fsr1" {
-    "AMD FSR 1.0"
+    "FSR"
   } else if kind == "nis" {
-    "NVIDIA NIS"
+    "NIS"
   } else if kind == "sgsr" {
-    "Qualcomm SGSR"
+    "SGSR"
   } else if kind == "anime4k" {
     "Anime4K"
   } else if kind == "bcas" {
-    "Bicubic CAS"
+    "BCAS"
   } else if kind == "xbr" {
-    "xBR-lv2"
+    "xBR"
   } else if kind == "integer" {
-    "Integer Pixel"
+    tr("整数倍", "Integer")
   } else if kind == "nearest" {
-    "Nearest"
+    tr("最近邻", "Nearest")
   } else if kind == "metalfx" {
-    "Apple MetalFX"
+    "MetalFX"
   } else if kind == "cas" {
-    "AMD CAS Sharpen"
+    tr("CAS 锐化", "CAS Sharpen")
   } else if kind == "custom" {
-    "Custom Shader (.hlsl)"
+    tr("自定义着色器", "Custom Shader")
   } else {
     kind
   }
 }
 
-fn stage_kind_tag(kind : String) -> String {
-  if kind == "rtx_vsr" {
-    "TENSOR-AI"
-  } else if kind == "artcnn" {
-    "NEURAL-CNN"
-  } else if kind == "fsr1" {
-    "EASU+RCAS"
-  } else if kind == "nis" {
-    "6-TAP"
-  } else if kind == "sgsr" {
-    "EDGE"
-  } else if kind == "anime4k" {
-    "LINEART"
-  } else if kind == "bcas" {
-    "CATMULL"
-  } else if kind == "xbr" {
-    "PIXEL-ART"
-  } else if kind == "integer" {
-    "EXACT-N×"
-  } else if kind == "nearest" {
-    "POINT"
-  } else if kind == "metalfx" {
-    "APPLE-HW"
-  } else if kind == "cas" {
-    "SHARPEN"
-  } else if kind == "custom" {
-    "HOT-LOAD"
-  } else {
-    "PASS"
-  }
-}
-
 fn stage_kind_desc(kind : String) -> String {
   if kind == "rtx_vsr" {
-    "NVIDIA Tensor Core AI video & game super resolution with optional RTX TrueHDR"
+    tr("AI 补细节，视频首选", "AI detail reconstruction, best for video")
   } else if kind == "artcnn" {
-    "4-layer 16-filter neural super resolution shader — razor-sharp detail with zero halo ringing"
-  } else if kind == "fsr1" {
-    "Edge-Adaptive Spatial Upscaling + Robust Contrast Adaptive Sharpening"
+    tr("神经网络放大，线条最干净 · 动漫", "Neural CNN scaling, clean lines · Anime")
   } else if kind == "nis" {
-    "Directional 6-tap scaling with adaptive high-frequency sharpening"
-  } else if kind == "sgsr" {
-    "Single-pass 12-tap edge-directed super resolution with low ALU cost"
-  } else if kind == "anime4k" {
-    "Line-thinning & gradient restoration tuned for anime, cel-shaded & 2D art"
-  } else if kind == "bcas" {
-    "16-tap Catmull-Rom bicubic interpolation paired with CAS sharpening"
-  } else if kind == "xbr" {
-    "Edge-directed diagonal interpolation for retro pixel art & sprites"
+    tr("锐利、开销最低 · 3D 游戏", "Sharp, lowest overhead · 3D games")
+  } else if kind == "fsr1" {
+    tr("通用，任意显卡可用", "General purpose, works on any GPU")
   } else if kind == "integer" {
-    "Strict integer pixel duplication with crisp black border centering"
+    tr("像素点对点放大，不模糊", "Pixel-perfect scaling, zero blur")
+  } else if kind == "sgsr" {
+    tr("边缘导向轻量化超分", "Edge-directed lightweight upscaling")
+  } else if kind == "anime4k" {
+    tr("动漫线条修复与增强", "Line restoration for anime and 2D art")
+  } else if kind == "bcas" {
+    tr("三次插值配自适应锐化", "Bicubic interpolation with CAS sharpening")
+  } else if kind == "xbr" {
+    tr("复古像素边缘平滑放大", "Edge-directed pixel art scaling")
   } else if kind == "nearest" {
-    "Direct nearest-neighbor sampling with zero filtering blur"
+    tr("最近邻点采样，零插值", "Direct nearest-neighbor sampling")
   } else if kind == "metalfx" {
-    "Apple Silicon native MetalFX Spatial Scaler (auto-falls back to FSR1 on Win)"
+    tr("Apple Silicon 硬件空间超分", "Apple Silicon hardware spatial scaler")
   } else if kind == "cas" {
-    "Post-pass Contrast Adaptive Sharpening without halo ringing"
+    tr("在放大之后再锐化一次", "Post-pass contrast adaptive sharpening")
   } else if kind == "custom" {
-    "User HLSL/Magpie compute shader hot-reloaded on save"
+    tr("自定义着色器，保存后自动重新载入", "Custom compute shader, reloads on save")
   } else {
-    "GPU compute shader pass"
+    tr("不放大算法，仅按屏幕铺放", "No upscaler, fit directly to display")
   }
 }
 
 fn stage_param_a_label(kind : String) -> String {
   if kind == "rtx_vsr" {
-    "AI Quality"
+    tr("AI 质量", "AI Quality")
   } else if kind == "anime4k" {
-    "Line Strength"
+    tr("线条强度", "Line Strength")
   } else if kind == "artcnn" {
-    "Detail Blend"
+    tr("细节混合", "Detail Blend")
   } else if kind == "integer" || kind == "nearest" || kind == "xbr" {
-    "Crispness"
+    tr("清晰度", "Crispness")
   } else {
-    "Sharpness"
+    tr("锐度", "Sharpness")
   }
-}
-
-fn all_stage_kinds() -> Array[String] {
-  ["rtx_vsr", "artcnn", "nis", "fsr1", "sgsr", "anime4k", "bcas", "xbr", "integer", "cas", "metalfx", "custom", "nearest"]
-}
-
-fn next_stage_kind(cur : String) -> String {
-  let all = all_stage_kinds()
-  let mut i = 0
-  while i < all.length() {
-    if all[i] == cur {
-      return all[(i + 1) % all.length()]
-    }
-    i += 1
-  }
-  "fsr1"
 }
 
 fn fg_engine_label(eng : String) -> String {
   if eng == "off" {
-    "Off"
-  } else if eng == "auto_of" {
-    "Hardware Optical Flow (Auto)"
-  } else if eng == "nofa" {
-    "NVIDIA Optical Flow (NVOFA)"
-  } else if eng == "ffx_of" {
-    "AMD FidelityFX Optical Flow"
-  } else if eng == "vt_frc" {
-    "Apple VTFrameProcessor"
-  } else if eng == "dml_rife" {
-    "DirectML RIFE v4.25 (Neural AI)"
+    tr("关", "Off")
+  } else if eng == "auto_of" || eng == "nofa" {
+    tr("自动", "Auto")
+  } else if eng == "prismflow" {
+    "PrismFlow"
+  } else if eng == "dml_rife" || eng == "rife" {
+    "RIFE"
   } else {
     eng
   }
 }
 
-fn next_fg_engine(cur : String) -> String {
-  let all = ["off", "auto_of", "nofa", "ffx_of", "vt_frc", "dml_rife"]
-  let mut i = 0
-  while i < all.length() {
-    if all[i] == cur { return all[(i + 1) % all.length()] }
-    i += 1
+fn fg_engine_runtime_label(eng : String) -> String {
+  if eng == "dml_rife" || eng == "rife" {
+    "RIFE"
+  } else if eng == "prismflow" {
+    "PrismFlow"
+  } else if eng == "auto_of" || eng == "nofa" {
+    "NvOFA"
+  } else {
+    tr("关", "Off")
   }
-  "off"
+}
+
+fn fg_engine_desc(eng : String) -> String {
+  if eng == "prismflow" {
+    tr("PrismFlow 通用光流，任意显卡可用", "Universal GPU optical flow, works on any GPU")
+  } else if eng == "dml_rife" || eng == "rife" {
+    tr("RIFE 神经补帧，画质更好、显存占用更高", "RIFE neural interpolation, higher quality & VRAM")
+  } else {
+    tr("优先 NvOFA 硬件光流，不可用时用 PrismFlow", "Prefer NvOFA hardware flow, fallback to PrismFlow")
+  }
 }
 
 fn capture_api_label(api : String) -> String {
-  if api == "wgc" {
-    "WGC (Zero-Copy HDR)"
-  } else if api == "dxgi" {
-    "DXGI Desktop Dup"
-  } else if api == "gdi" {
-    "GDI Compatibility"
-  } else if api == "sck" {
-    "ScreenCaptureKit (macOS)"
+  if api == "gdi" {
+    tr("兼容", "Compatibility")
   } else {
-    api
+    tr("零拷贝", "Zero-Copy")
   }
-}
-
-fn next_capture_api(cur : String) -> String {
-  let all = ["wgc", "dxgi", "gdi", "sck"]
-  let mut i = 0
-  while i < all.length() {
-    if all[i] == cur { return all[(i + 1) % all.length()] }
-    i += 1
-  }
-  "wgc"
 }
 
 fn sync_mode_label(mode : String) -> String {
-  if mode == "vrr" {
-    "VRR / G-Sync (Allow Tearing)"
-  } else if mode == "vsync" {
-    "VSync (Waitable Flip)"
+  if mode == "vsync" {
+    tr("垂直同步", "VSync")
   } else if mode == "half" {
-    "Half Refresh VSync"
+    tr("半速", "Half Rate")
   } else if mode == "off" {
-    "Uncapped (Low Latency)"
+    tr("不限制", "Uncapped")
   } else {
-    mode
+    "VRR"
   }
-}
-
-fn next_sync_mode(cur : String) -> String {
-  let all = ["vrr", "vsync", "half", "off"]
-  let mut i = 0
-  while i < all.length() {
-    if all[i] == cur { return all[(i + 1) % all.length()] }
-    i += 1
-  }
-  "vrr"
 }
 
 fn hdr_mode_label(mode : String) -> String {
-  if mode == "auto" {
-    "Auto (FP16 scRGB + White Norm)"
-  } else if mode == "force_hdr" {
-    "Force HDR10 / scRGB"
+  if mode == "force_hdr" {
+    tr("强制 HDR", "Force HDR")
   } else if mode == "sdr_clamp" {
-    "SDR Clamped (sRGB)"
+    tr("钳制 SDR", "Clamp SDR")
   } else {
-    mode
+    tr("自动", "Auto")
   }
 }
 
-fn next_hdr_mode(cur : String) -> String {
-  let all = ["auto", "force_hdr", "sdr_clamp"]
-  let mut i = 0
-  while i < all.length() {
-    if all[i] == cur { return all[(i + 1) % all.length()] }
-    i += 1
+fn present_mode_label(raw : String) -> String {
+  if raw.contains("VRR") {
+    tr("VRR 生效中", "VRR Active")
+  } else if raw.contains("DComp") {
+    tr("合成器同步", "Compositor Sync")
+  } else if raw.contains("VSync") {
+    tr("垂直同步", "VSync")
+  } else if raw == "" {
+    "—"
+  } else {
+    raw
   }
-  "auto"
+}
+
+fn profile_display_name(p : ScalingProfile) -> String {
+  if p.id == "default" && (p.name == "默认" || p.name == "Default (3D Games)" || p.name == "Default") {
+    tr("默认", "Default")
+  } else if p.id == "anime" && (p.name == "动漫与视频" || p.name == "Anime & Visual Novels") {
+    tr("动漫与视频", "Anime & Video")
+  } else if p.id == "pixel" && (p.name == "像素与复古" || p.name == "Retro & Pixel Art") {
+    tr("像素与复古", "Pixel & Retro")
+  } else if p.id == "hdr-240" && (p.name == "高刷竞技" || p.name == "4K 240Hz Competitive") {
+    tr("高刷竞技", "Competitive")
+  } else {
+    p.name
+  }
+}
+
+fn profile_display_name_now(p : ScalingProfile) -> String {
+  if p.id == "default" && (p.name == "默认" || p.name == "Default (3D Games)" || p.name == "Default") {
+    tr_now("默认", "Default")
+  } else if p.id == "anime" && (p.name == "动漫与视频" || p.name == "Anime & Visual Novels") {
+    tr_now("动漫与视频", "Anime & Video")
+  } else if p.id == "pixel" && (p.name == "像素与复古" || p.name == "Retro & Pixel Art") {
+    tr_now("像素与复古", "Pixel & Retro")
+  } else if p.id == "hdr-240" && (p.name == "高刷竞技" || p.name == "4K 240Hz Competitive") {
+    tr_now("高刷竞技", "Competitive")
+  } else {
+    p.name
+  }
 }
 
 fn default_profiles() -> Array[ScalingProfile] {
   [
     ScalingProfile::{
       id: "default",
-      name: "Default (3D Games)",
+      name: "默认",
       match_exe: "",
       match_title: "",
       auto_scale: false,
@@ -235,8 +197,6 @@ fn default_profiles() -> Array[ScalingProfile] {
       fit_mode: "aspect",
       scale_factor: 1.5,
       content_restore: "off",
-      windowed_mode: false,
-      resize_before: false,
       stages: [
         PipelineStage::{ id: "s1", kind: "nis", enabled: true, param_a: 0.55, param_b: 0.0, custom_path: "" },
         PipelineStage::{ id: "s2", kind: "cas", enabled: false, param_a: 0.35, param_b: 0.0, custom_path: "" },
@@ -245,11 +205,11 @@ fn default_profiles() -> Array[ScalingProfile] {
       fg_mode: "adaptive",
       fg_multiplier: 2,
       fg_target_fps: 120,
+      fg_last_target: 120,
       fg_flow_scale: 50,
       fg_quality: "balanced",
       fg_hud_protect: true,
       capture_api: "wgc",
-      queue_target: 1,
       sync_mode: "vrr",
       max_latency: 1,
       vrr_support: true,
@@ -274,39 +234,37 @@ fn default_profiles() -> Array[ScalingProfile] {
       beauty_slim: 0.0,
       beauty_eye: 0.0,
       beauty_bright: 0.0,
-      beauty_detail: 0.55,
+      beauty_detail: 0.65,
     },
     ScalingProfile::{
       id: "anime",
-      name: "Anime & Visual Novels",
+      name: "动漫与视频",
       match_exe: "mpv.exe",
       match_title: "",
       auto_scale: true,
-      auto_delay_ms: 400,
+      auto_delay_ms: 0,
       scaling_mode: "auto",
       fit_mode: "aspect",
       scale_factor: 2.0,
-      content_restore: "off",
-      windowed_mode: false,
-      resize_before: false,
+      content_restore: "auto_video",
       stages: [
-        PipelineStage::{ id: "a1", kind: "artcnn", enabled: true, param_a: 1.0, param_b: 0.0, custom_path: "" },
+        PipelineStage::{ id: "a1", kind: "rtx_vsr", enabled: true, param_a: 1.0, param_b: 0.0, custom_path: "" },
         PipelineStage::{ id: "a2", kind: "cas", enabled: false, param_a: 0.20, param_b: 0.0, custom_path: "" },
       ],
       fg_engine: "auto_of",
       fg_mode: "fixed",
       fg_multiplier: 2,
       fg_target_fps: 120,
+      fg_last_target: 120,
       fg_flow_scale: 60,
       fg_quality: "quality",
       fg_hud_protect: true,
       capture_api: "wgc",
-      queue_target: 1,
       sync_mode: "vrr",
       max_latency: 1,
       vrr_support: true,
       hdr_mode: "auto",
-      rtx_truehdr: false,
+      rtx_truehdr: true,
       draw_hud: true,
       cursor_clip: false,
       cursor_scale: false,
@@ -326,11 +284,11 @@ fn default_profiles() -> Array[ScalingProfile] {
       beauty_slim: 0.0,
       beauty_eye: 0.0,
       beauty_bright: 0.0,
-      beauty_detail: 0.55,
+      beauty_detail: 0.65,
     },
     ScalingProfile::{
       id: "pixel",
-      name: "Retro & Pixel Art",
+      name: "像素与复古",
       match_exe: "retroarch.exe",
       match_title: "",
       auto_scale: false,
@@ -339,20 +297,18 @@ fn default_profiles() -> Array[ScalingProfile] {
       fit_mode: "integer",
       scale_factor: 2.0,
       content_restore: "off",
-      windowed_mode: false,
-      resize_before: false,
       stages: [
         PipelineStage::{ id: "p1", kind: "integer", enabled: true, param_a: 1.0, param_b: 0.0, custom_path: "" },
       ],
-      fg_engine: "off",
-      fg_mode: "fixed",
+      fg_engine: "auto_of",
+      fg_mode: "off",
       fg_multiplier: 2,
       fg_target_fps: 120,
+      fg_last_target: 120,
       fg_flow_scale: 50,
       fg_quality: "balanced",
       fg_hud_protect: true,
       capture_api: "wgc",
-      queue_target: 1,
       sync_mode: "vsync",
       max_latency: 1,
       vrr_support: true,
@@ -377,11 +333,11 @@ fn default_profiles() -> Array[ScalingProfile] {
       beauty_slim: 0.0,
       beauty_eye: 0.0,
       beauty_bright: 0.0,
-      beauty_detail: 0.55,
+      beauty_detail: 0.65,
     },
     ScalingProfile::{
       id: "hdr-240",
-      name: "4K 240Hz Competitive",
+      name: "高刷竞技",
       match_exe: "",
       match_title: "",
       auto_scale: false,
@@ -390,20 +346,18 @@ fn default_profiles() -> Array[ScalingProfile] {
       fit_mode: "aspect",
       scale_factor: 1.33,
       content_restore: "off",
-      windowed_mode: false,
-      resize_before: false,
       stages: [
         PipelineStage::{ id: "c1", kind: "nis", enabled: true, param_a: 0.45, param_b: 0.0, custom_path: "" },
       ],
-      fg_engine: "nofa",
+      fg_engine: "auto_of",
       fg_mode: "adaptive",
       fg_multiplier: 2,
       fg_target_fps: 237,
+      fg_last_target: 237,
       fg_flow_scale: 50,
       fg_quality: "performance",
       fg_hud_protect: true,
       capture_api: "wgc",
-      queue_target: 1,
       sync_mode: "vrr",
       max_latency: 1,
       vrr_support: true,
@@ -428,7 +382,7 @@ fn default_profiles() -> Array[ScalingProfile] {
       beauty_slim: 0.0,
       beauty_eye: 0.0,
       beauty_bright: 0.0,
-      beauty_detail: 0.55,
+      beauty_detail: 0.65,
     },
   ]
 }
@@ -446,7 +400,7 @@ fn active_stage_summary(p : ScalingProfile) -> String {
     i += 1
   }
   if count == 0 {
-    "Pass-through"
+    tr("直通", "Off")
   } else {
     sb.to_string()
   }

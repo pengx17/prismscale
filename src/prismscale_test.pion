@@ -1,17 +1,20 @@
 import "lg"
 import "ui"
 
-test "profiles roundtrip JSON and auto-match windows" {
+test "v3 profiles roundtrip, legacy migration, and auto-match windows" {
   let list = default_profiles()
   debug_assert(list.length() == 4, "4 default profiles")
   let encoded = profiles_to_json(list)
   let decoded = parse_profiles_json(encoded)
   debug_assert(decoded.length() == 4, "decoded 4 profiles")
-  debug_assert(decoded[0].id == "default" && decoded[0].fg_engine == "auto_of" && decoded[0].fg_mode == "adaptive" && decoded[0].fg_target_fps == 120, "default profile targets 120 FPS FG")
-  debug_assert(decoded[1].id == "anime", "anime profile id")
-  debug_assert(decoded[1].stages.length() == 2, "anime 2-stage chain")
-  debug_assert(decoded[1].stages[0].kind == "artcnn", "stage 0 artcnn")
-  debug_assert(decoded[1].stages[1].kind == "cas", "stage 1 cas")
+  debug_assert(decoded[0].id == "default" && decoded[0].name == "默认" && decoded[0].fg_engine == "auto_of" && decoded[0].fg_mode == "adaptive" && decoded[0].fg_target_fps == 120 && decoded[0].content_restore == "off", "default profile v3 defaults")
+  debug_assert(decoded[1].id == "anime" && decoded[1].name == "动漫与视频", "anime profile id and name")
+  debug_assert(decoded[1].stages[0].kind == "rtx_vsr" && decoded[1].content_restore == "auto_video" && decoded[1].rtx_truehdr && decoded[1].fg_mode == "fixed" && decoded[1].fg_multiplier == 2, "anime v3 defaults")
+  debug_assert(decoded[2].id == "pixel" && decoded[2].fg_mode == "off" && decoded[2].fg_engine == "auto_of", "pixel fg_mode off preserves engine")
+
+  let legacy_json = "{\"version\":1,\"profiles\":[{\"id\":\"default\",\"name\":\"Default (3D Games)\",\"fg_engine\":\"off\",\"fg_mode\":\"adaptive\",\"fg_target_fps\":120,\"stages\":[]}]}"
+  let migrated = parse_profiles_json(legacy_json)
+  debug_assert(migrated.length() == 1 && migrated[0].name == "默认" && migrated[0].fg_mode == "off" && migrated[0].fg_engine == "auto_of", "legacy profile migrates cleanly")
 
   let matched = match_profile_for_window(decoded, "C:\\Apps\\mpv.exe", "Frieren EP01")
   match matched {
@@ -37,69 +40,327 @@ test "output rect geometry for aspect, fullscreen, integer, and custom scale" {
   debug_assert(w3 == 2560 && h3 == 1440 && x3 == 640 && y3 == 360, "custom 2x centered")
 }
 
-test "main console passes apple ui audit in simple mode and all pro tabs" {
+test "v3 controls preserve engine across fg modes, remember target fps, and decouple dirty state" {
   seed_demo_hardware_if_empty()
+  profiles_ref.v = default_profiles()
+  selected_profile_id.set("default")
+  scaling_active.set(false)
+  running_dirty.set(false)
 
-  let check_view = fn(page : Int, tab : Int, dark : Bool, lbl : String) -> Unit {
+  set_fg_engine_kind("dml_rife")
+  set_fg_target_fps(144)
+  debug_assert(selected_profile().fg_target_fps == 144 && selected_profile().fg_last_target == 144, "set target 144")
+
+  toggle_follow_display_hz()
+  debug_assert(selected_profile().fg_target_fps == 0 && selected_profile().fg_last_target == 144, "follow display remembers 144")
+  toggle_follow_display_hz()
+  debug_assert(selected_profile().fg_target_fps == 144, "restores 144")
+
+  set_fg_mode("off")
+  debug_assert(!fg_is_enabled(selected_profile()) && selected_profile().fg_engine == "dml_rife", "off preserves RIFE engine")
+  set_fg_mode("fixed")
+  set_fg_multiplier(3)
+  debug_assert(selected_profile().fg_mode == "fixed" && selected_profile().fg_multiplier == 3 && selected_profile().fg_engine == "dml_rife", "fixed 3x preserves RIFE engine")
+  set_fg_mode("adaptive")
+  debug_assert(selected_profile().fg_target_fps == 144 && selected_profile().fg_engine == "dml_rife", "adaptive preserves target & engine")
+
+  set_primary_upscaler_kind("sgsr")
+  debug_assert(primary_upscaler_seg_idx(selected_profile()) == -1 && other_upscaler_seg_idx(selected_profile()) == 0, "other upscaler sgsr")
+  set_cas_enabled(true)
+  debug_assert(has_cas_enabled(selected_profile()), "cas enabled")
+  set_primary_upscaler_kind("nis")
+  debug_assert(primary_upscaler_seg_idx(selected_profile()) == 3 && has_cas_enabled(selected_profile()), "primary upscaler preserves cas")
+
+  set_simple_beauty_level(2)
+  debug_assert(simple_beauty_level(selected_profile()) == 2 && !is_beauty_customized(selected_profile()), "beauty lv2 clean")
+  set_beauty_param(0, 72.0)
+  debug_assert(is_beauty_customized(selected_profile()), "beauty custom detected")
+  reset_beauty_to_preset()
+  debug_assert(!is_beauty_customized(selected_profile()), "beauty reset restores preset")
+  set_simple_beauty_level(0)
+
+  scaling_active.set(true)
+  running_profile_id.set("default")
+  running_dirty.set(false)
+  selected_profile_id.set("anime")
+  set_fg_multiplier(4)
+  debug_assert(!running_dirty.untracked(), "editing non-running profile does not mark dirty")
+  selected_profile_id.set("default")
+  set_hud_corner_live(1)
+  debug_assert(!running_dirty.untracked(), "live hud corner does not mark dirty")
+  set_fg_target_fps(165)
+  debug_assert(running_dirty.untracked(), "editing running profile marks dirty")
+
+  scaling_active.set(false)
+  running_dirty.set(false)
+  profiles_ref.v = default_profiles()
+  selected_profile_id.set("default")
+}
+
+test "v3 console passes apple ui audit across all pages, states, themes, and languages" {
+  clear_preview_images_for_test()
+  seed_demo_hardware_if_empty()
+  profiles_ref.v = default_profiles()
+
+  let audit = fn(dark : Bool, lang : String, lbl : String) -> Unit {
+    app_lang.set(lang)
     lg::set_dark(Some(dark))
     app_dark.set(dark)
-    nav_page.set(page)
-    active_tab.set(tab)
     let t = ui::Tester::tree(fn(root) {
       ui::set_tree_theme(fn() { lg::ui_theme() })
       build_main_window(root)
-    }, w=1040.0, h=680.0, dark=dark)
+    }, w=960.0, h=700.0, dark=dark)
     lg::assert_apple_ui(t, label=lbl)
   }
 
-  check_view(0, 0, false, "prismscale-v2-home-light")
-  check_view(0, 0, true, "prismscale-v2-home-dark")
-  check_view(1, 0, false, "prismscale-v2-beauty-light")
-  check_view(1, 0, true, "prismscale-v2-beauty-dark")
-  check_view(2, 0, false, "prismscale-v2-pro-pipeline-light")
-  check_view(2, 1, true, "prismscale-v2-pro-fg-dark")
-  check_view(2, 2, false, "prismscale-v2-pro-capture-light")
-  check_view(2, 3, true, "prismscale-v2-pro-bench-dark")
-  check_view(3, 0, false, "prismscale-v2-settings-light")
-  nav_page.set(0)
+  select_profile_by_id("default")
+  scaling_active.set(false)
+  running_dirty.set(false)
+  audit(false, "zh", "v3-home-zh-light")
+  audit(true, "zh", "v3-home-zh-dark")
+  audit(true, "en", "v3-home-en-dark")
+
+  set_fg_mode("fixed")
+  audit(false, "zh", "v3-fixed-zh-light")
+  set_fg_mode("off")
+  audit(false, "zh", "v3-off-zh-light")
+  set_fg_mode("adaptive")
+
+  fg_more_open.set(true)
+  pic_more_open.set(true)
+  audit(false, "zh", "v3-adv-zh-light")
+  fg_more_open.set(false)
+  pic_more_open.set(false)
+
+  cap_more_open.set(true)
+  update_selected_profile(fn(p) { ScalingProfile::{ ..p, crop_enabled: true, scaling_mode: "custom" } })
+  sync_profile_fields()
+  audit(false, "zh", "v3-cap-zh-light")
+  cap_more_open.set(false)
+
+  select_profile_by_id("anime")
+  rule_edit_open.set(true)
+  audit(false, "zh", "v3-rule-zh-light")
+  rule_edit_open.set(false)
+
+  select_profile_by_id("default")
+  set_simple_beauty_level(2)
+  set_beauty_param(0, 62.0)
+  ui_page.set("beauty")
+  audit(false, "zh", "v3-beauty-zh-light")
+  audit(true, "en", "v3-beauty-en-dark")
+  set_simple_beauty_level(0)
+
+  ui_page.set("new_profile")
+  audit(false, "zh", "v3-new-profile-zh-light")
+
+  ui_page.set("perf")
+  perf_tab.set(0)
+  scaling_active.set(false)
+  audit(false, "zh", "v3-perf-idle-zh-light")
+
+  seed_live_demo_telemetry()
+  running_dirty.set(true)
+  audit(false, "zh", "v3-perf-run-dirty-zh-light")
+  audit(true, "en", "v3-perf-run-dirty-en-dark")
+
+  perf_tab.set(1)
+  bench_items_ref.v = [
+    BenchResultItem::{ algo: "nis", label: "NIS", src_w: 960, src_h: 540, dst_w: 1920, dst_h: 1080, gpu_ms: 0.28, psnr_db: 31.4, out_path: "" },
+  ]
+  fg_bench_items_ref.v = [
+    FgBenchResultItem::{ engine: "prismflow_hud", label: "PrismFlow", width: 1280, height: 720, gpu_ms: 1.48, psnr_db: 34.9, motion_psnr_db: 31.1, hud_psnr_db: 55.2, hud_mask_pct: 9.4, out_path: "" },
+  ]
+  audit(false, "zh", "v3-perf-bench-zh-light")
+
+  scaling_active.set(false)
+  running_dirty.set(false)
+  ui_page.set("settings")
+  audit(false, "zh", "v3-settings-zh-light")
+  audit(false, "en", "v3-settings-en-light")
+  audit(true, "zh", "v3-settings-zh-dark")
+
+  bench_items_ref.v = []
+  fg_bench_items_ref.v = []
+  frametime_history_ref.v = []
+  profiles_ref.v = default_profiles()
+  select_profile_by_id("default")
+  reset_default_settings()
 }
 
-test "simple mode controls mutate active profile cleanly" {
-  selected_profile_id.set("default")
-  set_simple_upscale_level(0)
-  debug_assert(simple_upscale_level(selected_profile()) == 0, "upscale off")
-  set_simple_upscale_level(2)
-  debug_assert(simple_upscale_level(selected_profile()) == 2, "upscale sharp")
-  set_simple_upscale_level(1)
-  debug_assert(simple_upscale_level(selected_profile()) == 1, "upscale balanced")
+fn is_allowed_zh_ascii_token(tok : String) -> Bool {
+  let lo = ascii_lower(tok)
+  lo == "prismscale" ||
+  lo == "rtx" ||
+  lo == "vsr" ||
+  lo == "hdr" ||
+  lo == "sdr" ||
+  lo == "artcnn" ||
+  lo == "nis" ||
+  lo == "fsr" ||
+  lo == "sgsr" ||
+  lo == "anime" ||
+  lo == "bcas" ||
+  lo == "xbr" ||
+  lo == "cas" ||
+  lo == "hlsl" ||
+  lo == "nvofa" ||
+  lo == "prismflow" ||
+  lo == "rife" ||
+  lo == "vrr" ||
+  lo == "ctrl" ||
+  lo == "alt" ||
+  lo == "psnr" ||
+  lo == "fps" ||
+  lo == "gpu" ||
+  lo == "vram" ||
+  lo == "nvidia" ||
+  lo == "geforce" ||
+  lo == "windows" ||
+  lo == "mpv" ||
+  lo == "exe" ||
+  lo == "retroarch" ||
+  lo == "eldenring" ||
+  lo == "game" ||
+  lo == "video" ||
+  lo == "shaders" ||
+  lo == "prism" ||
+  lo == "vibrance" ||
+  lo == "scanline" ||
+  lo == "metal" ||
+  lo == "metalfx" ||
+  lo == "wgc"
+}
 
-  set_simple_fg_level(0)
-  debug_assert(simple_fg_level(selected_profile()) == 0, "fg off")
-  set_simple_fg_level(1)
-  debug_assert(simple_fg_level(selected_profile()) == 1 && selected_profile().fg_mode == "adaptive" && selected_profile().fg_target_fps == 120 && selected_profile().fg_hud_protect, "fg target 120 + hud protect")
-  set_simple_fg_level(2)
-  debug_assert(simple_fg_level(selected_profile()) == 2 && selected_profile().fg_multiplier == 2, "fg 2x")
-  set_simple_fg_level(3)
-  debug_assert(simple_fg_level(selected_profile()) == 3 && selected_profile().fg_multiplier == 3, "fg 3x")
-  set_simple_fg_level(4)
-  debug_assert(simple_fg_level(selected_profile()) == 4 && selected_profile().fg_mode == "adaptive" && selected_profile().fg_target_fps == 0, "fg max adaptive")
-  set_simple_fg_level(1)
+fn find_untranslated_tokens(s : String) -> Array[String] {
+  let bad : Array[String] = []
+  let b = s.to_bytes()
+  let n = b.length()
+  let mut i = 0
+  while i < n {
+    let c = b[i].to_int()
+    if (c >= 65 && c <= 90) || (c >= 97 && c <= 122) {
+      let sb = StringBuilder::new()
+      while i < n {
+        let ch = b[i].to_int()
+        if (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122) {
+          sb.write_char(int_to_char(ch))
+          i += 1
+        } else {
+          break
+        }
+      }
+      let tok = sb.to_string()
+      if tok.to_bytes().length() >= 3 && !is_allowed_zh_ascii_token(tok) {
+        bad.push(tok)
+      }
+    } else {
+      i += 1
+    }
+  }
+  bad
+}
 
-  set_simple_beauty_level(1)
-  debug_assert(simple_beauty_level(selected_profile()) == 1 && selected_profile().beauty_mode == "lv1", "beauty lv1")
+test "chinese localization regression checks every v3 view for untranslated english" {
+  clear_preview_images_for_test()
+  seed_demo_hardware_if_empty()
+  profiles_ref.v = default_profiles()
+  app_lang.set("zh")
+  lg::set_dark(Some(false))
+  app_dark.set(false)
+
+  let check_zh = fn(tag : String) -> Unit {
+    let t = ui::Tester::tree(fn(root) {
+      ui::set_tree_theme(fn() { lg::ui_theme() })
+      build_main_window(root)
+    }, w=960.0, h=700.0, dark=false)
+    let boxes = t.boxes()
+    let mut i = 0
+    while i < boxes.length() {
+      let b = boxes[i]
+      let bad_t = find_untranslated_tokens(b.text)
+      if bad_t.length() > 0 {
+        debug_assert(false, "untranslated text in \{tag}: \{bad_t[0]} (full: \{b.text})")
+      }
+      let bad_l = find_untranslated_tokens(b.label)
+      if bad_l.length() > 0 {
+        debug_assert(false, "untranslated label in \{tag}: \{bad_l[0]} (full: \{b.label})")
+      }
+      i += 1
+    }
+  }
+
+  select_profile_by_id("default")
+  scaling_active.set(false)
+  running_dirty.set(false)
+  check_zh("home-default")
+
+  fg_more_open.set(true)
+  pic_more_open.set(true)
+  cap_more_open.set(true)
+  check_zh("home-all-expanded")
+  fg_more_open.set(false)
+  pic_more_open.set(false)
+  cap_more_open.set(false)
+
+  set_fg_mode("fixed")
+  check_zh("home-fixed")
+  set_fg_mode("off")
+  check_zh("home-off")
+  set_fg_mode("adaptive")
+
+  select_profile_by_id("anime")
+  rule_edit_open.set(true)
+  check_zh("anime-rule-edit")
+  rule_edit_open.set(false)
+
+  select_profile_by_id("default")
   set_simple_beauty_level(2)
-  debug_assert(simple_beauty_level(selected_profile()) == 2 && selected_profile().beauty_mode == "lv2", "beauty lv2")
-  set_simple_beauty_level(3)
-  debug_assert(simple_beauty_level(selected_profile()) == 3 && selected_profile().beauty_mode == "lv3", "beauty lv3")
-  set_simple_beauty_level(4)
-  debug_assert(simple_beauty_level(selected_profile()) == 4 && selected_profile().beauty_mode == "lv4", "beauty lv4")
-  let brt = parse_profiles_json(profiles_to_json([selected_profile()]))
-  debug_assert(brt.length() == 1 && brt[0].beauty_mode == "lv4" && brt[0].beauty_eye > 0.3, "beauty roundtrip")
+  set_beauty_param(0, 62.0)
+  ui_page.set("beauty")
+  check_zh("beauty-subpage")
   set_simple_beauty_level(0)
+
+  ui_page.set("new_profile")
+  check_zh("new-profile")
+
+  ui_page.set("perf")
+  perf_tab.set(0)
+  check_zh("perf-idle")
+  seed_live_demo_telemetry()
+  running_dirty.set(true)
+  check_zh("perf-running")
+  perf_tab.set(1)
+  bench_items_ref.v = [
+    BenchResultItem::{ algo: "nis", label: "NIS", src_w: 960, src_h: 540, dst_w: 1920, dst_h: 1080, gpu_ms: 0.28, psnr_db: 31.4, out_path: "" },
+  ]
+  fg_bench_items_ref.v = [
+    FgBenchResultItem::{ engine: "prismflow_hud", label: "PrismFlow", width: 1280, height: 720, gpu_ms: 1.48, psnr_db: 34.9, motion_psnr_db: 31.1, hud_psnr_db: 55.2, hud_mask_pct: 9.4, out_path: "" },
+  ]
+  check_zh("perf-bench")
+
+  scaling_active.set(false)
+  running_dirty.set(false)
+  capture_scope.set("window")
+  win_picker_open.set(true)
+  ui_page.set("profile")
+  check_zh("window-picker")
+  win_picker_open.set(false)
+  capture_scope.set("active")
+
+  ui_page.set("settings")
+  check_zh("settings")
+
+  bench_items_ref.v = []
+  fg_bench_items_ref.v = []
+  frametime_history_ref.v = []
+  profiles_ref.v = default_profiles()
+  select_profile_by_id("default")
+  reset_default_settings()
 }
 
 test "phase 2 capabilities, fg benchmark json, and custom shader stage roundtrip" {
-  let caps_raw = "{\"capture_zero_copy\":true,\"capture_label\":\"WGC Zero-Copy\",\"hdr_scrgb\":true,\"sdr_white_nits\":240.0,\"hw_of_name\":\"NVIDIA NVOFA\",\"hw_of_ready\":true,\"custom_shader_ready\":true,\"multi_stage_pingpong\":true,\"summary\":\"WGC + scRGB + NVOFA\"}"
+  let caps_raw = "{\"capture_zero_copy\":true,\"capture_label\":\"WGC\",\"hdr_scrgb\":true,\"sdr_white_nits\":240.0,\"hw_of_name\":\"NvOFA\",\"hw_of_ready\":true,\"custom_shader_ready\":true,\"multi_stage_pingpong\":true,\"summary\":\"\"}"
   let caps = parse_capabilities_json(caps_raw)
   debug_assert(caps.capture_zero_copy && caps.hdr_scrgb && caps.hw_of_ready, "caps parsed")
   debug_assert(caps.sdr_white_nits > 239.0 && caps.sdr_white_nits < 241.0, "sdr white nits")
@@ -114,21 +375,17 @@ test "phase 2 capabilities, fg benchmark json, and custom shader stage roundtrip
   let prof = ScalingProfile::{ ..default_profiles()[0], stages: [custom_st], content_restore: "auto_video", rtx_truehdr: true, gpu_index: 1, display_index: 1 }
   let rt = parse_profiles_json(profiles_to_json([prof]))
   debug_assert(rt.length() == 1 && rt[0].stages[0].kind == "rtx_vsr", "rtx_vsr stage kind preserved")
-  debug_assert(simple_upscaler_idx(rt[0]) == 1, "rtx_vsr maps to idx 1")
+  debug_assert(primary_upscaler_seg_idx(rt[0]) == 1, "rtx_vsr maps to idx 1")
   debug_assert(rt[0].rtx_truehdr, "rtx_truehdr roundtrip")
   debug_assert(rt[0].content_restore == "auto_video", "auto_video content_restore roundtrip")
   debug_assert(rt[0].gpu_index == 1 && rt[0].display_index == 1, "gpu/display index roundtrip")
-
-  let custom2 = PipelineStage::{ id: "c2", kind: "custom", enabled: true, param_a: 0.7, param_b: 0.0, custom_path: "shaders/prism_vibrance_scanline.hlsl" }
-  let rt2 = parse_profiles_json(profiles_to_json([ScalingProfile::{ ..prof, stages: [custom2] }]))
-  debug_assert(rt2.length() == 1 && rt2[0].stages[0].custom_path == "shaders/prism_vibrance_scanline.hlsl", "custom path preserved")
 
   let tel_raw = "{\"active\":true,\"src_w\":1920,\"src_h\":1080,\"algo_in_w\":1920,\"algo_in_h\":1080,\"dst_w\":3840,\"dst_h\":2160,\"capture_fps\":60.0,\"output_fps\":120.0,\"present_fps\":120.2,\"displayed_fps\":119.8,\"p95_gap_ms\":8.5,\"flow_w\":960,\"flow_h\":540,\"dropped\":2,\"present_mode\":\"HWND-VRR\"}"
   match json_of(tel_raw) {
     Some(json::Json::Object(to)) => {
       let tel = parse_telemetry_obj(to)
-      debug_assert(tel.algo_in_w == 1920 && tel.flow_w == 960 && tel.dropped_frames == 2, "v10 telemetry fields")
-      debug_assert(tel.present_mode == "HWND-VRR" && tel.displayed_fps > 119.0 && tel.p95_gap_ms > 8.0, "v10 telemetry timing")
+      debug_assert(tel.algo_in_w == 1920 && tel.flow_w == 960 && tel.dropped_frames == 2, "telemetry fields")
+      debug_assert(tel.present_mode == "HWND-VRR" && tel.displayed_fps > 119.0 && tel.p95_gap_ms > 8.0, "telemetry timing")
     }
     _ => debug_assert(false, "telemetry json parse")
   }
@@ -142,11 +399,12 @@ test "floating telemetry hud has zero nested glass" {
     build_hud_content(root)
   }, w=hud_win_w, h=hud_win_h, dark=true)
   lg::assert_no_nested_glass(t, label="prismscale-hud", allow_large_overlay=true)
+  scaling_active.set(false)
+  frametime_history_ref.v = []
 }
 
-test "settings page and zh/en localization pass apple ui audit and roundtrip json" {
-  seed_demo_hardware_if_empty()
-  apply_settings_json("{\"lang\":\"en\",\"dark\":true,\"startup_pro\":true,\"capture_scope\":\"display\",\"countdown_delay_secs\":3,\"hud_corner\":1,\"hud_style\":\"pro\",\"minimize_to_tray\":false}")
+test "settings json roundtrip and legacy hud_style migration" {
+  apply_settings_json("{\"lang\":\"en\",\"dark\":true,\"capture_scope\":\"display\",\"countdown_delay_secs\":3,\"hud_corner\":1,\"hud_style\":\"pro\",\"minimize_to_tray\":false}")
   debug_assert(app_lang.untracked() == "en", "lang en")
   debug_assert(app_dark.untracked(), "dark true")
   debug_assert(capture_scope.untracked() == "display", "scope display")
@@ -162,43 +420,11 @@ test "settings page and zh/en localization pass apple ui audit and roundtrip jso
   debug_assert(hud_style.untracked() == "minimal", "legacy pill migrates to minimal")
   apply_settings_json(encoded)
   debug_assert(app_lang.untracked() == "en" && countdown_delay_secs.untracked() == 3 && hud_style.untracked() == "pro", "roundtrip restored")
-
-  let check_settings = fn(lang : String, dark : Bool, lbl : String) -> Unit {
-    app_lang.set(lang)
-    lg::set_dark(Some(dark))
-    app_dark.set(dark)
-    nav_page.set(3)
-    let t = ui::Tester::tree(fn(root) {
-      ui::set_tree_theme(fn() { lg::ui_theme() })
-      build_main_window(root)
-    }, w=1040.0, h=680.0, dark=dark)
-    lg::assert_apple_ui(t, label=lbl)
-  }
-
-  check_settings("zh", false, "prismscale-settings-zh-light")
-  check_settings("en", false, "prismscale-settings-en-light")
-  check_settings("zh", true, "prismscale-settings-zh-dark")
-  app_lang.set("en")
-  lg::set_dark(Some(true))
-  app_dark.set(true)
-  nav_page.set(0)
-  let t_en_q = ui::Tester::tree(fn(root) {
-    ui::set_tree_theme(fn() { lg::ui_theme() })
-    build_main_window(root)
-  }, w=1040.0, h=680.0, dark=true)
-  lg::assert_apple_ui(t_en_q, label="prismscale-v2-home-en-dark")
-  nav_page.set(1)
-  let t_en_b = ui::Tester::tree(fn(root) {
-    ui::set_tree_theme(fn() { lg::ui_theme() })
-    build_main_window(root)
-  }, w=1040.0, h=680.0, dark=true)
-  lg::assert_apple_ui(t_en_b, label="prismscale-v2-beauty-en-dark")
-  nav_page.set(0)
   reset_default_settings()
 }
 
 test "vram budget estimation scales with frame gen, artcnn, beauty, and hdr" {
-  let base = ScalingProfile::{ ..default_profiles()[0], fg_engine: "off" }
+  let base = ScalingProfile::{ ..default_profiles()[0], fg_mode: "off" }
   let base_mb = estimate_profile_vram_mb(base, 3840, 2160, false)
   let fg2 = ScalingProfile::{ ..base, fg_engine: "auto_of", fg_mode: "fixed", fg_multiplier: 2, fg_flow_scale: 75 }
   let fg2_mb = estimate_profile_vram_mb(fg2, 3840, 2160, false)

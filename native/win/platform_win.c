@@ -297,7 +297,7 @@ int32_t ps_start(void) {
     nid.uCallbackMessage = WM_PS_TRAY;
     ensure_app_icons();
     nid.hIcon = app_icon_small ? app_icon_small : LoadIconW(NULL, MAKEINTRESOURCEW(32512));
-    wcsncpy(nid.szTip, L"PrismScale — GPU Scaler", 127);
+    wcsncpy(nid.szTip, L"PrismScale — 图形增强", 127);
     if (Shell_NotifyIconW(NIM_ADD, &nid)) {
       nid.uVersion = NOTIFYICON_VERSION_4;
       Shell_NotifyIconW(NIM_SETVERSION, &nid);
@@ -329,7 +329,7 @@ void ps_set_tray_active(int32_t active) {
   nid.hWnd = tray_hwnd;
   nid.uID = 1;
   nid.uFlags = NIF_TIP;
-  wcsncpy(nid.szTip, active ? L"PrismScale — Scaling Active" : L"PrismScale — Idle (0 MB VRAM)", 127);
+  wcsncpy(nid.szTip, active ? L"PrismScale — 增强中" : L"PrismScale — 待机", 127);
   Shell_NotifyIconW(NIM_MODIFY, &nid);
 }
 

@@ -47,27 +47,27 @@ struct BeautySettings {
     BeautySettings b;
     b.mode = m;
     if (m == "lv1") {
-      b.smooth = 0.25f; b.detail = 0.75f; b.bright = 0.12f; b.cool_pink = 0.00f;
-      b.dark_circle = 0.30f; b.nasolabial = 0.15f;
-      b.slim = 0.08f; b.slim_cheek = 0.00f; b.slim_nose = 0.00f;
-      b.eye = 0.06f; b.aegyo_sal = 0.00f; b.iris_bright = 0.10f; b.lip_tint = 0.10f;
+      b.smooth = 0.28f; b.detail = 0.78f; b.bright = 0.16f; b.cool_pink = 0.08f;
+      b.dark_circle = 0.35f; b.nasolabial = 0.20f;
+      b.slim = 0.08f; b.slim_cheek = 0.04f; b.slim_nose = 0.00f;
+      b.eye = 0.08f; b.aegyo_sal = 0.05f; b.iris_bright = 0.15f; b.lip_tint = 0.12f;
     } else if (m == "lv2" || m == "natural") {
       b.mode = "lv2";
-      b.smooth = 0.45f; b.detail = 0.65f; b.bright = 0.28f; b.cool_pink = 0.20f;
-      b.dark_circle = 0.50f; b.nasolabial = 0.30f;
-      b.slim = 0.18f; b.slim_cheek = 0.10f; b.slim_nose = 0.08f;
-      b.eye = 0.14f; b.aegyo_sal = 0.15f; b.iris_bright = 0.25f; b.lip_tint = 0.25f;
+      b.smooth = 0.48f; b.detail = 0.68f; b.bright = 0.30f; b.cool_pink = 0.24f;
+      b.dark_circle = 0.55f; b.nasolabial = 0.35f;
+      b.slim = 0.20f; b.slim_cheek = 0.12f; b.slim_nose = 0.10f;
+      b.eye = 0.16f; b.aegyo_sal = 0.18f; b.iris_bright = 0.30f; b.lip_tint = 0.26f;
     } else if (m == "lv3") {
-      b.smooth = 0.62f; b.detail = 0.55f; b.bright = 0.40f; b.cool_pink = 0.35f;
-      b.dark_circle = 0.70f; b.nasolabial = 0.50f;
-      b.slim = 0.32f; b.slim_cheek = 0.22f; b.slim_nose = 0.18f;
-      b.eye = 0.24f; b.aegyo_sal = 0.30f; b.iris_bright = 0.40f; b.lip_tint = 0.40f;
+      b.smooth = 0.66f; b.detail = 0.58f; b.bright = 0.44f; b.cool_pink = 0.38f;
+      b.dark_circle = 0.72f; b.nasolabial = 0.52f;
+      b.slim = 0.34f; b.slim_cheek = 0.24f; b.slim_nose = 0.20f;
+      b.eye = 0.26f; b.aegyo_sal = 0.32f; b.iris_bright = 0.45f; b.lip_tint = 0.40f;
     } else if (m == "lv4" || m == "studio") {
       b.mode = "lv4";
-      b.smooth = 0.78f; b.detail = 0.45f; b.bright = 0.52f; b.cool_pink = 0.50f;
-      b.dark_circle = 0.85f; b.nasolabial = 0.65f;
-      b.slim = 0.46f; b.slim_cheek = 0.34f; b.slim_nose = 0.28f;
-      b.eye = 0.36f; b.aegyo_sal = 0.45f; b.iris_bright = 0.60f; b.lip_tint = 0.55f;
+      b.smooth = 0.80f; b.detail = 0.48f; b.bright = 0.56f; b.cool_pink = 0.52f;
+      b.dark_circle = 0.86f; b.nasolabial = 0.68f;
+      b.slim = 0.48f; b.slim_cheek = 0.34f; b.slim_nose = 0.30f;
+      b.eye = 0.36f; b.aegyo_sal = 0.44f; b.iris_bright = 0.58f; b.lip_tint = 0.54f;
     } else if (m == "custom") {
       b.mode = "custom";
     } else {
@@ -970,10 +970,24 @@ float skin_prob(float3 sdr) {
   float cb = -0.168736 * sdr.r - 0.331264 * sdr.g + 0.5 * sdr.b + 0.5;
   float cr =  0.5 * sdr.r - 0.418688 * sdr.g - 0.081312 * sdr.b + 0.5;
   float y = dot(sdr, float3(0.299, 0.587, 0.114));
-  float p_cb = smoothstep(0.27, 0.34, cb) * (1.0 - smoothstep(0.50, 0.56, cb));
-  float p_cr = smoothstep(0.49, 0.54, cr) * (1.0 - smoothstep(0.70, 0.76, cr));
-  float p_y = smoothstep(0.11, 0.24, y);
+  float p_cb = smoothstep(0.26, 0.34, cb) * (1.0 - smoothstep(0.51, 0.57, cb));
+  float p_cr = smoothstep(0.49, 0.545, cr) * (1.0 - smoothstep(0.71, 0.77, cr));
+  float p_y = smoothstep(0.08, 0.22, y);
   return p_cb * p_cr * p_y;
+}
+
+float3 rgb_to_ycbcr(float3 c) {
+  float y  =  0.299 * c.r + 0.587 * c.g + 0.114 * c.b;
+  float cb = -0.168736 * c.r - 0.331264 * c.g + 0.5 * c.b;
+  float cr =  0.5 * c.r - 0.418688 * c.g - 0.081312 * c.b;
+  return float3(y, cb, cr);
+}
+
+float3 ycbcr_to_rgb(float3 ycc) {
+  float r = ycc.x + 1.402 * ycc.z;
+  float g = ycc.x - 0.344136 * ycc.y - 0.714136 * ycc.z;
+  float b = ycc.x + 1.772 * ycc.y;
+  return saturate(float3(r, g, b));
 }
 
 [numthreads(16, 16, 1)]
@@ -996,7 +1010,7 @@ void CSBeautyMaskAndLow(uint3 id : SV_DispatchThreadID) {
   float dark_m = 0.0;
   float iris_m = 0.0;
   float mouth_m = 0.0;
-  float step_px = 2.0;
+  float step_px = 1.5;
 
   [unroll]
   for (uint fi = 0; fi < 2; fi++) {
@@ -1007,12 +1021,17 @@ void CSBeautyMaskAndLow(uint3 id : SV_DispatchThreadID) {
     float2 ax = f.axis_and_scale.xy;
     float2 fc = f.active_and_center.yz;
     float2 dfc = float2((uv.x - fc.x) * asp, uv.y - fc.y);
-    if (dot(dfc, dfc) > fsz * fsz * 0.72) continue;
+    if (dot(dfc, dfc) > fsz * fsz * 1.15) continue;
 
     float sd = oval_sdf(f, uv);
-    float feather = max(0.008, fsz * 0.065);
-    float in_face = 1.0 - smoothstep(-feather * 0.35, feather * 0.65, sd);
-    if (in_face < 0.001) continue;
+    float feather = max(0.010, fsz * 0.075);
+    float in_face = 1.0 - smoothstep(-feather * 0.30, feather * 0.70, sd);
+    float sp = skin_prob(c0);
+
+    float2 neck_c = float2(fc.x, fc.y + fsz * 0.56);
+    float2 dn = float2((uv.x - neck_c.x) * asp / max(fsz * 0.36, 0.02), (uv.y - neck_c.y) / max(fsz * 0.34, 0.02));
+    float neck_env = (1.0 - smoothstep(0.35, 1.05, length(dn))) * smoothstep(fc.y + fsz * 0.22, fc.y + fsz * 0.42, uv.y);
+    float neck_skin = neck_env * smoothstep(0.28, 0.72, sp) * 0.58;
 
     float de_l = ellipse_dist(uv, f.eye_l, ax, asp);
     float de_r = ellipse_dist(uv, f.eye_r, ax, asp);
@@ -1022,65 +1041,57 @@ void CSBeautyMaskAndLow(uint3 id : SV_DispatchThreadID) {
     float dl_i = ellipse_dist(uv, f.lip_inner, ax, asp);
 
     float protect = 1.0;
-    protect *= smoothstep(0.92, 1.38, de_l);
-    protect *= smoothstep(0.92, 1.38, de_r);
-    protect *= smoothstep(0.95, 1.48, db_l);
-    protect *= smoothstep(0.95, 1.48, db_r);
-    protect *= smoothstep(0.88, 1.28, dl_o);
+    protect *= smoothstep(0.95, 1.38, de_l);
+    protect *= smoothstep(0.95, 1.38, de_r);
+    float brow_zone = max(1.0 - smoothstep(0.72, 1.18, db_l), 1.0 - smoothstep(0.72, 1.18, db_r));
+    float hair_dark = 1.0 - smoothstep(0.16, 0.44, dot(c0, float3(0.299, 0.587, 0.114)));
+    protect *= 1.0 - brow_zone * lerp(0.12, 0.92, hair_dark);
+    protect *= smoothstep(0.90, 1.28, dl_o);
 
-    float sp = skin_prob(c0);
-    float sm = in_face * protect * lerp(0.14, 1.0, smoothstep(0.06, 0.52, sp));
+    float face_sm = in_face * protect * lerp(0.18, 1.0, smoothstep(0.05, 0.42, sp));
+    float sm = max(face_sm, neck_skin);
     if (sm > skin_m) {
       skin_m = sm;
-      step_px = clamp(fsz * float(height) * 0.015, 2.0, 9.0);
+      step_px = clamp(fsz * float(height) * 0.0055, 1.0, 4.2);
     }
 
-    float ddk_l = ellipse_dist(uv, f.dark_l, ax, asp);
-    float ddk_r = ellipse_dist(uv, f.dark_r, ax, asp);
-    float dm = max(1.0 - smoothstep(0.35, 1.15, ddk_l), 1.0 - smoothstep(0.35, 1.15, ddk_r));
-    dm *= smoothstep(0.85, 1.20, min(de_l, de_r)) * in_face * lerp(0.75, 1.0, sp);
-    dark_m = max(dark_m, dm);
+    if (in_face > 0.002) {
+      float ddk_l = ellipse_dist(uv, f.dark_l, ax, asp);
+      float ddk_r = ellipse_dist(uv, f.dark_r, ax, asp);
+      float dm = max(1.0 - smoothstep(0.28, 1.15, ddk_l), 1.0 - smoothstep(0.28, 1.15, ddk_r));
+      dm *= smoothstep(0.88, 1.20, min(de_l, de_r)) * in_face * lerp(0.75, 1.0, sp);
+      dark_m = max(dark_m, dm);
 
-    float2 dil = float2((uv.x - f.iris_l.x) * asp, uv.y - f.iris_l.y);
-    float2 dir = float2((uv.x - f.iris_r.x) * asp, uv.y - f.iris_r.y);
-    float ir_l = 1.0 - smoothstep(f.iris_l.z * 0.65, f.iris_l.z * 1.28, length(dil));
-    float ir_r = 1.0 - smoothstep(f.iris_r.z * 0.65, f.iris_r.z * 1.28, length(dir));
-    float eye_open = max(1.0 - smoothstep(0.75, 1.05, de_l), 1.0 - smoothstep(0.75, 1.05, de_r));
-    iris_m = max(iris_m, max(ir_l, ir_r) * eye_open);
+      float2 dil = float2((uv.x - f.iris_l.x) * asp, uv.y - f.iris_l.y);
+      float2 dir = float2((uv.x - f.iris_r.x) * asp, uv.y - f.iris_r.y);
+      float ir_l = 1.0 - smoothstep(f.iris_l.z * 0.60, f.iris_l.z * 1.22, length(dil));
+      float ir_r = 1.0 - smoothstep(f.iris_r.z * 0.60, f.iris_r.z * 1.22, length(dir));
+      float eye_open = max(1.0 - smoothstep(0.75, 1.05, de_l), 1.0 - smoothstep(0.75, 1.05, de_r));
+      iris_m = max(iris_m, max(ir_l, ir_r) * eye_open);
 
-    float teeth = (1.0 - smoothstep(0.55, 1.05, dl_i)) * smoothstep(0.38, 0.62, dot(c0, float3(0.33, 0.34, 0.33)));
-    mouth_m = max(mouth_m, teeth);
+      float teeth = (1.0 - smoothstep(0.55, 1.05, dl_i)) * smoothstep(0.38, 0.62, dot(c0, float3(0.33, 0.34, 0.33)));
+      mouth_m = max(mouth_m, teeth);
+    }
   }
 
   float3 low_c = c0;
-  if (skin_m > 0.01 || dark_m > 0.01) {
-    float3 gx = to_sdr(srcTex.SampleLevel(linSamp, uv + float2(inv_sz.x, 0.0), 0).rgb) -
-                to_sdr(srcTex.SampleLevel(linSamp, uv - float2(inv_sz.x, 0.0), 0).rgb);
-    float3 gy = to_sdr(srcTex.SampleLevel(linSamp, uv + float2(0.0, inv_sz.y), 0).rgb) -
-                to_sdr(srcTex.SampleLevel(linSamp, uv - float2(0.0, inv_sz.y), 0).rgb);
-    float edge_mag = length(gx) + length(gy);
-    float edge_keep = 1.0 - smoothstep(0.24, 0.55, edge_mag);
-    skin_m *= edge_keep;
-
-    static const float2 offs[12] = {
-      float2( 1.0,  0.0), float2(-1.0,  0.0), float2( 0.0,  1.0), float2( 0.0, -1.0),
-      float2( 0.7,  0.7), float2(-0.7,  0.7), float2( 0.7, -0.7), float2(-0.7, -0.7),
-      float2( 2.0,  0.0), float2(-2.0,  0.0), float2( 0.0,  2.0), float2( 0.0, -2.0)
-    };
-    float sigma_r = 0.085 + 0.095 * smooth_amt;
+  if (skin_m > 0.006 || dark_m > 0.006) {
+    float sigma_r = 0.10 + 0.11 * smooth_amt;
     float inv_2sr2 = 1.0 / (2.0 * sigma_r * sigma_r);
     float3 acc = c0;
     float wsum = 1.0;
+    static const float gw[6] = { 0.94, 0.78, 0.56, 0.36, 0.20, 0.09 };
     [unroll]
-    for (int k = 0; k < 12; k++) {
-      float2 o = offs[k] * step_px * inv_sz;
-      float3 sc = to_sdr(srcTex.SampleLevel(linSamp, uv + o, 0).rgb);
-      float3 d = sc - c0;
-      float dc2 = dot(d, d);
-      float sw = (k < 8) ? 0.85 : 0.45;
-      float w = sw * exp(-dc2 * inv_2sr2);
-      acc += sc * w;
-      wsum += w;
+    for (int k = 1; k <= 6; k++) {
+      float dx = float(k) * step_px * inv_sz.x;
+      float3 s1 = to_sdr(srcTex.SampleLevel(linSamp, uv + float2( dx, 0.0), 0).rgb);
+      float3 s2 = to_sdr(srcTex.SampleLevel(linSamp, uv + float2(-dx, 0.0), 0).rgb);
+      float3 d1 = s1 - c0;
+      float3 d2 = s2 - c0;
+      float w1 = gw[k - 1] * exp(-dot(d1, d1) * inv_2sr2);
+      float w2 = gw[k - 1] * exp(-dot(d2, d2) * inv_2sr2);
+      acc += s1 * w1 + s2 * w2;
+      wsum += w1 + w2;
     }
     low_c = acc / wsum;
   }
@@ -1105,6 +1116,7 @@ void CSBeautyRetouch(uint3 id : SV_DispatchThreadID) {
   float naso_m = 0.0;
   float aegyo_m = 0.0;
   float lip_m = 0.0;
+  float active_fsz = 0.32;
   [unroll]
   for (uint fi = 0; fi < 2; fi++) {
     if (fi >= face_count || faces[fi].active_and_center.x < 0.5) continue;
@@ -1114,11 +1126,12 @@ void CSBeautyRetouch(uint3 id : SV_DispatchThreadID) {
     float2 ax = f.axis_and_scale.xy;
     float2 fc = f.active_and_center.yz;
     float2 dfc = float2((uv.x - fc.x) * asp, uv.y - fc.y);
-    if (dot(dfc, dfc) > fsz * fsz * 0.72) continue;
+    if (dot(dfc, dfc) > fsz * fsz * 1.15) continue;
+    active_fsz = fsz;
 
     float dnl = ellipse_dist(uv, f.naso_l, ax, asp);
     float dnr = ellipse_dist(uv, f.naso_r, ax, asp);
-    float nm = max(1.0 - smoothstep(0.35, 1.10, dnl), 1.0 - smoothstep(0.35, 1.10, dnr));
+    float nm = max(1.0 - smoothstep(0.32, 1.12, dnl), 1.0 - smoothstep(0.32, 1.12, dnr));
     naso_m = max(naso_m, nm * skin_m);
 
     float dal = ellipse_dist(uv, f.aegyo_l, ax, asp);
@@ -1126,7 +1139,7 @@ void CSBeautyRetouch(uint3 id : SV_DispatchThreadID) {
     float de_l = ellipse_dist(uv, f.eye_l, ax, asp);
     float de_r = ellipse_dist(uv, f.eye_r, ax, asp);
     float am = max(1.0 - smoothstep(0.30, 1.05, dal), 1.0 - smoothstep(0.30, 1.05, dar));
-    am *= smoothstep(0.88, 1.15, min(de_l, de_r));
+    am *= smoothstep(0.88, 1.16, min(de_l, de_r));
     aegyo_m = max(aegyo_m, am);
 
     float dlo = ellipse_dist(uv, f.lip_outer, ax, asp);
@@ -1145,68 +1158,87 @@ void CSBeautyRetouch(uint3 id : SV_DispatchThreadID) {
   float3 res = c0;
 
   if (skin_m > 0.004 && smooth_amt > 0.004) {
-    float fstep = 3.2;
-    if (face_count > 0 && faces[0].active_and_center.x > 0.5) {
-      fstep = clamp(faces[0].active_and_center.w * float(height) * 0.017, 2.2, 10.5);
-    }
-    static const float2 offs8[8] = {
-      float2( 1.0,  0.0), float2(-1.0,  0.0), float2( 0.0,  1.0), float2( 0.0, -1.0),
-      float2( 1.4,  1.4), float2(-1.4,  1.4), float2( 1.4, -1.4), float2(-1.4, -1.4)
-    };
-    float sr2 = 0.11 + 0.10 * smooth_amt;
+    float step_px = clamp(active_fsz * float(height) * 0.0055, 1.0, 4.2);
+    float sr2 = 0.11 + 0.11 * smooth_amt;
     float inv2 = 1.0 / (2.0 * sr2 * sr2);
     float3 low_acc = low0;
     float wsum = 1.0;
+    static const float gw[6] = { 0.94, 0.78, 0.56, 0.36, 0.20, 0.09 };
     [unroll]
-    for (int k = 0; k < 8; k++) {
-      float2 o = offs8[k] * fstep * inv_sz;
-      float3 lc = lowTex.SampleLevel(linSamp, uv + o, 0).rgb;
-      float lm = maskTex.SampleLevel(linSamp, uv + o, 0).x;
-      float3 d = lc - low0;
-      float w = exp(-dot(d, d) * inv2) * lerp(0.15, 1.0, lm);
-      low_acc += lc * w;
-      wsum += w;
+    for (int k = 1; k <= 6; k++) {
+      float dy = float(k) * step_px * inv_sz.y;
+      float3 s1 = lowTex.SampleLevel(linSamp, uv + float2(0.0,  dy), 0).rgb;
+      float3 s2 = lowTex.SampleLevel(linSamp, uv + float2(0.0, -dy), 0).rgb;
+      float m1 = maskTex.SampleLevel(linSamp, uv + float2(0.0,  dy), 0).x;
+      float m2 = maskTex.SampleLevel(linSamp, uv + float2(0.0, -dy), 0).x;
+      float3 d1 = s1 - low0;
+      float3 d2 = s2 - low0;
+      float w1 = gw[k - 1] * exp(-dot(d1, d1) * inv2) * lerp(0.18, 1.0, m1);
+      float w2 = gw[k - 1] * exp(-dot(d2, d2) * inv2) * lerp(0.18, 1.0, m2);
+      low_acc += s1 * w1 + s2 * w2;
+      wsum += w1 + w2;
     }
     float3 low_smooth = low_acc / wsum;
 
-    float3 high = c0 - low0;
-    float h_luma = dot(high, float3(0.299, 0.587, 0.114));
-    float blemish_damp = (h_luma < -0.014) ? lerp(1.0, 0.16, smooth_amt) : 1.0;
-    float high_gain = lerp(1.0, clamp(detail_keep, 0.22, 0.80), smooth_amt) * blemish_damp;
-    float3 freq_sep = saturate(lerp(low0, low_smooth, smooth_amt * 0.96) + high * high_gain);
+    float f_rad = clamp(active_fsz * float(height) * 0.0018, 1.0, 2.2);
+    float3 fine_blur = 0.40 * c0 + 0.15 * (
+      to_sdr(srcTex.SampleLevel(linSamp, uv + float2( f_rad * inv_sz.x, 0.0), 0).rgb) +
+      to_sdr(srcTex.SampleLevel(linSamp, uv + float2(-f_rad * inv_sz.x, 0.0), 0).rgb) +
+      to_sdr(srcTex.SampleLevel(linSamp, uv + float2(0.0,  f_rad * inv_sz.y), 0).rgb) +
+      to_sdr(srcTex.SampleLevel(linSamp, uv + float2(0.0, -f_rad * inv_sz.y), 0).rgb)
+    );
+    float3 pores = c0 - fine_blur;
+    float3 blotches = fine_blur - low_smooth;
+    float b_luma = dot(blotches, float3(0.299, 0.587, 0.114));
+    float red_spot = max(0.0, blotches.r - blotches.g * 1.15);
+    float spot_damp = (b_luma < -0.010 || red_spot > 0.014) ? lerp(1.0, 0.08, smooth_amt) : lerp(1.0, 0.22, smooth_amt);
+    float pore_luma = dot(pores, float3(0.299, 0.587, 0.114));
+    float pore_damp = (pore_luma < -0.016) ? lerp(1.0, 0.28, smooth_amt) : 1.0;
+    float pore_gain = lerp(1.0, clamp(detail_keep, 0.28, 0.92), smooth_amt) * pore_damp;
+    float3 freq_sep = saturate(low_smooth + blotches * spot_damp + pores * pore_gain);
     res = lerp(res, freq_sep, skin_m);
   }
 
   if (dark_m > 0.004 && dark_amt > 0.004) {
-    float3 cheek_ref = lowTex.SampleLevel(linSamp, uv + float2(0.0, 14.0 * inv_sz.y), 0).rgb;
-    float3 lifted = max(res, lerp(res, cheek_ref, 0.55 * dark_amt));
-    lifted = saturate(lifted + float3(0.030, 0.026, 0.018) * dark_amt);
-    res = lerp(res, lifted, dark_m * 0.82);
+    float off_y = clamp(active_fsz * 0.052, 0.012, 0.065);
+    float3 cheek_ref = lowTex.SampleLevel(linSamp, uv + float2(0.0, off_y), 0).rgb;
+    float3 ycc_cur = rgb_to_ycbcr(res);
+    float3 ycc_ref = rgb_to_ycbcr(cheek_ref);
+    float dy = max(0.0, ycc_ref.x - ycc_cur.x);
+    ycc_cur.x = saturate(ycc_cur.x + dy * (0.62 * dark_amt) + 0.022 * dark_amt);
+    ycc_cur.y = lerp(ycc_cur.y, min(ycc_cur.y, ycc_ref.y), 0.45 * dark_amt);
+    ycc_cur.z = lerp(ycc_cur.z, ycc_ref.z, 0.35 * dark_amt);
+    res = lerp(res, ycbcr_to_rgb(ycc_cur), dark_m * 0.84);
   }
 
   if (naso_m > 0.004 && naso_amt > 0.004) {
-    float3 ref_l = lowTex.SampleLevel(linSamp, uv + float2(-10.0 * inv_sz.x, -4.0 * inv_sz.y), 0).rgb;
-    float3 ref_r = lowTex.SampleLevel(linSamp, uv + float2( 10.0 * inv_sz.x, -4.0 * inv_sz.y), 0).rgb;
+    float off_x = clamp(active_fsz * 0.036, 0.008, 0.045);
+    float off_y = clamp(active_fsz * 0.016, 0.004, 0.022);
+    float3 ref_l = lowTex.SampleLevel(linSamp, uv + float2(-off_x, -off_y), 0).rgb;
+    float3 ref_r = lowTex.SampleLevel(linSamp, uv + float2( off_x, -off_y), 0).rgb;
     float3 cheek_hi = max(ref_l, ref_r);
-    float3 soft_nf = max(res, lerp(res, cheek_hi, 0.45 * naso_amt));
-    res = lerp(res, saturate(soft_nf + 0.014 * naso_amt), naso_m * 0.78);
+    float3 soft_nf = max(res, lerp(res, cheek_hi, 0.48 * naso_amt));
+    res = lerp(res, saturate(soft_nf + 0.012 * naso_amt), naso_m * 0.78);
   }
 
   if (skin_m > 0.004 && (bright_amt > 0.004 || cool_pink_amt > 0.004)) {
     float b = bright_amt;
     float cp = cool_pink_amt;
-    float3 clear_c = pow(saturate(res), float3(1.0 - 0.15 * b - 0.03 * cp, 1.0 - 0.17 * b, 1.0 - 0.19 * b - 0.05 * cp));
-    float luma = dot(clear_c, float3(0.299, 0.587, 0.114));
-    clear_c = lerp(float3(luma, luma, luma), clear_c, 1.0 - 0.07 * b - 0.05 * cp);
-    float3 kr_tint = float3(0.018, 0.006, 0.016) * cp + float3(0.010, 0.010, 0.012) * b;
-    float dewy = smoothstep(0.42, 0.86, luma) * (0.035 * b + 0.025 * cp);
-    clear_c = saturate(clear_c + kr_tint * smoothstep(0.14, 0.88, luma) + dewy);
-    res = lerp(res, clear_c, skin_m * 0.88);
+    float3 ycc = rgb_to_ycbcr(res);
+    float y0 = ycc.x;
+    float filmic_lift = (0.23 * b + 0.05 * cp) * pow(saturate(1.0 - y0), 1.28) * smoothstep(0.06, 0.26, y0);
+    float highlight_glow = smoothstep(0.56, 0.88, y0) * (0.028 * b + 0.022 * cp);
+    ycc.x = saturate(y0 + filmic_lift + highlight_glow);
+    float yellow_cut = smoothstep(0.22, 0.78, y0) * (0.014 * b + 0.016 * cp);
+    ycc.y = ycc.y + yellow_cut * 0.42;
+    ycc.z = ycc.z + smoothstep(0.20, 0.80, y0) * (0.008 * b + 0.018 * cp);
+    float3 clean_skin = ycbcr_to_rgb(ycc);
+    res = lerp(res, clean_skin, skin_m * 0.90);
   }
 
   if (aegyo_m > 0.004 && aegyo_amt > 0.004) {
-    float3 pearl = saturate(res + float3(0.042, 0.036, 0.032) * aegyo_amt);
-    res = lerp(res, pearl, aegyo_m * 0.72);
+    float3 pearl = saturate(res + float3(0.036, 0.032, 0.029) * aegyo_amt);
+    res = lerp(res, pearl, aegyo_m * 0.66);
   }
 
   if (iris_m > 0.004 && iris_amt > 0.004) {
@@ -1216,18 +1248,20 @@ void CSBeautyRetouch(uint3 id : SV_DispatchThreadID) {
       to_sdr(srcTex.SampleLevel(linSamp, uv + float2(0.0,  inv_sz.y), 0).rgb) +
       to_sdr(srcTex.SampleLevel(linSamp, uv + float2(0.0, -inv_sz.y), 0).rgb)
     );
-    float3 sharp_e = saturate(res + (res - blur_e) * (1.05 * iris_amt));
+    float3 sharp_e = saturate(res + (res - blur_e) * (0.95 * iris_amt));
     float y_e = dot(sharp_e, float3(0.299, 0.587, 0.114));
-    float catchlight = smoothstep(0.42, 0.84, y_e) * 0.11 * iris_amt;
-    sharp_e = saturate(sharp_e * (1.0 + 0.08 * iris_amt) + catchlight);
-    res = lerp(res, sharp_e, iris_m * 0.88);
+    float catchlight = smoothstep(0.45, 0.84, y_e) * 0.10 * iris_amt;
+    sharp_e = saturate(sharp_e * (1.0 + 0.07 * iris_amt) + catchlight);
+    res = lerp(res, sharp_e, iris_m * 0.85);
   }
 
   if (lip_m > 0.004 && lip_amt > 0.004) {
     float y_l = dot(res, float3(0.299, 0.587, 0.114));
-    float3 rose_target = float3(saturate(y_l * 1.18 + 0.16), saturate(y_l * 0.78 + 0.04), saturate(y_l * 0.82 + 0.06));
-    float gloss = smoothstep(0.45, 0.85, y_l) * 0.05 * lip_amt;
-    res = lerp(res, saturate(rose_target + gloss), lip_m * 0.42 * lip_amt);
+    float3 tint_col = float3(0.86, 0.42, 0.47);
+    float3 mul_lip = res * lerp(float3(1.0, 1.0, 1.0), tint_col * 1.25, 0.55 * lip_amt);
+    float3 soft_lip = lerp(mul_lip, saturate(res * 0.72 + tint_col * 0.34), 0.42 * lip_amt);
+    float gloss = smoothstep(0.48, 0.86, y_l) * 0.045 * lip_amt;
+    res = lerp(res, saturate(soft_lip + gloss), lip_m * 0.76);
   }
 
   if (teeth_m > 0.004 && bright_amt > 0.01) {
@@ -1266,19 +1300,21 @@ void CSBeautyWarp(uint3 id : SV_DispatchThreadID) {
       FaceData f = faces[fi];
       float fsz = f.active_and_center.w;
       float asp = f.axis_and_scale.z;
+      float2 ax = f.axis_and_scale.xy;
+      float2 ay = float2(-ax.y, ax.x);
       float2 fc = f.active_and_center.yz;
       float2 dfc = float2((uv.x - fc.x) * asp, uv.y - fc.y);
-      if (dot(dfc, dfc) > fsz * fsz * 0.75) continue;
+      if (dot(dfc, dfc) > fsz * fsz * 0.90) continue;
 
       float sd = oval_sdf(f, uv);
-      float env = 1.0 - smoothstep(-fsz * 0.04, fsz * 0.055, sd);
+      float env = 1.0 - smoothstep(-fsz * 0.02, fsz * 0.16, sd);
       if (env < 0.001) continue;
 
       if (slim_jaw > 0.004 || slim_cheek > 0.004) {
         [unroll]
         for (int k = 0; k < 8; k++) {
           float2 p = f.warp_src[k].xy;
-          float rad = max(f.warp_src[k].z, 0.015);
+          float rad = max(f.warp_src[k].z * 1.15, 0.018);
           float wt = f.warp_src[k].w;
           float2 t = f.warp_dst[k].xy;
           float amt = (f.warp_dst[k].z < 0.5) ? slim_cheek : slim_jaw;
@@ -1288,7 +1324,7 @@ void CSBeautyWarp(uint3 id : SV_DispatchThreadID) {
           if (r2 < 1.0) {
             float fall = (1.0 - r2);
             fall = fall * fall;
-            float2 pull = (t - p) * (0.095 * amt * wt * fall);
+            float2 pull = (t - p) * (0.115 * amt * wt * fall);
             total_disp -= pull * env;
           }
         }
@@ -1302,33 +1338,45 @@ void CSBeautyWarp(uint3 id : SV_DispatchThreadID) {
         float r2l = dot(dl, dl) / (nw_rad * nw_rad);
         if (r2l < 1.0) {
           float fall = (1.0 - r2l) * (1.0 - r2l);
-          total_disp -= (nt - nwl) * (0.095 * slim_nose * fall) * env;
+          total_disp -= (nt - nwl) * (0.105 * slim_nose * fall) * env;
         }
         float2 dr = float2((uv.x - nwr.x) * asp, uv.y - nwr.y);
         float r2r = dot(dr, dr) / (nw_rad * nw_rad);
         if (r2r < 1.0) {
           float fall = (1.0 - r2r) * (1.0 - r2r);
-          total_disp -= (nt - nwr) * (0.095 * slim_nose * fall) * env;
+          total_disp -= (nt - nwr) * (0.105 * slim_nose * fall) * env;
         }
       }
 
       if (eye_amt > 0.004) {
-        float2 elc = f.iris_l.xy;
-        float elr = max(f.iris_l.w, 0.015);
+        float2 elc = f.eye_l.xy;
+        float el_rx = max(f.eye_l.z * 1.48, 0.014);
+        float el_ry = max(f.eye_l.w * 2.10, 0.012);
         float2 dl = float2((uv.x - elc.x) * asp, uv.y - elc.y);
-        float r2l = dot(dl, dl) / (elr * elr);
+        float lx = dot(dl, ax) / el_rx;
+        float ly = dot(dl, ay) / el_ry;
+        float r2l = lx * lx + ly * ly;
         if (r2l < 1.0) {
-          float s = 1.0 - 0.16 * eye_amt * (1.0 - r2l) * (1.0 - r2l);
-          float2 delta = (uv - elc) * (s - 1.0);
+          float w = (1.0 - r2l) * (1.0 - r2l);
+          float sx = 1.0 - 0.13 * eye_amt * w;
+          float sy = 1.0 - 0.19 * eye_amt * w;
+          float2 nl = ax * (dot(dl, ax) * sx) + ay * (dot(dl, ay) * sy);
+          float2 delta = float2((nl.x - dl.x) / max(asp, 1e-4), nl.y - dl.y);
           total_disp += delta * env;
         }
-        float2 erc = f.iris_r.xy;
-        float err = max(f.iris_r.w, 0.015);
+        float2 erc = f.eye_r.xy;
+        float er_rx = max(f.eye_r.z * 1.48, 0.014);
+        float er_ry = max(f.eye_r.w * 2.10, 0.012);
         float2 dr = float2((uv.x - erc.x) * asp, uv.y - erc.y);
-        float r2r = dot(dr, dr) / (err * err);
+        float rx = dot(dr, ax) / er_rx;
+        float ry = dot(dr, ay) / er_ry;
+        float r2r = rx * rx + ry * ry;
         if (r2r < 1.0) {
-          float s = 1.0 - 0.16 * eye_amt * (1.0 - r2r) * (1.0 - r2r);
-          float2 delta = (uv - erc) * (s - 1.0);
+          float w = (1.0 - r2r) * (1.0 - r2r);
+          float sx = 1.0 - 0.13 * eye_amt * w;
+          float sy = 1.0 - 0.19 * eye_amt * w;
+          float2 nr = ax * (dot(dr, ax) * sx) + ay * (dot(dr, ay) * sy);
+          float2 delta = float2((nr.x - dr.x) / max(asp, 1e-4), nr.y - dr.y);
           total_disp += delta * env;
         }
       }
@@ -1375,7 +1423,7 @@ struct BeautyGpuPipeline {
     if (n == 0 || n >= MAX_PATH) return L"";
     std::wstring dir = std::wstring(base) + L"\\PrismScale";
     CreateDirectoryW(dir.c_str(), nullptr);
-    return dir + L"\\beauty_v5.cso";
+    return dir + L"\\beauty_v6b.cso";
   }
 
   static bool load_disk_cache(std::vector<std::vector<uint8_t>> &out) {

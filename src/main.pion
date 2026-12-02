@@ -11,12 +11,12 @@ fn sync_tray_menu() -> Unit {
   let scale_lbl = if scaling_active.untracked() {
     tr_now("停止增强 (\{hk})", "Stop Enhance (\{hk})")
   } else {
-    tr_now("开启增强 (\{hk})", "Start Enhance (\{hk})")
+    tr_now("开始增强 (\{hk})", "Start Enhance (\{hk})")
   }
   let hud_lbl = if hud_visible.untracked() {
-    tr_now("隐藏帧率角标", "Hide FPS Counter")
+    tr_now("隐藏角落帧率", "Hide FPS Counter")
   } else {
-    tr_now("显示帧率角标", "Show FPS Counter")
+    tr_now("显示角落帧率", "Show FPS Counter")
   }
   let refresh_lbl = tr_now("刷新运行中窗口", "Refresh Running Windows")
   let open_lbl = tr_now("打开 PrismScale", "Open PrismScale")
@@ -62,14 +62,17 @@ fn toggle_hud_window() -> Unit {
   if hud_visible.untracked() { hide_hud_window() } else { show_hud_window() }
 }
 
-fn toggle_theme() -> Unit {
-  let next = !app_dark.untracked()
-  app_dark.set(next)
-  lg::set_dark(Some(next))
-  ps_set_window_dark(0, if next { 1 } else { 0 })
+fn set_dark_theme(dark : Bool) -> Unit {
+  app_dark.set(dark)
+  lg::set_dark(Some(dark))
+  ps_set_window_dark(0, if dark { 1 } else { 0 })
   persist_settings()
   ps_invalidate(0)
   if hud_wid.v > 0 { ps_invalidate(hud_wid.v) }
+}
+
+fn toggle_theme() -> Unit {
+  set_dark_theme(!app_dark.untracked())
 }
 
 fn set_app_language(lang : String) -> Unit {
@@ -91,7 +94,7 @@ fn refresh_windows_only() -> Unit {
 
 let hw_loaded : signals::Ref[Bool] = signals::ref_new(false)
 
-fn ensure_pro_hardware_loaded() -> Unit {
+fn ensure_hardware_loaded() -> Unit {
   if !hw_loaded.v {
     hw_loaded.v = true
     load_capabilities()
@@ -107,7 +110,6 @@ fn ensure_pro_hardware_loaded() -> Unit {
       displays_ref.v = disps
       displays_ver.set(displays_ver.untracked() + 1)
     }
-    seed_demo_hardware_if_empty()
   }
 }
 
@@ -127,25 +129,15 @@ fn release_preview_images() -> Unit {
 
 fn refresh_hardware_and_windows() -> Unit {
   refresh_windows_only()
-  if pro_mode.untracked() {
-    hw_loaded.v = false
-    ensure_pro_hardware_loaded()
-  }
+  hw_loaded.v = false
+  ensure_hardware_loaded()
 }
 
 fn refresh_preview_image() -> Unit {
   let p = selected_profile()
-  let mut algo = "fsr1"
-  let mut sharp = 0.65
-  let mut i = 0
-  while i < p.stages.length() {
-    if p.stages[i].enabled {
-      algo = p.stages[i].kind
-      sharp = p.stages[i].param_a
-      break
-    }
-    i += 1
-  }
+  let kind = primary_stage_kind(p)
+  let algo = if kind == "off" { "fsr1" } else { kind }
+  let sharp = primary_stage_sharpness(p)
   let split = preview_split_ratio.untracked()
   let png = ps_engine_preview_png_bytes(algo, sharp, split)
   if png.length() > 8 {
@@ -161,6 +153,8 @@ fn refresh_preview_image() -> Unit {
 }
 
 let snap_live_sync : signals::Ref[Bool] = signals::ref_new(false)
+let beauty_custom_last_key : signals::Ref[String] = signals::ref_new("")
+let beauty_custom_seq : signals::Ref[Int] = signals::ref_new(0)
 
 fn beauty_key_cached(key : String) -> Bool {
   let xs = beauty_cached_keys.v
@@ -191,6 +185,9 @@ fn sync_current_beauty_keys() -> Unit {
     beauty_raw_key.set("bp-raw")
   }
   let p = selected_profile()
+  if is_beauty_customized(p) {
+    return
+  }
   let lvl = simple_beauty_level(p)
   let lm = if beauty_preview_show_lm.untracked() { 1 } else { 0 }
   let mode = if lvl <= 0 { "off" } else { "lv\{lvl}" }
@@ -223,8 +220,36 @@ fn refresh_beauty_preview() -> Unit {
   let lvl = simple_beauty_level(p)
   let lm = if beauty_preview_show_lm.untracked() { 1 } else { 0 }
   let mode = if lvl <= 0 { "off" } else { "lv\{lvl}" }
-  let key = if lvl <= 0 && lm == 0 { "bp-raw" } else { "bp-\{mode}-\{lm}" }
 
+  if is_beauty_customized(p) && lvl > 0 {
+    if !beauty_key_cached("bp-raw") {
+      if snap_live_sync.v {
+        let _ = ensure_beauty_image_sync("beauty:off,0,0", "bp-raw")
+      } else {
+        let _ = cache_beauty_bytes("bp-raw", ps_engine_preview_png_bytes("beauty_async:bp-raw|off,0", 0.0, 0.5))
+      }
+    }
+    if beauty_key_cached("bp-raw") && beauty_raw_key.untracked() != "bp-raw" {
+      beauty_raw_key.set("bp-raw")
+    }
+    let spec = "beauty_custom:\{mode},\{fmt_2dp(p.beauty_smooth)},\{fmt_2dp(p.beauty_detail)},\{fmt_2dp(p.beauty_bright)},\{fmt_2dp(p.beauty_slim)},\{fmt_2dp(p.beauty_eye)},\{lm}"
+    let png = ps_engine_preview_png_bytes(spec, 0.0, 0.5)
+    if png.length() > 8 {
+      beauty_custom_seq.v = beauty_custom_seq.v + 1
+      let next_key = "bp-custom-\{beauty_custom_seq.v}"
+      ui::add_image(next_key, png)
+      let prev = beauty_custom_last_key.v
+      beauty_custom_last_key.v = next_key
+      beauty_preview_key.set(next_key)
+      if prev != "" && prev != next_key {
+        ui::forget_image(prev)
+      }
+      ps_invalidate(0)
+    }
+    return
+  }
+
+  let key = if lvl <= 0 && lm == 0 { "bp-raw" } else { "bp-\{mode}-\{lm}" }
   if snap_live_sync.v {
     if ensure_beauty_image_sync("beauty:off,0,0", "bp-raw") {
       if beauty_raw_key.untracked() != "bp-raw" { beauty_raw_key.set("bp-raw") }
@@ -246,13 +271,12 @@ fn refresh_beauty_preview() -> Unit {
   sync_current_beauty_keys()
 }
 
-fn set_live_split_compare(on : Bool, pos : Double) -> Unit {
-  update_selected_profile(fn(p) {
-    ScalingProfile::{ ..p, split_compare: on, split_pos: pos }
-  })
-  if scaling_active.untracked() {
-    ps_engine_toggle_split(if on { 1 } else { 0 }, pos)
-  }
+fn toggle_live_split_compare() -> Unit {
+  if !scaling_active.untracked() { return }
+  let next = !running_split_active.untracked()
+  running_split_active.set(next)
+  ps_engine_toggle_split(if next { 1 } else { 0 }, 0.5)
+  ps_invalidate(0)
 }
 
 fn query_vram_free_mb() -> Int {
@@ -264,13 +288,12 @@ fn query_vram_free_mb() -> Int {
   }
 }
 
-fn check_vram_advisory(blocking : Bool) -> Bool {
-  let p = selected_profile()
+fn check_vram_advisory_for(p : ScalingProfile, blocking : Bool) -> Bool {
   let mut dw = 3840
   let mut dh = 2160
   let mut hdr = p.hdr_mode == "force_hdr"
   if displays_ref.v.length() > 0 {
-    let d0 = displays_ref.v[0]
+    let d0 = selected_display_info(p)
     if d0.width >= 640 && d0.height >= 360 {
       dw = d0.width
       dh = d0.height
@@ -286,7 +309,7 @@ fn check_vram_advisory(blocking : Bool) -> Bool {
     banner_level.set(if blocking { "error" } else { "warn" })
     if blocking {
       banner_text.set(tr_now(
-        "显存不足，已阻止强开：\{fzh} 预计需约 \{est} MB 显存，当前仅余 \{free_mb} MB（需预留 \{vram_headroom_mb} MB 缓冲）。请先关闭补帧、降低光流比例或改用 NIS / FSR。",
+        "显存不足，已阻止开启：\{fzh} 预计需约 \{est} MB 显存，当前仅余 \{free_mb} MB（需预留 \{vram_headroom_mb} MB 缓冲）。请关闭补帧、降低光流比例或改用 NIS / FSR。",
         "Insufficient VRAM (blocked): \{fen} needs ~\{est} MB, only \{free_mb} MB free (+\{vram_headroom_mb} MB headroom). Disable Frame Gen, lower flow scale, or switch to NIS / FSR.",
       ))
     } else {
@@ -308,11 +331,42 @@ fn check_vram_advisory(blocking : Bool) -> Bool {
   true
 }
 
+fn check_vram_advisory(blocking : Bool) -> Bool {
+  check_vram_advisory_for(selected_profile(), blocking)
+}
+
+fn resolve_profile_for_manual_start(cap_mode : String, instant : Bool) -> ScalingProfile {
+  let sel = selected_profile()
+  let fallback = if sel.match_exe == "" && sel.match_title == "" { sel } else { find_profile_by_id("default") }
+  if cap_mode == "window" {
+    let h = selected_window_handle.untracked()
+    let all = windows_ref.v
+    let mut i = 0
+    while i < all.length() {
+      if all[i].handle == h {
+        match match_profile_for_window(profiles_ref.v, all[i].exe_name, all[i].title) {
+          Some(m) => return m
+          None => return fallback
+        }
+      }
+      i += 1
+    }
+    return fallback
+  }
+  if cap_mode == "active" && instant && (last_fg_exe.v != "" || last_fg_title.v != "") {
+    match match_profile_for_window(profiles_ref.v, last_fg_exe.v, last_fg_title.v) {
+      Some(m) => return m
+      None => return fallback
+    }
+  }
+  fallback
+}
+
 fn start_scaling_now(instant : Bool) -> Unit {
   if scaling_active.untracked() || countdown_secs.untracked() > 0 { return }
-  if !check_vram_advisory(true) { return }
-  let p = selected_profile()
   let cap_mode = capture_scope.untracked()
+  let p = resolve_profile_for_manual_start(cap_mode, instant)
+  if !check_vram_advisory_for(p, true) { return }
   let target = if cap_mode == "display" {
     -1L
   } else if cap_mode == "window" && selected_window_handle.untracked() > 0L {
@@ -325,22 +379,60 @@ fn start_scaling_now(instant : Bool) -> Unit {
   let cfg = profile_to_json_with_delay(p, delay_ms)
   let ok = ps_engine_start_profile(target, cfg)
   if ok {
+    running_profile_id.set(p.id)
+    running_profile_snap.v = p
+    running_target_hwnd.v = target
+    running_dirty.set(false)
+    running_split_active.set(false)
+    live_upscaler_override.set("")
+    win_picker_open.set(false)
     banner_level.set("info")
     if delay_ms > 0 {
       countdown_secs.set(delay_s)
-      banner_text.set(tr_now("请切到目标游戏或视频窗口 — \{delay_s} 秒后自动开启...", "Switch to your game or video window — scaling starts in \{delay_s}s..."))
+      banner_text.set("")
     } else {
       countdown_secs.set(0)
       scaling_active.set(true)
       ps_set_tray_active(1)
-      banner_text.set(tr_now("正在初始化画面捕获，等待首帧呈现...", "Initializing capture, waiting for first frame..."))
+      banner_text.set("")
     }
   } else {
     let hk = hotkey_label.untracked()
     banner_level.set("warn")
-    banner_text.set(tr_now("未检测到可见窗口。请切到目标应用后按 \{hk}，或切换至「整个屏幕」模式。", "No visible target window found. Switch to your app and press \{hk}, or use Full Display mode."))
+    banner_text.set(tr_now("未检测到可见窗口。请切到目标应用后按 \{hk}，或切换至「整个屏幕」。", "No visible target window found. Switch to your app and press \{hk}, or use Full Display."))
   }
   sync_tray_menu()
+}
+
+fn apply_running_changes() -> Unit {
+  if !scaling_active.untracked() { return }
+  let pid = running_profile_id.untracked()
+  let p = find_profile_by_id(pid)
+  if !check_vram_advisory_for(p, true) { return }
+  let target = running_target_hwnd.v
+  let prev_auto = auto_attached_hwnd.v
+  ps_engine_stop()
+  let cfg = profile_to_json_with_delay(p, 0)
+  if ps_engine_start_profile(target, cfg) {
+    auto_attached_hwnd.v = prev_auto
+    running_profile_snap.v = p
+    running_dirty.set(false)
+    running_split_active.set(false)
+    live_upscaler_override.set("")
+    scaling_active.set(true)
+    ps_set_tray_active(1)
+    banner_level.set("info")
+    banner_text.set("")
+  } else {
+    scaling_active.set(false)
+    running_dirty.set(false)
+    running_split_active.set(false)
+    ps_set_tray_active(0)
+    banner_level.set("warn")
+    banner_text.set(tr_now("重新应用设置失败，目标窗口可能已关闭。", "Failed to reapply settings; the target window may have closed."))
+  }
+  sync_tray_menu()
+  ps_invalidate(0)
 }
 
 fn stop_scaling_now() -> Unit {
@@ -348,17 +440,18 @@ fn stop_scaling_now() -> Unit {
   ps_engine_stop()
   countdown_secs.set(0)
   scaling_active.set(false)
+  running_dirty.set(false)
+  running_split_active.set(false)
+  live_upscaler_override.set("")
   banner_level.set("info")
   banner_text.set("")
   ps_set_tray_active(0)
   hide_hud_window()
   telemetry_ref.v = empty_telemetry()
   telemetry_ver.set(telemetry_ver.untracked() + 1)
-  if !pro_mode.untracked() {
-    release_preview_images()
-  } else {
-    ps_trim_memory()
-  }
+  frametime_history_ref.v = []
+  frametime_ver.set(frametime_ver.untracked() + 1)
+  ps_trim_memory()
   sync_tray_menu()
 }
 
@@ -384,11 +477,9 @@ fn test_compile_custom_shader(path_or_src : String) -> Unit {
     Some(json::Json::Object(o)) =>
       if jbool(o, "ok", false) {
         let ms = jnum(o, "compile_ms", 0.0)
-        let entry = jstr(o, "entry", "CSMain")
-        let gpu = jstr(o, "gpu", gpu_backend_label.untracked())
-        custom_shader_status.set("Custom shader \{entry} compiled in \{fmt_2dp(ms)} ms on \{gpu}")
+        custom_shader_status.set(tr_now("着色器编译成功（\{fmt_2dp(ms)} 毫秒）", "Shader compiled in \{fmt_2dp(ms)} ms"))
       } else {
-        custom_shader_status.set("Shader compile error: \{jstr(o, "error", "unknown")}")
+        custom_shader_status.set(tr_now("编译失败：\{jstr(o, "error", "未知错误")}", "Compile error: \{jstr(o, "error", "unknown")}"))
       }
     _ => ()
   }
@@ -421,11 +512,6 @@ fn run_fg_benchmark_in_app() -> Unit {
   if items.length() > 0 {
     fg_bench_items_ref.v = items
     fg_bench_ver.set(fg_bench_ver.untracked() + 1)
-    match json_of(raw) {
-      Some(json::Json::Object(o)) =>
-        banner_text.set("Optical Flow FG benchmark complete on \{jstr(o, "gpu", gpu_backend_label.untracked())} (\{items.length()} engines).")
-      _ => ()
-    }
   }
   refresh_fg_preview_image()
 }
@@ -460,7 +546,6 @@ fn run_gpu_benchmark_in_app() -> Unit {
       if items.length() > 0 {
         bench_items_ref.v = items
         bench_ver.set(bench_ver.untracked() + 1)
-        banner_text.set("GPU benchmark complete on \{jstr(o, "gpu", gpu_backend_label.untracked())} (\{items.length()} algorithms).")
       }
     }
     _ => ()
@@ -480,8 +565,7 @@ fn handle_native_message(payload : String) -> Unit {
         "toggle-hud" => toggle_hud_window()
         "refresh-windows" => refresh_hardware_and_windows()
         "open-settings" => {
-          nav_page.set(3)
-          settings_open.set(true)
+          ui_page.set("settings")
           let _ = ui::window_front_here(0)
         }
         "show-main" => { let _ = ui::window_front_here(0) }
@@ -493,11 +577,9 @@ fn handle_native_message(payload : String) -> Unit {
     "countdown" => {
       let secs = jint(o, "secs", 0)
       countdown_secs.set(secs)
-      if secs > 0 {
-        banner_text.set(tr_now("请切到目标游戏或视频窗口 — \{secs} 秒后自动开启...", "Switch to your game or video window — scaling starts in \{secs}s..."))
-      } else {
+      if secs <= 0 {
         banner_level.set("info")
-        banner_text.set(tr_now("正在初始化画面捕获，等待首帧呈现...", "Initializing capture, waiting for first frame..."))
+        banner_text.set("")
         scaling_active.set(true)
         ps_set_tray_active(1)
         sync_tray_menu()
@@ -512,8 +594,7 @@ fn handle_native_message(payload : String) -> Unit {
       if banner_level.untracked() == "info" {
         banner_text.set("")
       }
-      // On Windows V11 renders native-4K DirectWrite HUD inside the overlay (zero VRR disruption).
-      if platform_os.untracked() == "macOS" && selected_profile().draw_hud {
+      if platform_os.untracked() == "macOS" && running_profile().draw_hud {
         show_hud_window()
         if hud_wid.v > 0 { ps_raise_hud(hud_wid.v) }
       }
@@ -521,14 +602,23 @@ fn handle_native_message(payload : String) -> Unit {
     }
     "hud_style" => {
       let st = jstr(o, "style", "minimal")
+      let rid = running_profile_id.untracked()
       if st == "off" {
-        update_selected_profile(fn(p) { ScalingProfile::{ ..p, draw_hud: false } })
+        update_profile_by_id(rid, fn(p) { ScalingProfile::{ ..p, draw_hud: false } }, false)
       } else {
         let norm = hud_style_of_code(hud_style_code(st))
         hud_style.set(norm)
         persist_settings()
-        update_selected_profile(fn(p) { ScalingProfile::{ ..p, draw_hud: true } })
+        update_profile_by_id(rid, fn(p) { ScalingProfile::{ ..p, draw_hud: true } }, false)
       }
+      ps_invalidate(0)
+    }
+    "split_state" => {
+      running_split_active.set(jbool(o, "on", false))
+      ps_invalidate(0)
+    }
+    "upscaler_changed" => {
+      live_upscaler_override.set(jstr(o, "kind", ""))
       ps_invalidate(0)
     }
     "fg_changed" => {
@@ -537,6 +627,11 @@ fn handle_native_message(payload : String) -> Unit {
       let hwnd = jint64(o, "handle", 0L)
       let exe = jstr(o, "exe", "")
       let title = jstr(o, "title", "")
+      if !is_self && !is_shell && hwnd != 0L {
+        last_fg_hwnd.v = hwnd
+        last_fg_exe.v = exe
+        last_fg_title.v = title
+      }
       if auto_attached_hwnd.v != 0L && scaling_active.untracked() {
         if hwnd != auto_attached_hwnd.v && !is_shell {
           stop_scaling_now()
@@ -546,11 +641,15 @@ fn handle_native_message(payload : String) -> Unit {
         match match_profile_for_window(profiles_ref.v, exe, title) {
           Some(p) => {
             if p.auto_scale {
-              selected_profile_id.set(p.id)
-              selected_window_handle.set(hwnd)
               auto_attached_hwnd.v = hwnd
               let cfg = profile_to_json_with_delay(p, p.auto_delay_ms)
               if ps_engine_start_profile(hwnd, cfg) {
+                running_profile_id.set(p.id)
+                running_profile_snap.v = p
+                running_target_hwnd.v = hwnd
+                running_dirty.set(false)
+                running_split_active.set(false)
+                live_upscaler_override.set("")
                 scaling_active.set(true)
                 ps_set_tray_active(1)
                 sync_tray_menu()
@@ -568,12 +667,6 @@ fn handle_native_message(payload : String) -> Unit {
       telemetry_ref.v = t
       countdown_secs.set(0)
       scaling_active.set(t.active)
-      if t.active && banner_level.untracked() == "info" {
-        let cur_b = banner_text.untracked()
-        if cur_b.contains("正在初始化") || cur_b.contains("Initializing capture") {
-          banner_text.set("")
-        }
-      }
       telemetry_ver.set(telemetry_ver.untracked() + 1)
       if t.frame_time_ms > 0.0 {
         push_frametime_sample(t.frame_time_ms)
@@ -595,8 +688,12 @@ fn handle_native_message(payload : String) -> Unit {
       ps_invalidate(0)
     }
     "engine_stopped" => {
+      auto_attached_hwnd.v = 0L
       countdown_secs.set(0)
       scaling_active.set(false)
+      running_dirty.set(false)
+      running_split_active.set(false)
+      live_upscaler_override.set("")
       let lv = banner_level.untracked()
       if lv != "error" && lv != "warn" {
         banner_text.set("")
@@ -605,22 +702,9 @@ fn handle_native_message(payload : String) -> Unit {
       hide_hud_window()
       telemetry_ref.v = empty_telemetry()
       telemetry_ver.set(telemetry_ver.untracked() + 1)
+      frametime_history_ref.v = []
+      frametime_ver.set(frametime_ver.untracked() + 1)
       sync_tray_menu()
-    }
-    "auto_match" => {
-      let exe = jstr(o, "exe", "")
-      let title = jstr(o, "title", "")
-      let hwnd = jint64(o, "handle", 0L)
-      match match_profile_for_window(profiles_ref.v, exe, title) {
-        Some(p) => {
-          selected_profile_id.set(p.id)
-          if hwnd != 0L { selected_window_handle.set(hwnd) }
-          if p.auto_scale && !scaling_active.untracked() {
-            start_scaling_now(true)
-          }
-        }
-        None => ()
-      }
     }
     _ => ()
   }
@@ -629,18 +713,21 @@ fn handle_native_message(payload : String) -> Unit {
 fn load_platform_info() -> Unit {
   match json_of(ps_platform_info_text()) {
     Some(json::Json::Object(o)) => {
-      platform_os.set(jstr(o, "os", "Desktop"))
+      platform_os.set(jstr(o, "os", "Windows"))
       platform_arch.set(jstr(o, "arch", "native"))
-      gpu_backend_label.set(jstr(o, "backend", "GPU"))
+      gpu_backend_label.set(jstr(o, "backend", "D3D11"))
     }
     _ => ()
   }
 }
 
 fn seed_live_demo_telemetry() -> Unit {
+  let p = find_profile_by_id("default")
+  running_profile_id.set(p.id)
+  running_profile_snap.v = p
   telemetry_ref.v = EngineTelemetry::{
     active: true,
-    target_title: "Elden Ring — Borderless",
+    target_title: "艾尔登法环",
     target_exe: "eldenring.exe",
     src_w: 1920,
     src_h: 1080,
@@ -648,19 +735,19 @@ fn seed_live_demo_telemetry() -> Unit {
     algo_in_h: 1080,
     dst_w: 3840,
     dst_h: 2160,
-    capture_fps: 120.0,
-    output_fps: 240.0,
-    present_fps: 240.0,
-    displayed_fps: 240.0,
-    frame_time_ms: 4.16,
+    capture_fps: 60.0,
+    output_fps: 120.0,
+    present_fps: 120.0,
+    displayed_fps: 119.8,
+    frame_time_ms: 8.33,
     capture_ms: 0.14,
     upscale_ms: 0.34,
-    flow_ms: 0.42,
+    flow_ms: 1.42,
     present_ms: 0.11,
-    p95_gap_ms: 4.35,
-    flow_w: 960,
-    flow_h: 540,
-    vram_mb: 38.4,
+    p95_gap_ms: 8.5,
+    flow_w: 1024,
+    flow_h: 576,
+    vram_mb: 1180.0,
     mpo_active: true,
     hdr_active: true,
     dropped_frames: 0,
@@ -668,6 +755,12 @@ fn seed_live_demo_telemetry() -> Unit {
     backend_name: gpu_backend_label.untracked(),
     error: "",
   }
+  frametime_history_ref.v = [
+    8.4, 8.3, 8.3, 8.4, 8.3, 8.5, 8.3, 8.3, 8.4, 8.3, 8.3, 9.1,
+    8.4, 8.3, 8.3, 8.3, 8.4, 8.3, 8.3, 8.4, 8.6, 8.3, 8.3, 8.4,
+    8.3, 8.3, 8.3, 8.4, 8.3, 8.4, 8.3, 8.3,
+  ]
+  frametime_ver.set(frametime_ver.untracked() + 1)
   scaling_active.set(true)
   telemetry_ver.set(telemetry_ver.untracked() + 1)
 }
@@ -681,59 +774,70 @@ fn run_gpu_shots(out_dir : String, prefix : String) -> Unit {
     ps_println("shot \{prefix}-\{name}: \{ok}")
   }
 
+  let snap_one = fn(name : String, done : () -> Unit) -> Unit {
+    ui::take_picture(
+      name,
+      960.0,
+      fn(root) {
+        ui::set_tree_theme(fn() { lg::ui_theme() })
+        let _ = root.height(view::Live::Is(Some(700.0)))
+        build_main_window(root)
+      },
+      fn(bytes) {
+        save_png(name, bytes)
+        done()
+      },
+      scale=2.0,
+    )
+  }
+
+  snap_live_sync.v = true
   lg::set_dark(Some(false))
   app_dark.set(false)
   app_lang.set("zh")
-  settings_open.set(false)
-  ensure_pro_hardware_loaded()
+  ensure_hardware_loaded()
+  seed_demo_hardware_if_empty()
   refresh_windows_only()
   banner_text.set("")
-  pro_mode.set(false)
-  active_tab.set(0)
+  profiles_ref.v = default_profiles()
+  profiles_ver.set(profiles_ver.untracked() + 1)
+  select_profile_by_id("default")
+  scaling_active.set(false)
+  running_dirty.set(false)
 
-  ui::take_picture(
-    "console-zh",
-    1080.0,
-    fn(root) {
-      ui::set_tree_theme(fn() { lg::ui_theme() })
-      let _ = root.height(view::Live::Is(Some(720.0)))
-      build_main_window(root)
-    },
-    fn(b1) {
-      save_png("console-zh", b1)
-      settings_open.set(true)
-      ui::take_picture(
-        "settings-zh",
-        1080.0,
-        fn(root) {
-          ui::set_tree_theme(fn() { lg::ui_theme() })
-          let _ = root.height(view::Live::Is(Some(720.0)))
-          build_main_window(root)
-        },
-        fn(b2) {
-          save_png("settings-zh", b2)
-          settings_open.set(false)
-          app_lang.set("en")
-          ui::take_picture(
-            "console-en",
-            1080.0,
-            fn(root) {
-              ui::set_tree_theme(fn() { lg::ui_theme() })
-              let _ = root.height(view::Live::Is(Some(720.0)))
-              build_main_window(root)
-            },
-            fn(b3) {
-              save_png("console-en", b3)
+  snap_one("home-light", fn() {
+    lg::set_dark(Some(true))
+    app_dark.set(true)
+    snap_one("home-dark", fn() {
+      lg::set_dark(Some(false))
+      app_dark.set(false)
+      fg_more_open.set(true)
+      pic_more_open.set(true)
+      snap_one("adv-light", fn() {
+        fg_more_open.set(false)
+        pic_more_open.set(false)
+        set_simple_beauty_level(2)
+        beauty_preview_split.set(0.5)
+        refresh_beauty_preview()
+        ui_page.set("beauty")
+        snap_one("beauty-light", fn() {
+          set_simple_beauty_level(0)
+          seed_live_demo_telemetry()
+          running_dirty.set(true)
+          perf_tab.set(0)
+          ui_page.set("perf")
+          snap_one("perf-run", fn() {
+            scaling_active.set(false)
+            running_dirty.set(false)
+            ui_page.set("settings")
+            snap_one("settings-light", fn() {
               ps_quit()
-            },
-            scale=2.0,
-          )
-        },
-        scale=2.0,
-      )
-    },
-    scale=2.0,
-  )
+            })
+          })
+        })
+      })
+    })
+  })
 }
 
 fn parse_int64_str(s : String) -> Int64 {
@@ -876,9 +980,7 @@ pub fn main(_world : World) -> Int {
 
   let snap_gpu_dir = if args.length() > 2 && args[0] == "--snap-gpu" { args[1] } else { "" }
   let snap_gpu_prefix = if args.length() > 2 && args[0] == "--snap-gpu" { args[2] } else { "shot" }
-  let snap_live_dir = if args.length() > 1 && args[0] == "--snap-live" { args[1] } else { "" }
-  let test_hud_dir = if args.length() > 1 && args[0] == "--test-hud" { args[1] } else { "" }
-  if args.length() > 0 && snap_gpu_dir == "" && snap_live_dir == "" && test_hud_dir == "" {
+  if args.length() > 0 && snap_gpu_dir == "" {
     let a0 = args[0].to_bytes()
     if a0.length() >= 2 && a0[0].to_int() == 45 && a0[1].to_int() == 45 {
       ps_println("{\"ok\":false,\"error\":\"unknown flag: \{args[0]}\"}")
@@ -888,10 +990,13 @@ pub fn main(_world : World) -> Int {
 
   load_persisted_profiles()
   load_persisted_settings()
+  sync_profile_fields()
   refresh_windows_only()
 
-  let tray = ps_start()
-  tray_ready.set(tray != 0)
+  if snap_gpu_dir == "" {
+    let tray = ps_start()
+    tray_ready.set(tray != 0)
+  }
 
   let logo_png = ps_app_logo_png_bytes()
   if logo_png.length() > 8 {
@@ -924,88 +1029,22 @@ pub fn main(_world : World) -> Int {
   if snap_gpu_dir != "" {
     hostapi::window_hold()
   }
-  hostapi::window_setup(90.0, 60.0, 1040.0, 680.0, inset=false)
+  hostapi::window_setup(90.0, 60.0, 960.0, 700.0, inset=false)
 
   let booted : signals::Ref[Bool] = signals::ref_new(false)
-  let snap_step : signals::Ref[Int] = signals::ref_new(0)
   let _ = ui::on_before_frame(fn() {
     if !booted.v {
       booted.v = true
       ps_apply_window_icon(0)
+      ensure_hardware_loaded()
       if snap_gpu_dir != "" {
         run_gpu_shots(snap_gpu_dir, snap_gpu_prefix)
         return
       }
-      if snap_live_dir != "" {
-        snap_live_sync.v = true
-        app_lang.set("zh")
-        app_dark.set(false)
-        lg::set_dark(Some(false))
-        banner_text.set("")
-        nav_page.set(0)
-        active_tab.set(0)
-        if simple_beauty_level(selected_profile()) == 0 {
-          set_simple_beauty_level(2)
-        }
-        refresh_beauty_preview()
-        ps_invalidate(0)
-      } else if test_hud_dir != "" {
-        capture_scope.set("display")
-        selected_profile_id.set("hdr-240")
-        start_scaling_now(true)
-        ps_invalidate(0)
-      } else {
-        ps_set_window_dark(0, if app_dark.untracked() { 1 } else { 0 })
-        ps_trim_memory()
-        refresh_beauty_preview()
-        let _ = check_vram_advisory(false)
-      }
-    } else if test_hud_dir != "" {
-      snap_step.v = snap_step.v + 1
-      let t = telemetry_ref.v
-      let ready_hud = t.active && t.output_fps > 0.5 && snap_step.v >= 35
-      if ready_hud || snap_step.v >= 220 {
-        let s_hud = if hud_wid.v > 0 { ps_snap_window_path(hud_wid.v, "\{test_hud_dir}/qa_live_hud.png") } else { false }
-        let s_main = ps_snap_window_path(0, "\{test_hud_dir}/qa_live_main_active.png")
-        ps_println("HUD_TEST wid=\{hud_wid.v} vis=\{hud_visible.untracked()} snap_hud=\{s_hud} snap_main=\{s_main} cap_fps=\{fmt_1dp(t.capture_fps)} out_fps=\{fmt_1dp(t.output_fps)} step=\{snap_step.v}")
-        stop_scaling_now()
-        ps_quit()
-      } else {
-        if hud_wid.v > 0 { ps_invalidate(hud_wid.v) }
-        ps_invalidate(0)
-      }
-    } else if snap_live_dir != "" {
-      snap_step.v = snap_step.v + 1
-      if snap_step.v == 12 {
-        let s0 = ps_snap_window_path(0, "\{snap_live_dir}/win-v2-home.png")
-        ps_println("snap-live-1: home=\{s0}")
-        nav_page.set(1)
-        refresh_beauty_preview()
-        ps_invalidate(0)
-      } else if snap_step.v == 26 {
-        let s1 = ps_snap_window_path(0, "\{snap_live_dir}/win-v2-beauty.png")
-        ps_println("snap-live-2: beauty=\{s1}")
-        set_simple_beauty_level(4)
-        beauty_preview_split.set(0.35)
-        refresh_beauty_preview()
-        app_dark.set(true)
-        lg::set_dark(Some(true))
-        ps_invalidate(0)
-      } else if snap_step.v == 40 {
-        let s2 = ps_snap_window_path(0, "\{snap_live_dir}/win-v2-beauty-dark.png")
-        ps_println("snap-live-3: dark=\{s2}")
-        app_dark.set(false)
-        lg::set_dark(Some(false))
-        nav_page.set(2)
-        ensure_pro_hardware_loaded()
-        ps_invalidate(0)
-      } else if snap_step.v == 54 {
-        let s3 = ps_snap_window_path(0, "\{snap_live_dir}/win-v2-pro.png")
-        ps_println("snap-live-4: pro=\{s3}")
-        ps_quit()
-      } else {
-        ps_invalidate(0)
-      }
+      ps_set_window_dark(0, if app_dark.untracked() { 1 } else { 0 })
+      ps_trim_memory()
+      refresh_beauty_preview()
+      let _ = check_vram_advisory(false)
     }
   })
 
