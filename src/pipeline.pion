@@ -1,5 +1,7 @@
 fn stage_kind_label(kind : String) -> String {
-  if kind == "artcnn" {
+  if kind == "rtx_vsr" {
+    "NVIDIA RTX VSR (AI)"
+  } else if kind == "artcnn" {
     "ArtCNN C4F16 (Neural)"
   } else if kind == "fsr1" {
     "AMD FSR 1.0"
@@ -29,7 +31,9 @@ fn stage_kind_label(kind : String) -> String {
 }
 
 fn stage_kind_tag(kind : String) -> String {
-  if kind == "artcnn" {
+  if kind == "rtx_vsr" {
+    "TENSOR-AI"
+  } else if kind == "artcnn" {
     "NEURAL-CNN"
   } else if kind == "fsr1" {
     "EASU+RCAS"
@@ -59,7 +63,9 @@ fn stage_kind_tag(kind : String) -> String {
 }
 
 fn stage_kind_desc(kind : String) -> String {
-  if kind == "artcnn" {
+  if kind == "rtx_vsr" {
+    "NVIDIA Tensor Core AI video & game super resolution with optional RTX TrueHDR"
+  } else if kind == "artcnn" {
     "4-layer 16-filter neural super resolution shader — razor-sharp detail with zero halo ringing"
   } else if kind == "fsr1" {
     "Edge-Adaptive Spatial Upscaling + Robust Contrast Adaptive Sharpening"
@@ -89,7 +95,9 @@ fn stage_kind_desc(kind : String) -> String {
 }
 
 fn stage_param_a_label(kind : String) -> String {
-  if kind == "anime4k" {
+  if kind == "rtx_vsr" {
+    "AI Quality"
+  } else if kind == "anime4k" {
     "Line Strength"
   } else if kind == "artcnn" {
     "Detail Blend"
@@ -101,7 +109,7 @@ fn stage_param_a_label(kind : String) -> String {
 }
 
 fn all_stage_kinds() -> Array[String] {
-  ["artcnn", "nis", "fsr1", "sgsr", "anime4k", "bcas", "xbr", "integer", "cas", "metalfx", "custom", "nearest"]
+  ["rtx_vsr", "artcnn", "nis", "fsr1", "sgsr", "anime4k", "bcas", "xbr", "integer", "cas", "metalfx", "custom", "nearest"]
 }
 
 fn next_stage_kind(cur : String) -> String {
@@ -128,7 +136,7 @@ fn fg_engine_label(eng : String) -> String {
   } else if eng == "vt_frc" {
     "Apple VTFrameProcessor"
   } else if eng == "dml_rife" {
-    "DirectML RIFE v4 Lite (Plugin)"
+    "DirectML RIFE v4.25 (Neural AI)"
   } else {
     eng
   }
@@ -246,6 +254,7 @@ fn default_profiles() -> Array[ScalingProfile] {
       max_latency: 1,
       vrr_support: true,
       hdr_mode: "auto",
+      rtx_truehdr: false,
       draw_hud: true,
       cursor_clip: false,
       cursor_scale: false,
@@ -297,6 +306,7 @@ fn default_profiles() -> Array[ScalingProfile] {
       max_latency: 1,
       vrr_support: true,
       hdr_mode: "auto",
+      rtx_truehdr: false,
       draw_hud: true,
       cursor_clip: false,
       cursor_scale: false,
@@ -347,6 +357,7 @@ fn default_profiles() -> Array[ScalingProfile] {
       max_latency: 1,
       vrr_support: true,
       hdr_mode: "sdr_clamp",
+      rtx_truehdr: false,
       draw_hud: false,
       cursor_clip: true,
       cursor_scale: false,
@@ -397,6 +408,7 @@ fn default_profiles() -> Array[ScalingProfile] {
       max_latency: 1,
       vrr_support: true,
       hdr_mode: "auto",
+      rtx_truehdr: false,
       draw_hud: true,
       cursor_clip: true,
       cursor_scale: false,

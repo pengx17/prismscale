@@ -344,6 +344,7 @@ fn start_scaling_now(instant : Bool) -> Unit {
 }
 
 fn stop_scaling_now() -> Unit {
+  auto_attached_hwnd.v = 0L
   ps_engine_stop()
   countdown_secs.set(0)
   scaling_active.set(false)
@@ -511,11 +512,55 @@ fn handle_native_message(payload : String) -> Unit {
       if banner_level.untracked() == "info" {
         banner_text.set("")
       }
-      if selected_profile().draw_hud {
+      // On Windows V11 renders native-4K DirectWrite HUD inside the overlay (zero VRR disruption).
+      if platform_os.untracked() == "macOS" && selected_profile().draw_hud {
         show_hud_window()
         if hud_wid.v > 0 { ps_raise_hud(hud_wid.v) }
       }
       ps_invalidate(0)
+    }
+    "hud_style" => {
+      let st = jstr(o, "style", "pill")
+      if st == "off" {
+        update_selected_profile(fn(p) { ScalingProfile::{ ..p, draw_hud: false } })
+      } else {
+        hud_style.set(st)
+        persist_settings()
+        update_selected_profile(fn(p) { ScalingProfile::{ ..p, draw_hud: true } })
+      }
+      ps_invalidate(0)
+    }
+    "fg_changed" => {
+      let is_self = jbool(o, "self", false)
+      let is_shell = jbool(o, "shell", false)
+      let hwnd = jint64(o, "handle", 0L)
+      let exe = jstr(o, "exe", "")
+      let title = jstr(o, "title", "")
+      if auto_attached_hwnd.v != 0L && scaling_active.untracked() {
+        if hwnd != auto_attached_hwnd.v && !is_shell {
+          stop_scaling_now()
+        }
+      }
+      if !is_self && !is_shell && hwnd != 0L && !scaling_active.untracked() && countdown_secs.untracked() == 0 {
+        match match_profile_for_window(profiles_ref.v, exe, title) {
+          Some(p) => {
+            if p.auto_scale {
+              selected_profile_id.set(p.id)
+              selected_window_handle.set(hwnd)
+              auto_attached_hwnd.v = hwnd
+              let cfg = profile_to_json_with_delay(p, p.auto_delay_ms)
+              if ps_engine_start_profile(hwnd, cfg) {
+                scaling_active.set(true)
+                ps_set_tray_active(1)
+                sync_tray_menu()
+              } else {
+                auto_attached_hwnd.v = 0L
+              }
+            }
+          }
+          None => ()
+        }
+      }
     }
     "telemetry" => {
       let t = parse_telemetry_obj(o)

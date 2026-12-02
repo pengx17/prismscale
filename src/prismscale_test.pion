@@ -107,13 +107,18 @@ test "phase 2 capabilities, fg benchmark json, and custom shader stage roundtrip
   debug_assert(fg_items[1].motion_psnr_db > fg_items[0].motion_psnr_db, "prismflow beats naive on motion")
   debug_assert(fg_items[1].hud_psnr_db > 50.0, "hud protected psnr high")
 
-  let custom_st = PipelineStage::{ id: "c1", kind: "custom", enabled: true, param_a: 0.7, param_b: 0.0, custom_path: "shaders/prism_vibrance_scanline.hlsl" }
-  let prof = ScalingProfile::{ ..default_profiles()[0], stages: [custom_st], content_restore: "1080p", gpu_index: 1, display_index: 1 }
+  let custom_st = PipelineStage::{ id: "c1", kind: "rtx_vsr", enabled: true, param_a: 1.0, param_b: 0.0, custom_path: "" }
+  let prof = ScalingProfile::{ ..default_profiles()[0], stages: [custom_st], content_restore: "auto_video", rtx_truehdr: true, gpu_index: 1, display_index: 1 }
   let rt = parse_profiles_json(profiles_to_json([prof]))
-  debug_assert(rt.length() == 1 && rt[0].stages[0].kind == "custom", "custom stage kind preserved")
-  debug_assert(rt[0].stages[0].custom_path == "shaders/prism_vibrance_scanline.hlsl", "custom path preserved")
-  debug_assert(rt[0].content_restore == "1080p", "content_restore roundtrip")
+  debug_assert(rt.length() == 1 && rt[0].stages[0].kind == "rtx_vsr", "rtx_vsr stage kind preserved")
+  debug_assert(simple_upscaler_idx(rt[0]) == 1, "rtx_vsr maps to idx 1")
+  debug_assert(rt[0].rtx_truehdr, "rtx_truehdr roundtrip")
+  debug_assert(rt[0].content_restore == "auto_video", "auto_video content_restore roundtrip")
   debug_assert(rt[0].gpu_index == 1 && rt[0].display_index == 1, "gpu/display index roundtrip")
+
+  let custom2 = PipelineStage::{ id: "c2", kind: "custom", enabled: true, param_a: 0.7, param_b: 0.0, custom_path: "shaders/prism_vibrance_scanline.hlsl" }
+  let rt2 = parse_profiles_json(profiles_to_json([ScalingProfile::{ ..prof, stages: [custom2] }]))
+  debug_assert(rt2.length() == 1 && rt2[0].stages[0].custom_path == "shaders/prism_vibrance_scanline.hlsl", "custom path preserved")
 
   let tel_raw = "{\"active\":true,\"src_w\":1920,\"src_h\":1080,\"algo_in_w\":1920,\"algo_in_h\":1080,\"dst_w\":3840,\"dst_h\":2160,\"capture_fps\":60.0,\"output_fps\":120.0,\"present_fps\":120.2,\"displayed_fps\":119.8,\"p95_gap_ms\":8.5,\"flow_w\":960,\"flow_h\":540,\"dropped\":2,\"present_mode\":\"HWND-VRR\"}"
   match json_of(tel_raw) {
@@ -138,19 +143,20 @@ test "floating telemetry hud has zero nested glass" {
 
 test "settings page and zh/en localization pass apple ui audit and roundtrip json" {
   seed_demo_hardware_if_empty()
-  apply_settings_json("{\"lang\":\"en\",\"dark\":true,\"startup_pro\":true,\"capture_scope\":\"display\",\"countdown_delay_secs\":3,\"hud_corner\":1,\"minimize_to_tray\":false}")
+  apply_settings_json("{\"lang\":\"en\",\"dark\":true,\"startup_pro\":true,\"capture_scope\":\"display\",\"countdown_delay_secs\":3,\"hud_corner\":1,\"hud_style\":\"pro\",\"minimize_to_tray\":false}")
   debug_assert(app_lang.untracked() == "en", "lang en")
   debug_assert(app_dark.untracked(), "dark true")
   debug_assert(capture_scope.untracked() == "display", "scope display")
   debug_assert(countdown_delay_secs.untracked() == 3, "delay 3s")
   debug_assert(hud_corner.untracked() == 1, "corner top-right")
+  debug_assert(hud_style.untracked() == "pro", "hud style pro")
   debug_assert(!minimize_to_tray.untracked(), "tray false")
 
   let encoded = settings_to_json()
   reset_default_settings()
-  debug_assert(app_lang.untracked() == "zh" && !app_dark.untracked() && countdown_delay_secs.untracked() == 5, "reset defaults")
+  debug_assert(app_lang.untracked() == "zh" && !app_dark.untracked() && countdown_delay_secs.untracked() == 5 && hud_style.untracked() == "pill", "reset defaults")
   apply_settings_json(encoded)
-  debug_assert(app_lang.untracked() == "en" && countdown_delay_secs.untracked() == 3, "roundtrip restored")
+  debug_assert(app_lang.untracked() == "en" && countdown_delay_secs.untracked() == 3 && hud_style.untracked() == "pro", "roundtrip restored")
 
   let check_settings = fn(lang : String, dark : Bool, lbl : String) -> Unit {
     app_lang.set(lang)

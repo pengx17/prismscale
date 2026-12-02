@@ -1,20 +1,21 @@
 import "ui"
 import "view"
 
-let hud_win_w : Double = 160.0
-let hud_win_h : Double = 32.0
+let hud_win_w : Double = 112.0
+let hud_win_h : Double = 30.0
 
 pub fn build_hud_content(root : view::View) -> Unit {
   let _ = root.box(fn(outer) {
     let _ = outer
     .fill()
     .row(view::Live::Is(true))
-    .padding(view::Live::Is((10.0, 4.0, 10.0, 4.0)))
-    .gap(view::Live::Is(5.0))
-    .radius(view::Live::Is(8.0))
+    .padding(view::Live::Is((11.0, 4.0, 11.0, 4.0)))
+    .gap(view::Live::Is(6.0))
+    .radius(view::Live::Is(15.0))
     .lines_up(view::Live::Is(Some(view::Along::Middle)))
-    .ground(view::Live::Is(0x0B101AD8L))
-    .edge(view::Live::Is((1.0, 0xFFFFFF2AL)))
+    .lies_along(view::Live::Is(view::Lies::Middle))
+    .ground(view::Live::Is(0x0E1116A8L))
+    .edge(view::Live::Is((1.0, 0xFFFFFF24L)))
     .on_drag(fn(ev : view::Drag) {
       match ev.kind {
         view::DragIs::Down => {
@@ -22,6 +23,17 @@ pub fn build_hud_content(root : view::View) -> Unit {
         }
         _ => ()
       }
+    })
+
+    let _ = outer.box(fn(dot) {
+      let _ = dot
+      .width(view::Live::Is(Some(6.0)))
+      .height(view::Live::Is(Some(6.0)))
+      .radius(view::Live::Is(3.0))
+      .shrink(view::Live::Is(0.0))
+      .ground(view::Live::By(fn() {
+        if scaling_active.get() { 0x3CD98FFFL } else { 0x94A3B8FFL }
+      }))
     })
 
     let _ = outer.box(fn(base_fps) {
@@ -37,21 +49,19 @@ pub fn build_hud_content(root : view::View) -> Unit {
             "—"
           }
         }),
-        look=view::WordsLook::{ ..view::words_plain, size: 15.0, weight: 700, line: 20.0, wrap: false },
+        look=view::WordsLook::{ ..view::words_plain, size: 14.5, weight: 600, line: 18.0, wrap: false },
       )
-      .ink(view::Live::Is(0xDCE4EEFFL))
-      .shadow(view::Live::Is((0.0, 1.0, 0x05080DF2L)))
+      .ink(view::Live::Is(0xD6E3F2CCL))
     })
 
     let _ = outer.box(fn(sep) {
       let _ = sep
       .shrink(view::Live::Is(0.0))
       .words(
-        view::Live::Is("/"),
-        look=view::WordsLook::{ ..view::words_plain, size: 13.5, weight: 600, line: 20.0, wrap: false },
+        view::Live::Is("→"),
+        look=view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 500, line: 18.0, wrap: false },
       )
-      .ink(view::Live::Is(0x94A3B8FFL))
-      .shadow(view::Live::Is((0.0, 1.0, 0x05080DF2L)))
+      .ink(view::Live::Is(0x94A6BFAAL))
     })
 
     let _ = outer.box(fn(out_fps) {
@@ -67,22 +77,9 @@ pub fn build_hud_content(root : view::View) -> Unit {
             "—"
           }
         }),
-        look=view::WordsLook::{ ..view::words_plain, size: 15.0, weight: 700, line: 20.0, wrap: false },
+        look=view::WordsLook::{ ..view::words_plain, size: 14.5, weight: 700, line: 18.0, wrap: false },
       )
       .ink(view::Live::Is(0xFFFFFFFFL))
-      .shadow(view::Live::Is((0.0, 1.0, 0x05080DF2L)))
-    })
-
-    let _ = outer.box(fn(dot) {
-      let _ = dot
-      .width(view::Live::Is(Some(6.0)))
-      .height(view::Live::Is(Some(6.0)))
-      .radius(view::Live::Is(3.0))
-      .shrink(view::Live::Is(0.0))
-      .ground(view::Live::By(fn() {
-        if scaling_active.get() { 0x22C55EFFL } else { 0x94A3B8FFL }
-      }))
-      .edge(view::Live::Is((1.0, 0x05080DD8L)))
     })
   })
 }

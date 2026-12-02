@@ -1229,25 +1229,25 @@ fn build_pipeline_tab(parent : view::View) -> Unit {
       build_form_row_live(
         group,
         fn() { tr("低清全屏还原", "Stretched video restore") },
-        fn() { tr("仅当整屏捕获已被拉伸全屏的 720p/1080p 视频时手动开启；原生 4K 务必保持关闭", "Manual pre-downscale only for stretched 720p/1080p full-display video; keep Off for native 4K") },
+        fn() { tr("自动检测 B 站/YouTube 等 720p/1080p 拉伸全屏视频并还原；原生 4K 零误触", "Auto-detects stretched 720p/1080p full-screen video (0% false positive on native 4K)") },
         true,
         fn(right) {
           let _ = build_flat_segmented(
             right,
-            fn() { [tr("关", "Off"), "1080p", "720p"] },
+            fn() { [tr("关", "Off"), tr("自动视频", "Auto Video"), "1080p", "720p"] },
             fn() {
               let _ = profiles_ver.get()
               let _ = selected_profile_id.get()
               let m = selected_profile().content_restore
-              if m == "1080p" { 1 } else if m == "720p" { 2 } else { 0 }
+              if m == "auto_video" { 1 } else if m == "1080p" { 2 } else if m == "720p" { 3 } else { 0 }
             },
             fn(idx) {
               update_selected_profile(fn(p) {
-                let m = if idx == 1 { "1080p" } else if idx == 2 { "720p" } else { "off" }
+                let m = if idx == 1 { "auto_video" } else if idx == 2 { "1080p" } else if idx == 3 { "720p" } else { "off" }
                 ScalingProfile::{ ..p, content_restore: m }
               })
             },
-            width=196.0,
+            width=276.0,
             height=28.0,
           )
         },
@@ -1781,6 +1781,25 @@ fn build_capture_display_tab(parent : view::View) -> Unit {
                 ScalingProfile::{ ..p, hdr_mode: next_hdr_mode(p.hdr_mode) }
               })
             },
+          )
+        },
+      )
+
+      build_form_row_live(
+        group,
+        fn() { tr("RTX Video HDR (TrueHDR)", "RTX Video HDR (TrueHDR)") },
+        fn() { tr("用 RTX Tensor Core 将 SDR 视频/游戏实时扩展为高动态范围 HDR（需配合 RTX VSR）", "AI-expands SDR video & games to HDR on RTX Tensor Cores (pairs with RTX VSR)") },
+        true,
+        fn(right) {
+          let _ = build_flat_toggle(
+            right,
+            fn() {
+              let _ = profiles_ver.get()
+              let _ = selected_profile_id.get()
+              selected_profile().rtx_truehdr
+            },
+            fn(on) { update_selected_profile(fn(p) { ScalingProfile::{ ..p, rtx_truehdr: on } }) },
+            fn() { tr("RTX Video HDR", "RTX TrueHDR") },
           )
         },
       )
@@ -2695,14 +2714,14 @@ fn build_simple_home(parent : view::View) -> Unit {
         fn(right) {
           let _ = build_flat_segmented(
             right,
-            fn() { [tr("关", "Off"), "ArtCNN", "NIS", "FSR", tr("整数", "Int")] },
+            fn() { [tr("关", "Off"), "RTX VSR", "ArtCNN", "NIS", "FSR", tr("整数", "Int")] },
             fn() {
               let _ = profiles_ver.get()
               let _ = selected_profile_id.get()
               simple_upscaler_idx(selected_profile())
             },
             fn(idx) { set_simple_upscaler_idx(idx) },
-            width=340.0,
+            width=392.0,
             height=28.0,
           )
         },
@@ -3556,12 +3575,12 @@ fn build_v2_quality_page(parent : view::View) -> Unit {
       build_form_row_live(
         card,
         fn() { tr("超分方案", "Upscaler") },
-        fn() { tr("ArtCNN 画质最好，N 卡求快选 NIS，通用选 FSR", "ArtCNN for neural detail, NIS for speed, FSR for general use") },
+        fn() { tr("RTX VSR / ArtCNN 神经超分，N 卡快选 NIS，通用选 FSR", "RTX VSR / ArtCNN neural detail, NIS for speed, FSR general") },
         false,
         fn(right) {
           let _ = build_flat_segmented(
             right,
-            fn() { [tr("关", "Off"), "ArtCNN", "NIS", "FSR", tr("整数", "Int")] },
+            fn() { [tr("关", "Off"), "RTX VSR", "ArtCNN", "NIS", "FSR", tr("整数", "Int")] },
             fn() {
               let _ = profiles_ver.get()
               let _ = selected_profile_id.get()
@@ -3571,7 +3590,7 @@ fn build_v2_quality_page(parent : view::View) -> Unit {
               set_simple_upscaler_idx(idx)
               let _ = check_vram_advisory(false)
             },
-            width=336.0,
+            width=392.0,
             height=30.0,
           )
         },
@@ -3641,24 +3660,24 @@ fn build_v2_quality_page(parent : view::View) -> Unit {
 
       build_form_row_live(
         card,
-        fn() { tr("角落帧率", "FPS Counter") },
-        fn() { tr("在画面角落显示「原帧 / 输出帧」", "Shows actual / output FPS numbers in the screen corner") },
+        fn() { tr("角落帧率", "FPS Overlay") },
+        fn() { tr("原生 4K GPU 渲染（零 VRR 干扰 · Ctrl+Alt+H 随时切换）", "Native 4K GPU HUD (zero VRR impact · Ctrl+Alt+H live cycle)") },
         true,
         fn(right) {
-          let _ = build_flat_toggle(
+          let _ = build_flat_segmented(
             right,
+            fn() { [tr("关", "Off"), tr("极简", "Minimal"), tr("胶囊", "Pill"), tr("专业", "Pro")] },
             fn() {
               let _ = profiles_ver.get()
               let _ = selected_profile_id.get()
-              selected_profile().draw_hud
+              let st = hud_style.get()
+              if !selected_profile().draw_hud { 0 } else { hud_style_code(st) }
             },
-            fn(on) {
-              update_selected_profile(fn(p) { ScalingProfile::{ ..p, draw_hud: on } })
-              if scaling_active.untracked() {
-                if on { show_hud_window() } else { hide_hud_window() }
-              }
+            fn(idx) {
+              set_hud_style_live(hud_style_of_code(idx))
             },
-            fn() { tr("角落帧率", "FPS Counter") },
+            width=252.0,
+            height=30.0,
           )
         },
       )
@@ -4227,8 +4246,8 @@ fn build_v2_settings_page(parent : view::View) -> Unit {
 
       build_form_row_live(
         card,
-        fn() { tr("全局快捷键", "Global Hotkey") },
-        fn() { tr("在游戏或视频窗口内随时开关画面增强", "Toggle screen enhancement from inside games or video apps") },
+        fn() { tr("全局热键", "Global Hotkeys") },
+        fn() { tr("S 开关增强 · B 实时分屏 · H 切换帧数标样式 · U 切换超分引擎", "Ctrl+Alt + S toggle · B split A/B · H cycle HUD · U cycle upscaler") },
         true,
         fn(right) {
           let _ = right.box(fn(kb) {
@@ -4241,10 +4260,30 @@ fn build_v2_settings_page(parent : view::View) -> Unit {
             .ground(view::Live::By(fn() { v2_sunken() }))
             let _ = kb.box(fn(kt) {
               let _ = kt
-              .words(view::Live::By(fn() { hotkey_label.get() }), look=view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 600, line: 16.0, wrap: false })
+              .words(view::Live::By(fn() { "Ctrl+Alt+S / B / H / U" }), look=view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 600, line: 16.0, wrap: false })
               .ink(view::Live::By(fn() { v2_ink2() }))
             })
           })
+        },
+      )
+
+      build_form_row_live(
+        card,
+        fn() { tr("帧数标位置", "FPS HUD Corner") },
+        fn() { tr("原生 4K GPU 帧数标停靠角落", "Screen corner for the native 4K GPU FPS overlay") },
+        true,
+        fn(right) {
+          let _ = build_flat_segmented(
+            right,
+            fn() { [tr("左上", "Top Left"), tr("右上", "Top Right")] },
+            fn() { if hud_corner.get() == 1 { 1 } else { 0 } },
+            fn(idx) {
+              hud_corner.set(idx)
+              persist_settings()
+            },
+            width=168.0,
+            height=30.0,
+          )
         },
       )
 

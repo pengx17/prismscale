@@ -1604,3 +1604,7 @@ moonbit_bytes_t ps_engine_vram_info(void) {
     return json ? mac_mb_bytes(json.bytes, json.length) : mac_mb_bytes("{\"ok\":false}", 12);
   }
 }
+
+void ps_engine_set_hud_style(int32_t style) {
+  (void)style;
+}

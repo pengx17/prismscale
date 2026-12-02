@@ -38,6 +38,7 @@ pub struct ScalingProfile {
   pub max_latency : Int
   pub vrr_support : Bool
   pub hdr_mode : String
+  pub rtx_truehdr : Bool
   pub draw_hud : Bool
   pub cursor_clip : Bool
   pub cursor_scale : Bool
@@ -401,7 +402,9 @@ fn profile_to_json_with_delay(p : ScalingProfile, delay_ms : Int) -> String {
   sb.write_string("\"fg_flow_scale\":\{p.fg_flow_scale},\"fg_quality\":\"\{json_esc(p.fg_quality)}\",\"fg_hud_protect\":\{p.fg_hud_protect},")
   sb.write_string("\"capture_api\":\"\{json_esc(p.capture_api)}\",\"queue_target\":\{p.queue_target},")
   sb.write_string("\"sync_mode\":\"\{json_esc(p.sync_mode)}\",\"max_latency\":\{p.max_latency},")
-  sb.write_string("\"vrr_support\":\{p.vrr_support},\"hdr_mode\":\"\{json_esc(p.hdr_mode)}\",\"draw_hud\":\{p.draw_hud},")
+  sb.write_string("\"vrr_support\":\{p.vrr_support},\"hdr_mode\":\"\{json_esc(p.hdr_mode)}\",\"rtx_truehdr\":\{p.rtx_truehdr},\"draw_hud\":\{p.draw_hud},")
+  let hc_str = if hud_corner.untracked() == 1 { "top_right" } else { "top_left" }
+  sb.write_string("\"hud_style\":\"\{json_esc(hud_style.untracked())}\",\"hud_corner\":\"\{hc_str}\",")
   sb.write_string("\"cursor_clip\":\{p.cursor_clip},\"cursor_scale\":\{p.cursor_scale},\"cursor_hide\":\{p.cursor_hide},\"cursor_decouple\":\{p.cursor_decouple},")
   sb.write_string("\"gpu_index\":\{p.gpu_index},\"display_index\":\{p.display_index},")
   sb.write_string("\"crop_enabled\":\{p.crop_enabled},\"crop_left\":\{p.crop_left},\"crop_top\":\{p.crop_top},\"crop_right\":\{p.crop_right},\"crop_bottom\":\{p.crop_bottom},")
@@ -460,6 +463,7 @@ fn parse_profile_obj(o : json::JsonObject) -> ScalingProfile {
     max_latency: jint(o, "max_latency", 1),
     vrr_support: jbool(o, "vrr_support", true),
     hdr_mode: jstr(o, "hdr_mode", "auto"),
+    rtx_truehdr: jbool(o, "rtx_truehdr", false),
     draw_hud: jbool(o, "draw_hud", true),
     cursor_clip: jbool(o, "cursor_clip", false),
     cursor_scale: jbool(o, "cursor_scale", false),

@@ -20,12 +20,16 @@ extern void mb_render_set_clear(int wid, int on);
 extern void mb_app_window_keep_cloaked(int wid, int on);
 extern int mb_render_snap_win(int wid, const wchar_t *path);
 extern void ps_engine_stop(void);
+extern void ps_engine_hot_action(int32_t action);
 
 #define WM_PS_TRAY (WM_APP + 71)
 #define WM_PS_MOVE (WM_APP + 72)
 #define WM_PS_TELL (WM_APP + 73)
 #define WM_PS_INVAL (WM_APP + 74)
 #define PS_HOTKEY_ID 1
+#define PS_HOTKEY_SPLIT 2
+#define PS_HOTKEY_HUD 3
+#define PS_HOTKEY_UPSCALE 4
 
 static HWND tray_hwnd = NULL;
 static HMENU tray_menu = NULL;
@@ -34,6 +38,9 @@ static HICON app_icon_small = NULL;
 static DWORD main_thread_id = 0;
 static int tray_on = 0;
 static int hotkey_on = 0;
+static int extra_hotkeys_mask = 0;
+static HWINEVENTHOOK fg_hook = NULL;
+static HWND last_fg_hwnd = NULL;
 
 static void ensure_app_icons(void) {
   HINSTANCE hi = GetModuleHandleW(NULL);
@@ -154,6 +161,58 @@ static void apply_test_cloak(HWND h, int wid) {
   mb_app_window_keep_cloaked(wid, 1);
 }
 
+static void CALLBACK fg_event_proc(
+  HWINEVENTHOOK hook, DWORD event, HWND hwnd, LONG idObject, LONG idChild,
+  DWORD dwEventThread, DWORD dwmsEventTime
+) {
+  (void)hook; (void)idObject; (void)idChild; (void)dwEventThread; (void)dwmsEventTime;
+  if (event != EVENT_SYSTEM_FOREGROUND || !hwnd || hwnd == last_fg_hwnd || !IsWindow(hwnd)) return;
+  last_fg_hwnd = hwnd;
+  DWORD pid = 0;
+  GetWindowThreadProcessId(hwnd, &pid);
+  if (pid == 0 || pid == GetCurrentProcessId()) {
+    ps_tell_json("{\"do\":\"fg_changed\",\"self\":true,\"handle\":0,\"exe\":\"\",\"title\":\"\"}");
+    return;
+  }
+  if (!IsWindowVisible(hwnd) || IsIconic(hwnd)) return;
+  wchar_t cls[64] = {0};
+  if (GetClassNameW(hwnd, cls, 63) > 0) {
+    if (wcscmp(cls, L"Shell_TrayWnd") == 0 || wcscmp(cls, L"Shell_SecondaryTrayWnd") == 0 ||
+        wcscmp(cls, L"Progman") == 0 || wcscmp(cls, L"WorkerW") == 0) {
+      ps_tell_json("{\"do\":\"fg_changed\",\"self\":false,\"shell\":true,\"handle\":0,\"exe\":\"\",\"title\":\"\"}");
+      return;
+    }
+  }
+  char exe[260] = "";
+  HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+  if (proc) {
+    wchar_t wpath[MAX_PATH] = {0};
+    DWORD plen = MAX_PATH;
+    if (QueryFullProcessImageNameW(proc, 0, wpath, &plen)) {
+      const wchar_t *base = wcsrchr(wpath, L'\\');
+      ps_utf8_buf(base ? base + 1 : wpath, exe, sizeof exe);
+    }
+    CloseHandle(proc);
+  }
+  wchar_t wtitle[256] = {0};
+  char title[512] = "";
+  if (GetWindowTextW(hwnd, wtitle, 255) > 0) ps_utf8_buf(wtitle, title, sizeof title);
+  size_t cap = 512, len = 0;
+  char *buf = (char *)malloc(cap);
+  if (!buf) return;
+  buf[0] = 0;
+  char head[128];
+  snprintf(head, sizeof head, "{\"do\":\"fg_changed\",\"self\":false,\"shell\":false,\"handle\":%lld,\"exe\":\"",
+           (long long)(uintptr_t)hwnd);
+  json_append_raw(&buf, &len, &cap, head);
+  json_append_escaped(&buf, &len, &cap, exe);
+  json_append_raw(&buf, &len, &cap, "\",\"title\":\"");
+  json_append_escaped(&buf, &len, &cap, title);
+  json_append_raw(&buf, &len, &cap, "\"}");
+  ps_tell_json(buf);
+  free(buf);
+}
+
 static LRESULT CALLBACK tray_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
   if (msg == WM_PS_INVAL) {
     HWND wh = (HWND)mb_app_hwnd_of((int)wp);
@@ -171,9 +230,23 @@ static LRESULT CALLBACK tray_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     }
     return 0;
   }
-  if (msg == WM_HOTKEY && wp == PS_HOTKEY_ID) {
-    ps_tell_json("{\"do\":\"hotkey\"}");
-    return 0;
+  if (msg == WM_HOTKEY) {
+    if (wp == PS_HOTKEY_ID) {
+      ps_tell_json("{\"do\":\"hotkey\"}");
+      return 0;
+    }
+    if (wp == PS_HOTKEY_SPLIT) {
+      ps_engine_hot_action(1);
+      return 0;
+    }
+    if (wp == PS_HOTKEY_HUD) {
+      ps_engine_hot_action(2);
+      return 0;
+    }
+    if (wp == PS_HOTKEY_UPSCALE) {
+      ps_engine_hot_action(3);
+      return 0;
+    }
   }
   if (msg == WM_PS_TRAY) {
     UINT ev = LOWORD(lp);
@@ -235,6 +308,10 @@ int32_t ps_start(void) {
     } else {
       ps_tell_json("{\"do\":\"engine_notice\",\"level\":\"warn\",\"msg_zh\":\"全局快捷键 Ctrl+Alt+S 注册失败（可能被其他软件占用），仍可通过界面按钮或托盘开启缩放。\",\"msg_en\":\"Global hotkey Ctrl+Alt+S could not be registered (already in use); use the Start button or tray menu.\"}");
     }
+    if (RegisterHotKey(tray_hwnd, PS_HOTKEY_SPLIT, MOD_CONTROL | MOD_ALT, 'B')) extra_hotkeys_mask |= 1;
+    if (RegisterHotKey(tray_hwnd, PS_HOTKEY_HUD, MOD_CONTROL | MOD_ALT, 'H')) extra_hotkeys_mask |= 2;
+    if (RegisterHotKey(tray_hwnd, PS_HOTKEY_UPSCALE, MOD_CONTROL | MOD_ALT, 'U')) extra_hotkeys_mask |= 4;
+    fg_hook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, NULL, fg_event_proc, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
   }
   HWND main_h = (HWND)mb_app_hwnd_of(0);
   if (main_h) {
@@ -291,8 +368,13 @@ void ps_set_menu(moonbit_bytes_t spec) {
 
 void ps_quit(void) {
   ps_engine_stop();
+  if (fg_hook) { UnhookWinEvent(fg_hook); fg_hook = NULL; }
   if (tray_hwnd) {
     if (hotkey_on) { UnregisterHotKey(tray_hwnd, PS_HOTKEY_ID); hotkey_on = 0; }
+    if (extra_hotkeys_mask & 1) UnregisterHotKey(tray_hwnd, PS_HOTKEY_SPLIT);
+    if (extra_hotkeys_mask & 2) UnregisterHotKey(tray_hwnd, PS_HOTKEY_HUD);
+    if (extra_hotkeys_mask & 4) UnregisterHotKey(tray_hwnd, PS_HOTKEY_UPSCALE);
+    extra_hotkeys_mask = 0;
     if (tray_on) {
       NOTIFYICONDATAW nid;
       memset(&nid, 0, sizeof nid);
@@ -349,6 +431,10 @@ int32_t ps_setup_floating(int32_t wid, int32_t non_activating, int32_t exclude_c
     SetPropW(h, L"PrismScale.NoActivate", (HANDLE)1);
   }
   SetWindowLongPtrW(h, GWL_EXSTYLE, ex);
+  COLORREF no_border = 0xFFFFFFFEu;
+  DwmSetWindowAttribute(h, 34, &no_border, sizeof no_border);
+  DWORD no_round = 1;
+  DwmSetWindowAttribute(h, 33, &no_round, sizeof no_round);
   if (exclude_capture) SetWindowDisplayAffinity(h, WDA_EXCLUDEFROMCAPTURE);
   SetWindowSubclass(h, hud_proc, 1, (DWORD_PTR)wid);
   apply_test_cloak(h, wid);
