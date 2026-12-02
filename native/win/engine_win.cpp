@@ -4093,6 +4093,10 @@ static LiveConfig parse_live_config(const std::string &cfg_json) {
     opt_f("beauty_aegyo_sal", cfg.beauty.aegyo_sal);
     opt_f("beauty_iris_bright", cfg.beauty.iris_bright);
     opt_f("beauty_lip_tint", cfg.beauty.lip_tint);
+    opt_f("beauty_contour", cfg.beauty.contour);
+    opt_f("beauty_clarity", cfg.beauty.clarity);
+    opt_f("beauty_blush", cfg.beauty.blush);
+    opt_f("beauty_blemish", cfg.beauty.blemish);
   }
 
   size_t sp = cfg_json.find("\"stages\":[");
@@ -6151,16 +6155,17 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
     if (beauty_enabled && beauty_pipe.ready) {
       float b_hscale = (use_hdr && wgc_is_fp16) ? max(1.0f, (float)(sdr_white_nits / 80.0)) : 1.0f;
       if (face_tracker.is_ready()) {
-        if (beauty_pipe.capture_track_frame(ctx.Get(), final_srv, b_hscale, track_rgba)) {
-          face_tracker.submit_frame(track_rgba.data(), ps_beauty::BeautyGpuPipeline::kTrackW, ps_beauty::BeautyGpuPipeline::kTrackH);
+        if (beauty_pipe.capture_track_frame(ctx.Get(), final_srv, b_hscale, face_tracker.wants_frame(), track_rgba)) {
+          face_tracker.submit_frame_move(track_rgba, ps_beauty::BeautyGpuPipeline::kTrackW, ps_beauty::BeautyGpuPipeline::kTrackH);
         }
       }
       face_tracker.get_latest_faces(live_faces);
       last_beauty_faces = (uint32_t)live_faces.size();
       if (!live_faces.empty()) {
-        ID3D11Texture2D *bout_t = use_ping ? ping_tex.Get() : pong_tex.Get();
-        ID3D11ShaderResourceView *bout_s = use_ping ? ping_srv.Get() : pong_srv.Get();
-        ID3D11UnorderedAccessView *bout_u = use_ping ? ping_uav.Get() : pong_uav.Get();
+        bool direct_b_to_curr = (fg_enabled && !is_idle_passthrough && curr_tex && final_tex != curr_tex.Get());
+        ID3D11Texture2D *bout_t = direct_b_to_curr ? curr_tex.Get() : (use_ping ? ping_tex.Get() : pong_tex.Get());
+        ID3D11ShaderResourceView *bout_s = direct_b_to_curr ? curr_srv.Get() : (use_ping ? ping_srv.Get() : pong_srv.Get());
+        ID3D11UnorderedAccessView *bout_u = direct_b_to_curr ? curr_uav.Get() : (use_ping ? ping_uav.Get() : pong_uav.Get());
         beauty_pipe.dispatch(
           dev.Get(), ctx.Get(), final_srv, bout_u,
           dst_w, dst_h, work_fmt, cfg.beauty, live_faces,
@@ -6168,7 +6173,7 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
         );
         final_tex = bout_t;
         final_srv = bout_s;
-        use_ping = !use_ping;
+        if (!direct_b_to_curr) use_ping = !use_ping;
       }
     }
     gpu_scale_timer.end(ctx.Get());
@@ -6959,17 +6964,17 @@ extern "C" moonbit_bytes_t ps_engine_compile_custom_shader(moonbit_bytes_t path_
     }
 
     std::vector<ps_beauty::DetectedFace> faces;
-    double det_ms = 0.0, lm_ms = 0.0;
-    tracker.detect_and_landmarks(rgba.data(), iw, ih, faces, &det_ms, &lm_ms);
+    double disc_det_ms = 0.0, disc_lm_ms = 0.0;
+    tracker.detect_and_landmarks(rgba.data(), iw, ih, faces, &disc_det_ms, &disc_lm_ms, true);
     double det_sum = 0.0, lm_sum = 0.0;
-    const int inf_iters = 8;
+    const int inf_iters = 10;
     for (int i = 0; i < inf_iters; i++) {
       double d1 = 0.0, l1 = 0.0;
-      tracker.detect_and_landmarks(rgba.data(), iw, ih, faces, &d1, &l1);
+      tracker.detect_and_landmarks(rgba.data(), iw, ih, faces, &d1, &l1, false);
       det_sum += d1; lm_sum += l1;
     }
-    det_ms = det_sum / (double)inf_iters;
-    lm_ms = lm_sum / (double)inf_iters;
+    double det_ms = det_sum / (double)inf_iters;
+    double lm_ms = lm_sum / (double)inf_iters;
 
     std::vector<uint8_t> lm_vis = rgba;
     ps_beauty::draw_landmarks_overlay_rgba(lm_vis, iw, ih, faces);
@@ -7105,12 +7110,60 @@ extern "C" moonbit_bytes_t ps_engine_compile_custom_shader(moonbit_bytes_t path_
     if (SUCCEEDED(dev.As(&dxgi3))) dxgi3->Trim();
     char buf[1024];
     snprintf(buf, sizeof buf,
-             "{\"ok\":true,\"width\":%u,\"height\":%u,\"faces\":%zu,\"landmarks\":%d,\"using_dml\":%s,\"provider\":\"%s\","
-             "\"blazeface_ms\":%.2f,\"landmarker_ms\":%.2f,\"gpu_beauty_ms\":%.3f,\"mean_delta\":%.2f,\"gpu\":\"%s\"}",
+             "{\"ok\":true,\"width\":%u,\"height\":%u,\"faces\":%zu,\"landmarks\":%d,\"using_dml\":%s,\"batched_lm\":%s,\"provider\":\"%s\","
+             "\"discovery_ms\":%.2f,\"blazeface_ms\":%.2f,\"landmarker_ms\":%.2f,\"gpu_beauty_ms\":%.3f,\"mean_delta\":%.2f,\"gpu\":\"%s\"}",
              iw, ih, faces.size(), faces.empty() ? 0 : faces[0].lm_count,
-             tracker.using_dml ? "true" : "false", json_escape(tracker.provider_name).c_str(),
-             det_ms, lm_ms, gpu_ms, skin_diff, json_escape(gname).c_str());
+             tracker.using_dml ? "true" : "false", tracker.batch_lm_supported ? "true" : "false",
+             json_escape(tracker.provider_name).c_str(),
+             disc_det_ms + disc_lm_ms, det_ms, lm_ms, gpu_ms, skin_diff, json_escape(gname).c_str());
     return make_mb_bytes(buf, strlen(buf));
+  }
+  if (inp.rfind("__bench_tracker__:", 0) == 0) {
+    std::string img_path = inp.substr(18);
+    std::vector<uint8_t> rgba;
+    uint32_t iw = 0, ih = 0;
+    if (!decode_image_file_rgba(img_path, rgba, iw, ih)) {
+      return make_mb_bytes("{\"ok\":false,\"error\":\"decode failed\"}", 35);
+    }
+    // Downscale to 512x288 to mirror live tracking input exactly.
+    const uint32_t tw = 512u, th = 288u;
+    std::vector<uint8_t> tr_rgba((size_t)tw * th * 4u);
+    for (uint32_t y = 0; y < th; y++) {
+      uint32_t sy = (uint32_t)((uint64_t)y * ih / th);
+      for (uint32_t x = 0; x < tw; x++) {
+        uint32_t sx = (uint32_t)((uint64_t)x * iw / tw);
+        memcpy(&tr_rgba[((size_t)y * tw + x) * 4u], &rgba[((size_t)sy * iw + sx) * 4u], 4u);
+      }
+    }
+    auto run_mode = [&](bool allow_dml, bool lite_192) -> std::string {
+      ps_beauty::FaceTrackerDml tr;
+      if (!tr.init(allow_dml, lite_192)) return "{\"ok\":false}";
+      std::vector<ps_beauty::DetectedFace> faces;
+      double d0 = 0.0, l0 = 0.0;
+      tr.detect_and_landmarks(tr_rgba.data(), tw, th, faces, &d0, &l0, true);
+      double ds = 0.0, ls = 0.0;
+      const int iters = 15;
+      for (int i = 0; i < iters; i++) {
+        double d1 = 0.0, l1 = 0.0;
+        tr.detect_and_landmarks(tr_rgba.data(), tw, th, faces, &d1, &l1, false);
+        ds += d1; ls += l1;
+      }
+      double avg_d = ds / (double)iters;
+      double avg_l = ls / (double)iters;
+      char b[384];
+      snprintf(b, sizeof b,
+               "{\"provider\":\"%s\",\"size\":%d,\"faces\":%zu,\"batched\":%s,\"disc_ms\":%.2f,\"track_det_ms\":%.2f,\"track_lm_ms\":%.2f,\"track_total_ms\":%.2f}",
+               json_escape(tr.provider_name).c_str(), tr.landmarker_size, faces.size(),
+               tr.batch_lm_supported ? "true" : "false", d0 + l0, avg_d, avg_l, avg_d + avg_l);
+      return std::string(b);
+    };
+    std::string m_cpu256 = run_mode(false, false);
+    std::string m_dml256 = run_mode(true, false);
+    std::string m_cpu192 = run_mode(false, true);
+    std::string m_dml192 = run_mode(true, true);
+    std::string res = "{\"ok\":true,\"cpu_256\":" + m_cpu256 + ",\"dml_256\":" + m_dml256 +
+                      ",\"cpu_192\":" + m_cpu192 + ",\"dml_192\":" + m_dml192 + "}";
+    return make_mb_bytes(res.c_str(), res.size());
   }
   if (inp == "__v10_self_test__") {
     FrameProbePipeline pp;
@@ -7457,7 +7510,7 @@ struct BeautyPreviewCache {
     LmCacheHeader hdr = {};
     bool good = (fread(&hdr, sizeof hdr, 1, f) == 1 && hdr.magic == 0x50534C4Du &&
                  hdr.w == w && hdr.h == h && hdr.file_size == src_file_size &&
-                 hdr.face_count > 0u && hdr.face_count <= 4u);
+                 hdr.face_count > 0u && hdr.face_count <= ps_beauty::kMaxFaces);
     if (good) {
       std::vector<ps_beauty::DetectedFace> tmp(hdr.face_count);
       if (fread(tmp.data(), sizeof(ps_beauty::DetectedFace), hdr.face_count, f) == hdr.face_count) {
