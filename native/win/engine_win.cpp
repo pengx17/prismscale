@@ -7545,13 +7545,21 @@ struct BeautyPreviewCache {
     std::vector<uint8_t> raw;
     uint32_t rw = 0, rh = 0;
     if (!decode_image_file_rgba(img_path, raw, rw, rh)) return false;
-    if (rw > 880u) {
-      w = 880u;
-      h = 660u;
-      downscale_rgba_bilinear(raw, rw, rh, src_rgba, w, h);
+    uint32_t side = min(rw, rh);
+    uint32_t ox = (rw - side) / 2u;
+    uint32_t oy = (rh - side) / 2u;
+    std::vector<uint8_t> sq((size_t)side * side * 4u);
+    for (uint32_t y = 0; y < side; y++) {
+      memcpy(&sq[(size_t)y * side * 4u], &raw[((size_t)(oy + y) * rw + ox) * 4u], (size_t)side * 4u);
+    }
+    if (side > 840u) {
+      w = 840u;
+      h = 840u;
+      downscale_rgba_bilinear(sq, side, side, src_rgba, w, h);
     } else {
-      w = rw; h = rh;
-      src_rgba = std::move(raw);
+      w = side;
+      h = side;
+      src_rgba = std::move(sq);
     }
     src_ok = true;
     return true;

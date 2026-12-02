@@ -3345,14 +3345,16 @@ fn build_v3_perf_page(parent : view::View) -> Unit {
 
               let _ = ibox.box(fn(img) {
                 let _ = img
-                .height(view::Live::Is(Some(240.0)))
+                .width(view::Live::Is(Some(640.0)))
+                .height(view::Live::Is(Some(360.0)))
+                .shrink(view::Live::Is(0.0))
                 .radius(view::Live::Is(8.0))
                 .clip()
                 .ground(view::Live::Is(0x16181DFFL))
                 .image_fades(view::Live::Is(false))
                 .image(view::Live::By(fn() {
                   let k = fg_preview_image_key.get()
-                  if k == "" { None } else { Some((k, "", 640)) }
+                  if k == "" { None } else { Some((k, "", 960)) }
                 }))
               })
             })

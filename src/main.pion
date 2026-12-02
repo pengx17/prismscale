@@ -232,7 +232,12 @@ fn refresh_beauty_preview() -> Unit {
     if beauty_key_cached("bp-raw") && beauty_raw_key.untracked() != "bp-raw" {
       beauty_raw_key.set("bp-raw")
     }
-    let spec = "beauty_custom:\{mode},\{fmt_2dp(p.beauty_smooth)},\{fmt_2dp(p.beauty_detail)},\{fmt_2dp(p.beauty_bright)},\{fmt_2dp(p.beauty_slim)},\{fmt_2dp(p.beauty_eye)},\{lm}"
+    let sm = (p.beauty_smooth * 100.0 + 0.5).to_int()
+    let dt = (p.beauty_detail * 100.0 + 0.5).to_int()
+    let br = (p.beauty_bright * 100.0 + 0.5).to_int()
+    let sl = (p.beauty_slim * 100.0 + 0.5).to_int()
+    let ey = (p.beauty_eye * 100.0 + 0.5).to_int()
+    let spec = "beauty_custom:\{mode},\{sm},\{dt},\{br},\{sl},\{ey},\{lm}"
     let png = ps_engine_preview_png_bytes(spec, 0.0, 0.5)
     if png.length() > 8 {
       beauty_custom_seq.v = beauty_custom_seq.v + 1
