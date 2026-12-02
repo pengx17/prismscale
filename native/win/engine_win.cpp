@@ -118,10 +118,10 @@ struct LiveConfig {
   std::string fit_mode = "aspect";
   float scale_factor = 1.5f;
   std::string content_restore = "off";
-  std::string fg_engine = "off";
-  std::string fg_mode = "fixed";
+  std::string fg_engine = "auto_of";
+  std::string fg_mode = "adaptive";
   int fg_multiplier = 2;
-  int fg_target_fps = 240;
+  int fg_target_fps = 120;
   int fg_flow_scale = 50;
   std::string fg_quality = "balanced";
   bool fg_hud_protect = true;
@@ -145,7 +145,7 @@ struct LiveConfig {
   bool split_compare = false;
   float split_pos = 0.5f;
   bool draw_hud = true;
-  int hud_style = 2;
+  int hud_style = 1;
   int hud_corner = 0;
   bool rtx_truehdr = false;
   ps_beauty::BeautySettings beauty;
@@ -1075,7 +1075,7 @@ float4 composite_gpu_hud(float4 base_col, uint2 xy) {
   if (a <= 0.001) return base_col;
   float3 h_rgb = h.rgb / max(h.a, 1e-4);
   if (mode != 2u) {
-    h_rgb = srgb_to_linear(saturate(h_rgb)) * max(white_scale, 1.0) * 0.85;
+    h_rgb = srgb_to_linear(saturate(h_rgb)) * max(white_scale, 1.0) * 0.72;
   }
   return float4(base_col.rgb * (1.0 - a) + h_rgb * a, 1.0);
 }
@@ -3966,10 +3966,10 @@ static LiveConfig parse_live_config(const std::string &cfg_json) {
   cfg.fit_mode = extract_str("fit_mode", "aspect");
   cfg.scale_factor = max(0.5f, min(8.0f, extract_float("scale_factor", 1.5f)));
   cfg.content_restore = extract_str("content_restore", "off");
-  cfg.fg_engine = extract_str("fg_engine", "off");
-  cfg.fg_mode = extract_str("fg_mode", "fixed");
+  cfg.fg_engine = extract_str("fg_engine", "auto_of");
+  cfg.fg_mode = extract_str("fg_mode", "adaptive");
   cfg.fg_multiplier = extract_int("fg_multiplier", 2);
-  cfg.fg_target_fps = extract_int("fg_target_fps", 240);
+  cfg.fg_target_fps = extract_int("fg_target_fps", 120);
   cfg.fg_flow_scale = extract_int("fg_flow_scale", 50);
   cfg.fg_quality = extract_str("fg_quality", "balanced");
   cfg.fg_hud_protect = extract_bool("fg_hud_protect", true);
@@ -3993,11 +3993,10 @@ static LiveConfig parse_live_config(const std::string &cfg_json) {
   cfg.split_compare = extract_bool("split_compare", false);
   cfg.split_pos = max(0.05f, min(0.95f, extract_float("split_pos", 0.5f)));
   cfg.draw_hud = extract_bool("draw_hud", true);
-  std::string hs = extract_str("hud_style", "pill");
+  std::string hs = extract_str("hud_style", "minimal");
   if (hs == "off") cfg.hud_style = ps_hud::HUD_OFF;
-  else if (hs == "minimal") cfg.hud_style = ps_hud::HUD_MINIMAL;
-  else if (hs == "pro") cfg.hud_style = ps_hud::HUD_PRO;
-  else cfg.hud_style = ps_hud::HUD_PILL;
+  else if (hs == "pro" || hs == "detail") cfg.hud_style = ps_hud::HUD_DETAIL;
+  else cfg.hud_style = ps_hud::HUD_MINIMAL;
   cfg.hud_corner = (extract_str("hud_corner", "top_left") == "top_right") ? 1 : 0;
   cfg.rtx_truehdr = extract_bool("rtx_truehdr", false);
   cfg.beauty = ps_beauty::BeautySettings::from_preset(extract_str("beauty_mode", "off"));
@@ -4103,7 +4102,7 @@ struct LiveEngine {
   std::atomic<bool> running{false};
   std::atomic<bool> split_on{false};
   std::atomic<float> split_pos{0.5f};
-  std::atomic<int32_t> hud_style{ps_hud::HUD_PILL};
+  std::atomic<int32_t> hud_style{ps_hud::HUD_MINIMAL};
   std::atomic<int32_t> upscaler_cycle_req{0};
   std::mutex toast_mu;
   std::string toast_text;
@@ -4115,7 +4114,7 @@ struct LiveEngine {
 
 static LiveEngine g_engine;
 
-static void set_live_toast(const std::string &text, double duration_ms = 1700.0) {
+static void set_live_toast(const std::string &text, double duration_ms = 1100.0) {
   std::lock_guard<std::mutex> lk(g_engine.toast_mu);
   g_engine.toast_text = text;
   g_engine.toast_until_ms = ps_now_ms() + duration_ms;
@@ -5353,6 +5352,7 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
   double gap_ring[64] = {};
   int gap_ring_n = 0, gap_ring_pos = 0;
   double cont_disp_ms = -1.0;
+  double adapt_anchor_ms = -1.0;
 
   ComPtr<ID3D11Query> gpu_fence[2];
   ComPtr<ID3D11Query> fg_sync_query;
@@ -5810,7 +5810,7 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
     int cyc_req = g_engine.upscaler_cycle_req.exchange(0);
     if (cyc_req > 0 && !cfg.stages.empty()) {
       static const char *kCycOrder[5] = { "rtx_vsr", "artcnn", "nis", "fsr1", "passthrough" };
-      static const char *kCycNames[5] = { "RTX VSR (AI)", "ArtCNN (神经超分)", "NIS 锐化超分", "FSR 1.0", "直通透传" };
+      static const char *kCycNames[5] = { "RTX VSR", "ArtCNN", "NIS", "FSR 1.0", "直通" };
       int cur_i = 2;
       for (int k = 0; k < 5; k++) if (live_primary_kind == kCycOrder[k]) { cur_i = k; break; }
       for (int step = 0; step < cyc_req; step++) {
@@ -5821,7 +5821,7 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
         }
       }
       live_primary_kind = kCycOrder[cur_i];
-      set_live_toast(std::string("超分引擎：") + kCycNames[cur_i]);
+      set_live_toast(kCycNames[cur_i]);
     }
 
     if (auto_video_mode && probe_pipe.ready && crop_w >= 2000u && crop_h >= 1080u &&
@@ -5832,9 +5832,6 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
       else { auto_video_cand = det; auto_video_streak = 1; }
       if (auto_video_streak >= 2 && auto_video_cand != auto_video_tier) {
         auto_video_tier = auto_video_cand;
-        if (auto_video_tier == 2) set_live_toast("自动还原：720p 视频 → 4K");
-        else if (auto_video_tier == 1) set_live_toast("自动还原：1080p 视频 → 4K");
-        else set_live_toast("自动还原：原生 4K 透传");
       }
     }
     int eff_restore_tier = auto_video_mode ? auto_video_tier : manual_restore_tier;
@@ -6376,6 +6373,7 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
 
         if (high_fps_passthrough) {
           cont_disp_ms = ps_now_ms() + disp_dt;
+          adapt_anchor_ms = ps_now_ms();
           present_srv_to_swapchain(curr_srv.Get(), false, 1.0f);
         } else {
           gpu_flow_timer.begin(ctx.Get());
@@ -6396,29 +6394,45 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
           double flow_work_ms = ps_now_ms() - tf0;
 
           bool vrr_tearing_now = (!using_dcomp && (cfg.sync_mode == "vrr" || cfg.sync_mode == "off") && cfg.vrr_support && allow_tearing);
-          double pair_start_ms = (last_present_ms > 0.0 && fabs(now_cap - last_present_ms) < src_span * 1.5) ? last_present_ms : now_cap;
+          double pair_start_ms = (cfg.fg_mode == "adaptive" && adapt_anchor_ms > 0.0 && fabs(now_cap - adapt_anchor_ms) < src_span * 1.5)
+            ? adapt_anchor_ms
+            : ((last_present_ms > 0.0 && fabs(now_cap - last_present_ms) < src_span * 1.5) ? last_present_ms : now_cap);
           double pair_end_ms = pair_start_ms + src_span;
 
           std::vector<float> phases;
+          std::vector<double> phase_times;
           double step_dt = disp_dt;
+          bool emit_real_end = true;
+          double real_slot_ms = pair_end_ms;
           if (cfg.fg_mode == "adaptive") {
-            if (cont_disp_ms < pair_start_ms || cont_disp_ms > pair_end_ms + disp_dt) {
+            if (cont_disp_ms < pair_start_ms - disp_dt * 0.5 || cont_disp_ms > pair_end_ms + disp_dt) {
               cont_disp_ms = pair_start_ms + disp_dt;
             }
             while (cont_disp_ms < pair_end_ms - disp_dt * 0.35 && phases.size() < 9u) {
               float ph = (float)((cont_disp_ms - pair_start_ms) / max(1.0, src_span));
               phases.push_back(max(0.03f, min(0.97f, ph)));
+              phase_times.push_back(cont_disp_ms);
               cont_disp_ms += disp_dt;
             }
+            if (cont_disp_ms <= pair_end_ms + disp_dt * 0.35) {
+              emit_real_end = true;
+              real_slot_ms = cont_disp_ms;
+              cont_disp_ms += disp_dt;
+            } else {
+              emit_real_end = phases.empty();
+              if (emit_real_end) real_slot_ms = pair_end_ms;
+            }
+            adapt_anchor_ms = pair_end_ms;
           } else {
             int mult = max(2, min(4, cfg.fg_multiplier));
             step_dt = max(vrr_tearing_now ? (disp_dt * 0.96) : disp_dt, src_span / (double)mult);
             for (int k = 1; k < mult; k++) {
               phases.push_back((float)k / (float)mult);
+              phase_times.push_back(pair_start_ms + step_dt * (double)k);
             }
+            real_slot_ms = pair_start_ms + step_dt * (double)mult;
           }
 
-          double slot_t = pair_start_ms;
           bool first_phase = true;
           for (size_t pi = 0; pi < phases.size() && g_engine.running.load(); pi++) {
             pump_wgc_async();
@@ -6445,7 +6459,7 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
             }
             ctx->Flush();
             flow_work_ms += ps_now_ms() - ts0;
-            slot_t += step_dt;
+            double slot_t = phase_times[pi];
             if (vrr_tearing_now && slot_t > ps_now_ms()) {
               while (g_engine.running.load() && slot_t > ps_now_ms()) {
                 pump_wgc_async();
@@ -6461,8 +6475,8 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
           }
           if (first_phase) gpu_flow_timer.end(ctx.Get());
 
-          if (g_engine.running.load()) {
-            slot_t += step_dt;
+          if (g_engine.running.load() && emit_real_end) {
+            double slot_t = real_slot_ms;
             if (vrr_tearing_now && slot_t > ps_now_ms()) {
               double min_real_t = last_present_ms + step_dt * 0.55;
               while (g_engine.running.load() && slot_t > ps_now_ms()) {
@@ -6477,9 +6491,6 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
             }
             if (g_engine.running.load()) {
               present_srv_to_swapchain(curr_srv.Get(), false, 1.0f);
-              if (cfg.fg_mode == "adaptive") {
-                if (cont_disp_ms < last_present_ms + disp_dt * 0.25) cont_disp_ms = last_present_ms + disp_dt;
-              }
             }
           }
           t_flow = (gpu_flow_timer.last_ms > 0.0) ? gpu_flow_timer.last_ms : flow_work_ms;
@@ -6528,12 +6539,13 @@ static void run_live_loop(int64_t target_id, std::string cfg_json) {
       hud_out_fps = reported_ofps;
       hud_frame_ms = (reported_ofps > 0.1) ? (1000.0 / reported_ofps) : 0.0;
       {
-        std::string b = (!using_dcomp && allow_tearing) ? "VRR" : "VSync";
-        if (vsr_ran_frame) b += truehdr_ran_frame ? " · VSR+HDR" : " · VSR";
-        else if (live_primary_kind == "artcnn" && (last_algo_in_w <= 2560u || used_predown)) b += " · ArtCNN";
-        else if (live_primary_kind == "fsr1") b += " · FSR";
-        else if (live_primary_kind == "nis") b += " · NIS";
-        if (fg_enabled && use_rife) b += " · RIFE";
+        std::string b;
+        if (vsr_ran_frame) b = truehdr_ran_frame ? "VSR+HDR" : "VSR";
+        else if (live_primary_kind == "artcnn" && (last_algo_in_w <= 2560u || used_predown)) b = "ArtCNN";
+        else if (live_primary_kind == "fsr1") b = "FSR";
+        else if (live_primary_kind == "nis") b = "NIS";
+        else b = (!using_dcomp && allow_tearing) ? "VRR" : "VSync";
+        if (fg_enabled && use_rife) b += "+RIFE";
         hud_badge = b;
       }
       double vram_est = (fg_enabled ? 54.0 : 28.0) * (use_hdr ? 1.6 : 1.0);
@@ -6683,7 +6695,7 @@ extern "C" void ps_engine_toggle_split(int32_t on, double pos) {
 }
 
 extern "C" void ps_engine_set_hud_style(int32_t style) {
-  int32_t clamped = max(0, min(3, style));
+  int32_t clamped = max(0, min(2, style));
   g_engine.hud_style = clamped;
 }
 
@@ -6692,15 +6704,14 @@ extern "C" void ps_engine_hot_action(int32_t action) {
   if (action == 1) {
     bool next = !g_engine.split_on.load();
     g_engine.split_on = next;
-    set_live_toast(next ? "A/B 分屏对比：开" : "A/B 分屏对比：关");
+    set_live_toast(next ? "分屏：开" : "分屏：关");
   } else if (action == 2) {
     int cur = g_engine.hud_style.load();
-    int next = (cur == ps_hud::HUD_PILL) ? ps_hud::HUD_PRO
-      : ((cur == ps_hud::HUD_PRO) ? ps_hud::HUD_MINIMAL
-      : ((cur == ps_hud::HUD_MINIMAL) ? ps_hud::HUD_OFF : ps_hud::HUD_PILL));
+    int next = (cur == ps_hud::HUD_MINIMAL) ? ps_hud::HUD_DETAIL
+      : ((cur == ps_hud::HUD_DETAIL) ? ps_hud::HUD_OFF : ps_hud::HUD_MINIMAL);
     g_engine.hud_style = next;
-    const char *names[4] = { "帧数标：隐藏", "帧数标：极简无框", "帧数标：精致胶囊", "帧数标：专业模式" };
-    const char *keys[4] = { "off", "minimal", "pill", "pro" };
+    const char *names[3] = { "帧率：关", "帧率：极简", "帧率：详情" };
+    const char *keys[3] = { "off", "minimal", "pro" };
     set_live_toast(names[next]);
     char jb[96];
     snprintf(jb, sizeof jb, "{\"do\":\"hud_style\",\"style\":\"%s\"}", keys[next]);

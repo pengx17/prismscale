@@ -11,7 +11,7 @@ let settings_open : signals::Signal[Bool] = signals::signal(false)
 let startup_pro_mode : signals::Signal[Bool] = signals::signal(false)
 let countdown_delay_secs : signals::Signal[Int] = signals::signal(5)
 let hud_corner : signals::Signal[Int] = signals::signal(0)
-let hud_style : signals::Signal[String] = signals::signal("pill")
+let hud_style : signals::Signal[String] = signals::signal("minimal")
 let auto_attached_hwnd : signals::Ref[Int64] = signals::ref_new(0L)
 let tray_ready : signals::Signal[Bool] = signals::signal(false)
 let app_logo_ready : signals::Signal[Bool] = signals::signal(false)
@@ -362,11 +362,11 @@ fn set_simple_upscale_level(level : Int) -> Unit {
 }
 
 fn hud_style_code(style : String) -> Int {
-  if style == "off" { 0 } else if style == "minimal" { 1 } else if style == "pro" { 3 } else { 2 }
+  if style == "off" { 0 } else if style == "pro" || style == "detail" { 2 } else { 1 }
 }
 
 fn hud_style_of_code(code : Int) -> String {
-  if code == 0 { "off" } else if code == 1 { "minimal" } else if code == 3 { "pro" } else { "pill" }
+  if code == 0 { "off" } else if code == 2 { "pro" } else { "minimal" }
 }
 
 fn set_hud_style_live(style : String) -> Unit {
@@ -437,11 +437,11 @@ fn simple_fg_level(p : ScalingProfile) -> Int {
   if p.fg_engine == "off" {
     0
   } else if p.fg_mode == "adaptive" {
-    3
+    if p.fg_target_fps > 30 && p.fg_target_fps <= 144 { 1 } else { 4 }
   } else if p.fg_multiplier >= 3 {
-    2
+    3
   } else {
-    1
+    2
   }
 }
 
@@ -450,8 +450,10 @@ fn set_simple_fg_level(level : Int) -> Unit {
     if level == 0 {
       ScalingProfile::{ ..p, fg_engine: "off" }
     } else if level == 1 {
-      ScalingProfile::{ ..p, fg_engine: "auto_of", fg_mode: "fixed", fg_multiplier: 2, fg_hud_protect: true }
+      ScalingProfile::{ ..p, fg_engine: "auto_of", fg_mode: "adaptive", fg_multiplier: 2, fg_target_fps: 120, fg_hud_protect: true }
     } else if level == 2 {
+      ScalingProfile::{ ..p, fg_engine: "auto_of", fg_mode: "fixed", fg_multiplier: 2, fg_hud_protect: true }
+    } else if level == 3 {
       ScalingProfile::{ ..p, fg_engine: "auto_of", fg_mode: "fixed", fg_multiplier: 3, fg_hud_protect: true }
     } else {
       ScalingProfile::{ ..p, fg_engine: "auto_of", fg_mode: "adaptive", fg_multiplier: 2, fg_target_fps: 0, fg_hud_protect: true }
@@ -520,13 +522,13 @@ fn set_simple_beauty_level(level : Int) -> Unit {
 fn active_scene_idx(p : ScalingProfile) -> Int {
   let u = simple_upscaler_idx(p)
   let fg = simple_fg_level(p)
-  if u == 3 && fg == 0 {
+  if u == 3 && fg == 1 {
     0
-  } else if (u == 1 || u == 2) && fg == 1 {
+  } else if (u == 1 || u == 2) && (fg == 1 || fg == 2) {
     1
   } else if u == 5 && fg == 0 {
     2
-  } else if u == 3 && fg == 3 {
+  } else if u == 3 && fg == 4 {
     3
   } else {
     -1
@@ -536,16 +538,16 @@ fn active_scene_idx(p : ScalingProfile) -> Int {
 fn apply_scene_preset(idx : Int) -> Unit {
   if idx == 0 {
     set_simple_upscaler_idx(3)
-    set_simple_fg_level(0)
+    set_simple_fg_level(1)
   } else if idx == 1 {
     set_simple_upscaler_idx(2)
-    set_simple_fg_level(1)
+    set_simple_fg_level(2)
   } else if idx == 2 {
     set_simple_upscaler_idx(5)
     set_simple_fg_level(0)
   } else if idx == 3 {
     set_simple_upscaler_idx(3)
-    set_simple_fg_level(3)
+    set_simple_fg_level(4)
   }
 }
 
@@ -567,11 +569,14 @@ fn active_config_summary(p : ScalingProfile) -> String {
   let fg = simple_fg_level(p)
   let rife_tag = p.fg_engine == "dml_rife"
   let fg_txt = if fg == 1 {
-    if rife_tag { tr(" · RIFE 2×", " · RIFE 2x") } else { tr(" · 2× 补帧", " · 2x FG") }
+    let tf = if p.fg_target_fps > 30 { p.fg_target_fps } else { 120 }
+    if rife_tag { tr(" · RIFE \{tf}帧", " · RIFE \{tf}") } else { tr(" · 目标 \{tf} 帧", " · \{tf} FPS") }
   } else if fg == 2 {
-    if rife_tag { tr(" · RIFE 3×", " · RIFE 3x") } else { tr(" · 3× 补帧", " · 3x FG") }
+    if rife_tag { tr(" · RIFE 2×", " · RIFE 2x") } else { tr(" · 2× 补帧", " · 2x FG") }
   } else if fg == 3 {
-    tr(" · 自适应补帧", " · Adaptive FG")
+    if rife_tag { tr(" · RIFE 3×", " · RIFE 3x") } else { tr(" · 3× 补帧", " · 3x FG") }
+  } else if fg == 4 {
+    tr(" · 满刷补帧", " · Max Hz FG")
   } else {
     ""
   }
@@ -605,11 +610,14 @@ fn fg_pill_short(p : ScalingProfile) -> (Bool, String) {
   let fg = simple_fg_level(p)
   let rife = p.fg_engine == "dml_rife"
   if fg == 1 {
-    (true, if rife { "RIFE 2×" } else { "2×" })
+    let tf = if p.fg_target_fps > 30 { p.fg_target_fps } else { 120 }
+    (true, if rife { "RIFE \{tf}" } else { tr("\{tf}帧", "\{tf}") })
   } else if fg == 2 {
-    (true, if rife { "RIFE 3×" } else { "3×" })
+    (true, if rife { "RIFE 2×" } else { "2×" })
   } else if fg == 3 {
-    (true, tr("自适应", "Auto"))
+    (true, if rife { "RIFE 3×" } else { "3×" })
+  } else if fg == 4 {
+    (true, tr("满刷", "Max"))
   } else {
     (false, tr("关", "Off"))
   }
@@ -900,8 +908,8 @@ fn apply_settings_json(raw : String) -> Unit {
       }
       let c = jint(o, "hud_corner", 0)
       hud_corner.set(if c == 1 { 1 } else { 0 })
-      let hs = jstr(o, "hud_style", "pill")
-      hud_style.set(if hs == "minimal" || hs == "pro" { hs } else { "pill" })
+      let hs = jstr(o, "hud_style", "minimal")
+      hud_style.set(if hs == "pro" || hs == "detail" { "pro" } else { "minimal" })
       minimize_to_tray.set(jbool(o, "minimize_to_tray", true))
     }
     _ => ()
@@ -932,7 +940,7 @@ fn reset_default_settings() -> Unit {
   selected_window_handle.set(0L)
   countdown_delay_secs.set(5)
   hud_corner.set(0)
-  hud_style.set("pill")
+  hud_style.set("minimal")
   minimize_to_tray.set(true)
   persist_settings()
 }

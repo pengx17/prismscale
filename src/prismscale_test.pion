@@ -7,6 +7,7 @@ test "profiles roundtrip JSON and auto-match windows" {
   let encoded = profiles_to_json(list)
   let decoded = parse_profiles_json(encoded)
   debug_assert(decoded.length() == 4, "decoded 4 profiles")
+  debug_assert(decoded[0].id == "default" && decoded[0].fg_engine == "auto_of" && decoded[0].fg_mode == "adaptive" && decoded[0].fg_target_fps == 120, "default profile targets 120 FPS FG")
   debug_assert(decoded[1].id == "anime", "anime profile id")
   debug_assert(decoded[1].stages.length() == 2, "anime 2-stage chain")
   debug_assert(decoded[1].stages[0].kind == "artcnn", "stage 0 artcnn")
@@ -75,12 +76,14 @@ test "simple mode controls mutate active profile cleanly" {
   set_simple_fg_level(0)
   debug_assert(simple_fg_level(selected_profile()) == 0, "fg off")
   set_simple_fg_level(1)
-  debug_assert(simple_fg_level(selected_profile()) == 1 && selected_profile().fg_hud_protect, "fg 2x + hud protect")
+  debug_assert(simple_fg_level(selected_profile()) == 1 && selected_profile().fg_mode == "adaptive" && selected_profile().fg_target_fps == 120 && selected_profile().fg_hud_protect, "fg target 120 + hud protect")
   set_simple_fg_level(2)
-  debug_assert(simple_fg_level(selected_profile()) == 2 && selected_profile().fg_multiplier == 3, "fg 3x")
+  debug_assert(simple_fg_level(selected_profile()) == 2 && selected_profile().fg_multiplier == 2, "fg 2x")
   set_simple_fg_level(3)
-  debug_assert(simple_fg_level(selected_profile()) == 3 && selected_profile().fg_mode == "adaptive", "fg adaptive")
-  set_simple_fg_level(0)
+  debug_assert(simple_fg_level(selected_profile()) == 3 && selected_profile().fg_multiplier == 3, "fg 3x")
+  set_simple_fg_level(4)
+  debug_assert(simple_fg_level(selected_profile()) == 4 && selected_profile().fg_mode == "adaptive" && selected_profile().fg_target_fps == 0, "fg max adaptive")
+  set_simple_fg_level(1)
 
   set_simple_beauty_level(1)
   debug_assert(simple_beauty_level(selected_profile()) == 1 && selected_profile().beauty_mode == "lv1", "beauty lv1")
@@ -154,7 +157,9 @@ test "settings page and zh/en localization pass apple ui audit and roundtrip jso
 
   let encoded = settings_to_json()
   reset_default_settings()
-  debug_assert(app_lang.untracked() == "zh" && !app_dark.untracked() && countdown_delay_secs.untracked() == 5 && hud_style.untracked() == "pill", "reset defaults")
+  debug_assert(app_lang.untracked() == "zh" && !app_dark.untracked() && countdown_delay_secs.untracked() == 5 && hud_style.untracked() == "minimal", "reset defaults")
+  apply_settings_json("{\"hud_style\":\"pill\"}")
+  debug_assert(hud_style.untracked() == "minimal", "legacy pill migrates to minimal")
   apply_settings_json(encoded)
   debug_assert(app_lang.untracked() == "en" && countdown_delay_secs.untracked() == 3 && hud_style.untracked() == "pro", "roundtrip restored")
 
@@ -193,7 +198,7 @@ test "settings page and zh/en localization pass apple ui audit and roundtrip jso
 }
 
 test "vram budget estimation scales with frame gen, artcnn, beauty, and hdr" {
-  let base = default_profiles()[0]
+  let base = ScalingProfile::{ ..default_profiles()[0], fg_engine: "off" }
   let base_mb = estimate_profile_vram_mb(base, 3840, 2160, false)
   let fg2 = ScalingProfile::{ ..base, fg_engine: "auto_of", fg_mode: "fixed", fg_multiplier: 2, fg_flow_scale: 75 }
   let fg2_mb = estimate_profile_vram_mb(fg2, 3840, 2160, false)

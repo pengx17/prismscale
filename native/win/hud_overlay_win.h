@@ -23,12 +23,12 @@ using Microsoft::WRL::ComPtr;
 enum HudStyle : int {
   HUD_OFF = 0,
   HUD_MINIMAL = 1,
-  HUD_PILL = 2,
-  HUD_PRO = 3
+  HUD_DETAIL = 2,
+  HUD_PRO = 2
 };
 
 struct HudState {
-  int style = HUD_PILL;
+  int style = HUD_MINIMAL;
   int corner = 0; // 0 = top-left, 1 = top-right
   int cap_fps = 0;
   int out_fps = 0;
@@ -52,13 +52,10 @@ public:
     rt_.Reset();
     bmp_.Reset();
     tnum_.Reset();
-    fmt_big_.Reset();
-    fmt_sep_big_.Reset();
-    fmt_unit_.Reset();
-    fmt_num_.Reset();
+    fmt_min_.Reset();
     fmt_sep_.Reset();
+    fmt_det_.Reset();
     fmt_meta_.Reset();
-    fmt_tag_.Reset();
     fmt_toast_.Reset();
     dw_.Reset();
     d2d_.Reset();
@@ -87,21 +84,17 @@ public:
     if (FAILED(pD2D(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory), nullptr, (void **)d2d_.GetAddressOf()))) return false;
     if (FAILED(pDW(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), reinterpret_cast<IUnknown **>(dw_.GetAddressOf())))) return false;
 
-    const wchar_t *fam_disp = L"Segoe UI Variable Display";
     const wchar_t *fam_txt = L"Segoe UI Variable Text";
     auto mk_fmt = [&](const wchar_t *fam, DWRITE_FONT_WEIGHT w, float sz, ComPtr<IDWriteTextFormat> &out) {
       if (FAILED(dw_->CreateTextFormat(fam, nullptr, w, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, sz, L"en-us", &out))) {
         dw_->CreateTextFormat(L"Segoe UI", nullptr, w, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, sz, L"en-us", &out);
       }
     };
-    mk_fmt(fam_disp, DWRITE_FONT_WEIGHT_SEMI_BOLD, 24.0f, fmt_big_);
-    mk_fmt(fam_disp, DWRITE_FONT_WEIGHT_REGULAR, 18.0f, fmt_sep_big_);
-    mk_fmt(fam_txt, DWRITE_FONT_WEIGHT_SEMI_BOLD, 11.0f, fmt_unit_);
-    mk_fmt(fam_disp, DWRITE_FONT_WEIGHT_SEMI_BOLD, 18.5f, fmt_num_);
-    mk_fmt(fam_disp, DWRITE_FONT_WEIGHT_REGULAR, 14.5f, fmt_sep_);
-    mk_fmt(fam_txt, DWRITE_FONT_WEIGHT_MEDIUM, 12.5f, fmt_meta_);
-    mk_fmt(fam_txt, DWRITE_FONT_WEIGHT_SEMI_BOLD, 11.0f, fmt_tag_);
-    mk_fmt(fam_txt, DWRITE_FONT_WEIGHT_SEMI_BOLD, 13.5f, fmt_toast_);
+    mk_fmt(fam_txt, DWRITE_FONT_WEIGHT_SEMI_BOLD, 12.5f, fmt_min_);
+    mk_fmt(fam_txt, DWRITE_FONT_WEIGHT_REGULAR, 11.0f, fmt_sep_);
+    mk_fmt(fam_txt, DWRITE_FONT_WEIGHT_SEMI_BOLD, 11.5f, fmt_det_);
+    mk_fmt(fam_txt, DWRITE_FONT_WEIGHT_MEDIUM, 10.5f, fmt_meta_);
+    mk_fmt(fam_txt, DWRITE_FONT_WEIGHT_MEDIUM, 11.0f, fmt_toast_);
 
     dw_->CreateTypography(&tnum_);
     if (tnum_) {
@@ -109,7 +102,7 @@ public:
       tnum_->AddFontFeature(ff);
     }
 
-    ready = (fmt_big_ && fmt_num_ && fmt_meta_ && fmt_tag_);
+    ready = (fmt_min_ && fmt_sep_ && fmt_det_ && fmt_meta_ && fmt_toast_);
     return ready;
   }
 
@@ -127,39 +120,43 @@ public:
     out_x = 0; out_y = 0; out_w = 0; out_h = 0;
     if (!ready || !ctx) return false;
     bool has_toast = !st.toast.empty();
-    if (st.style == HUD_OFF && !has_toast) return false;
+    int eff_style = (st.style <= HUD_OFF) ? HUD_OFF : ((st.style >= HUD_DETAIL) ? HUD_DETAIL : HUD_MINIMAL);
+    if (eff_style == HUD_OFF && !has_toast) return false;
 
     float scale = (std::max)(1.0f, (std::min)(2.5f, (float)dst_h / 1080.0f));
     char key[256];
     snprintf(key, sizeof key, "%d|%d|%d|%d|%d|%.1f|%d|%d|%s|%s|%.2f",
-             st.style, st.corner, st.cap_fps, st.out_fps, st.fg_on ? 1 : 0,
+             eff_style, st.corner, st.cap_fps, st.out_fps, st.fg_on ? 1 : 0,
              st.frame_ms, st.dropped, st.is_vrr ? 1 : 0, st.badge.c_str(), st.toast.c_str(), scale);
 
     if (key != last_key_ || !tex || !srv) {
-      if (!render_bitmap(st, scale)) return false;
+      HudState norm = st;
+      norm.style = eff_style;
+      if (!render_bitmap(norm, scale)) return false;
       if (!upload_texture(ctx)) return false;
       last_key_ = key;
     }
 
-    uint32_t margin = (uint32_t)llround(16.0 * (double)scale);
+    uint32_t mx = (uint32_t)llround(10.0 * (double)scale);
+    uint32_t my = (uint32_t)llround(8.0 * (double)scale);
     out_w = drawn_w_;
     out_h = drawn_h_;
-    if (has_toast && st.style == HUD_OFF) {
-      out_x = (dst_w > out_w) ? (dst_w - out_w) / 2u : 0u;
-      out_y = margin;
+    if (has_toast && eff_style == HUD_OFF) {
+      out_x = (st.corner == 1 && dst_w > out_w + mx) ? (dst_w - out_w - mx) : mx;
+      out_y = my;
     } else if (st.corner == 1) {
-      out_x = (dst_w > out_w + margin) ? (dst_w - out_w - margin) : 0u;
-      out_y = margin;
+      out_x = (dst_w > out_w + mx) ? (dst_w - out_w - mx) : 0u;
+      out_y = my;
     } else {
-      out_x = margin;
-      out_y = margin;
+      out_x = mx;
+      out_y = my;
     }
     return (out_w > 0 && out_h > 0 && srv != nullptr);
   }
 
   bool render_preview_sheet(const std::wstring &out_png_path) {
     if (!ready) return false;
-    const uint32_t W = 1280u, H = 760u;
+    const uint32_t W = 1280u, H = 580u;
     ComPtr<IWICBitmap> bmp;
     if (FAILED(wic_->CreateBitmap(W, H, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad, &bmp))) return false;
     D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
@@ -173,53 +170,49 @@ public:
 
     rt->BeginDraw();
     ComPtr<ID2D1GradientStopCollection> gsc_d, gsc_l;
-    D2D1_GRADIENT_STOP sd[2] = { {0.0f, D2D1::ColorF(0.08f, 0.11f, 0.17f, 1.0f)}, {1.0f, D2D1::ColorF(0.18f, 0.12f, 0.22f, 1.0f)} };
-    D2D1_GRADIENT_STOP sl[2] = { {0.0f, D2D1::ColorF(0.92f, 0.95f, 0.98f, 1.0f)}, {1.0f, D2D1::ColorF(0.81f, 0.87f, 0.94f, 1.0f)} };
+    D2D1_GRADIENT_STOP sd[2] = { {0.0f, D2D1::ColorF(0.08f, 0.10f, 0.14f, 1.0f)}, {1.0f, D2D1::ColorF(0.15f, 0.12f, 0.19f, 1.0f)} };
+    D2D1_GRADIENT_STOP sl[2] = { {0.0f, D2D1::ColorF(0.94f, 0.96f, 0.99f, 1.0f)}, {1.0f, D2D1::ColorF(0.84f, 0.89f, 0.95f, 1.0f)} };
     rt->CreateGradientStopCollection(sd, 2, &gsc_d);
     rt->CreateGradientStopCollection(sl, 2, &gsc_l);
     ComPtr<ID2D1LinearGradientBrush> br_d, br_l;
-    rt->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(D2D1::Point2F(0, 0), D2D1::Point2F(320, 380)), gsc_d.Get(), &br_d);
-    rt->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(D2D1::Point2F(320, 0), D2D1::Point2F(640, 380)), gsc_l.Get(), &br_l);
-    rt->FillRectangle(D2D1::RectF(0, 0, 320, 380), br_d.Get());
-    rt->FillRectangle(D2D1::RectF(320, 0, 640, 380), br_l.Get());
+    rt->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(D2D1::Point2F(0, 0), D2D1::Point2F(320, 290)), gsc_d.Get(), &br_d);
+    rt->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(D2D1::Point2F(320, 0), D2D1::Point2F(640, 290)), gsc_l.Get(), &br_l);
+    rt->FillRectangle(D2D1::RectF(0, 0, 320, 290), br_d.Get());
+    rt->FillRectangle(D2D1::RectF(320, 0, 640, 290), br_l.Get());
 
     ComPtr<IDWriteTextFormat> fmt_lbl;
-    dw_->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 10.5f, L"zh-cn", &fmt_lbl);
+    dw_->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 10.0f, L"zh-cn", &fmt_lbl);
     ComPtr<ID2D1SolidColorBrush> br_ld, br_ll;
-    rt->CreateSolidColorBrush(D2D1::ColorF(0.72f, 0.78f, 0.86f, 0.88f), &br_ld);
-    rt->CreateSolidColorBrush(D2D1::ColorF(0.24f, 0.29f, 0.37f, 0.88f), &br_ll);
+    rt->CreateSolidColorBrush(D2D1::ColorF(0.70f, 0.76f, 0.84f, 0.86f), &br_ld);
+    rt->CreateSolidColorBrush(D2D1::ColorF(0.24f, 0.29f, 0.37f, 0.86f), &br_ll);
 
-    const wchar_t *labels[4] = {
-      L"旧版 V10（笨重白框 + 空半截 + 破坏 VRR）",
-      L"V11 · 极简无框 Minimal（柔焦暗影，无边框）",
-      L"V11 · 精致微透胶囊 Pill（默认，自适应紧贴）",
-      L"V11 · 专业诊断条 Pro（VRR / VSR / 耗时一目了然）"
+    const wchar_t *labels[3] = {
+      L"旧版 V11 胶囊 Pill（太大太抢眼，已移除）",
+      L"新版 V11.1 · 极简（默认 · 仅小号无框数字）",
+      L"新版 V11.1 · 详情（无框单行 · 含耗时与引擎）"
     };
-    float ys[4] = { 34.0f, 124.0f, 214.0f, 304.0f };
-    for (int i = 0; i < 4; i++) {
-      rt->DrawText(labels[i], (UINT32)wcslen(labels[i]), fmt_lbl.Get(), D2D1::RectF(20, ys[i] - 20, 314, ys[i] - 2), br_ld.Get());
-      rt->DrawText(labels[i], (UINT32)wcslen(labels[i]), fmt_lbl.Get(), D2D1::RectF(340, ys[i] - 20, 634, ys[i] - 2), br_ll.Get());
+    float ys[3] = { 34.0f, 130.0f, 212.0f };
+    for (int i = 0; i < 3; i++) {
+      rt->DrawText(labels[i], (UINT32)wcslen(labels[i]), fmt_lbl.Get(), D2D1::RectF(20, ys[i] - 18, 314, ys[i] - 2), br_ld.Get());
+      rt->DrawText(labels[i], (UINT32)wcslen(labels[i]), fmt_lbl.Get(), D2D1::RectF(340, ys[i] - 18, 634, ys[i] - 2), br_ll.Get());
     }
 
-    // Old HUD reference
-    auto draw_old = [&](float x, float y) {
+    auto draw_old_pill = [&](float x, float y) {
       ComPtr<IDWriteTextFormat> f1;
-      dw_->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 15.0f, L"en-us", &f1);
-      ComPtr<ID2D1SolidColorBrush> bg, bd, tx, gr, wbd;
-      rt->CreateSolidColorBrush(D2D1::ColorF(0.043f, 0.063f, 0.102f, 0.85f), &bg);
-      rt->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.25f), &bd);
-      rt->CreateSolidColorBrush(D2D1::ColorF(0.70f, 0.72f, 0.76f, 0.80f), &wbd);
-      rt->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f), &tx);
-      rt->CreateSolidColorBrush(D2D1::ColorF(0.133f, 0.773f, 0.369f, 1.0f), &gr);
-      rt->DrawRectangle(D2D1::RectF(x - 1, y - 1, x + 161, y + 33), wbd.Get(), 1.5f);
-      D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(D2D1::RectF(x, y, x + 160, y + 32), 8.0f, 8.0f);
+      dw_->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 18.0f, L"en-us", &f1);
+      ComPtr<ID2D1SolidColorBrush> bg, bd, tx, gr;
+      rt->CreateSolidColorBrush(D2D1::ColorF(0.055f, 0.067f, 0.086f, 0.64f), &bg);
+      rt->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.16f), &bd);
+      rt->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.95f), &tx);
+      rt->CreateSolidColorBrush(D2D1::ColorF(0.24f, 0.85f, 0.56f, 0.95f), &gr);
+      D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(D2D1::RectF(x, y, x + 122, y + 32), 16.0f, 16.0f);
       rt->FillRoundedRectangle(rr, bg.Get());
       rt->DrawRoundedRectangle(rr, bd.Get(), 1.0f);
-      rt->DrawText(L"60 / 120", 8, f1.Get(), D2D1::RectF(x + 10, y + 6, x + 90, y + 28), tx.Get());
-      rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x + 84, y + 16), 3.0f, 3.0f), gr.Get());
+      rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x + 15, y + 16), 3.0f, 3.0f), gr.Get());
+      rt->DrawText(L"60 → 120", 8, f1.Get(), D2D1::RectF(x + 25, y + 4, x + 116, y + 28), tx.Get());
     };
-    draw_old(20.0f, ys[0]);
-    draw_old(340.0f, ys[0]);
+    draw_old_pill(20.0f, ys[0]);
+    draw_old_pill(340.0f, ys[0]);
     rt->EndDraw();
 
     std::vector<uint8_t> canvas(W * H * 4);
@@ -238,7 +231,6 @@ public:
           uint8_t *d = &canvas[((size_t)dy * W + dx) * 4];
           float sa = (float)s[3] / 255.0f;
           float inv_a = 1.0f - sa;
-          // Premultiplied BGRA over opaque canvas
           d[0] = (uint8_t)(std::min)(255.0f, (float)s[0] + (float)d[0] * inv_a);
           d[1] = (uint8_t)(std::min)(255.0f, (float)s[1] + (float)d[1] * inv_a);
           d[2] = (uint8_t)(std::min)(255.0f, (float)s[2] + (float)d[2] * inv_a);
@@ -248,15 +240,12 @@ public:
     };
 
     HudState s1; s1.style = HUD_MINIMAL; s1.cap_fps = 60; s1.out_fps = 120; s1.fg_on = true;
-    HudState s2; s2.style = HUD_PILL;    s2.cap_fps = 60; s2.out_fps = 120; s2.fg_on = true;
-    HudState s3; s3.style = HUD_PRO;     s3.cap_fps = 60; s3.out_fps = 120; s3.fg_on = true; s3.frame_ms = 4.1; s3.is_vrr = true; s3.badge = "VRR · VSR";
+    HudState s2; s2.style = HUD_DETAIL;  s2.cap_fps = 60; s2.out_fps = 120; s2.fg_on = true; s2.frame_ms = 4.1; s2.is_vrr = true; s2.badge = "VSR";
 
-    composite_style(s1, 40, (int)(ys[1] * 2));
-    composite_style(s1, 680, (int)(ys[1] * 2));
-    composite_style(s2, 40, (int)(ys[2] * 2));
-    composite_style(s2, 680, (int)(ys[2] * 2));
-    composite_style(s3, 40, (int)(ys[3] * 2));
-    composite_style(s3, 680, (int)(ys[3] * 2));
+    composite_style(s1, 36, (int)(ys[1] * 2));
+    composite_style(s1, 676, (int)(ys[1] * 2));
+    composite_style(s2, 36, (int)(ys[2] * 2));
+    composite_style(s2, 676, (int)(ys[2] * 2));
 
     ComPtr<IWICStream> st;
     if (FAILED(wic_->CreateStream(&st)) || FAILED(st->InitializeFromFilename(out_png_path.c_str(), GENERIC_WRITE))) return false;
@@ -280,7 +269,7 @@ private:
   ComPtr<ID2D1Factory> d2d_;
   ComPtr<IDWriteFactory> dw_;
   ComPtr<IDWriteTypography> tnum_;
-  ComPtr<IDWriteTextFormat> fmt_big_, fmt_sep_big_, fmt_unit_, fmt_num_, fmt_sep_, fmt_meta_, fmt_tag_, fmt_toast_;
+  ComPtr<IDWriteTextFormat> fmt_min_, fmt_sep_, fmt_det_, fmt_meta_, fmt_toast_;
   ComPtr<IWICBitmap> bmp_;
   ComPtr<ID2D1RenderTarget> rt_;
   std::vector<uint8_t> pixels_;
@@ -288,7 +277,7 @@ private:
   std::string last_key_;
 
   void mk_layout(IDWriteTextFormat *f, const std::wstring &s, ComPtr<IDWriteTextLayout> &out, float &tw, float &th) {
-    dw_->CreateTextLayout(s.c_str(), (UINT32)s.size(), f, 800.0f, 100.0f, &out);
+    dw_->CreateTextLayout(s.c_str(), (UINT32)s.size(), f, 800.0f, 80.0f, &out);
     if (out && tnum_) {
       DWRITE_TEXT_RANGE r = { 0, (UINT32)s.size() };
       out->SetTypography(tnum_.Get(), r);
@@ -299,10 +288,9 @@ private:
     th = m.height;
   }
 
-  static void apply_soft_shadow(std::vector<uint8_t> &px, int w, int h, int rad, int off_y, float strength) {
+  static void apply_tight_shadow(std::vector<uint8_t> &px, int w, int h, int rad, int off_y, float strength) {
     std::vector<float> a0((size_t)w * h, 0.0f), a1((size_t)w * h, 0.0f);
     for (int i = 0; i < w * h; i++) a0[i] = (float)px[i * 4 + 3] / 255.0f;
-    // Two box blur passes approximate a smooth Gaussian shadow kernel.
     for (int pass = 0; pass < 2; pass++) {
       for (int y = 0; y < h; y++) {
         float sum = 0.0f;
@@ -340,7 +328,6 @@ private:
         uint8_t *p = &px[((size_t)y * w + x) * 4];
         float fg_a = (float)p[3] / 255.0f;
         float out_a = fg_a + sh_a * (1.0f - fg_a);
-        // Premultiplied black shadow behind premultiplied foreground leaves RGB untouched and increases alpha.
         p[3] = (uint8_t)(std::min)(255.0f, out_a * 255.0f + 0.5f);
       }
     }
@@ -348,7 +335,7 @@ private:
 
   bool ensure_canvas(uint32_t w, uint32_t h, float dpi) {
     w = (std::max)(64u, (w + 15u) & ~15u);
-    h = (std::max)(32u, (h + 7u) & ~7u);
+    h = (std::max)(24u, (h + 7u) & ~7u);
     if (!bmp_ || tex_w != w || tex_h != h) {
       rt_.Reset();
       bmp_.Reset();
@@ -373,171 +360,101 @@ private:
 
   bool render_bitmap(const HudState &st, float scale) {
     float dpi = 96.0f * scale;
-    wchar_t cap_buf[16], out_buf[16], ms_buf[32], drop_buf[32];
-    if (st.cap_fps > 0) swprintf(cap_buf, 16, L"%d", st.cap_fps); else wcscpy(cap_buf, L"—");
-    if (st.out_fps > 0) swprintf(out_buf, 16, L"%d", st.out_fps); else wcscpy(out_buf, L"—");
-    swprintf(ms_buf, 32, L"%.1f ms", st.frame_ms > 0.05 ? st.frame_ms : 0.0);
-    swprintf(drop_buf, 32, L"%d drop", st.dropped);
+    wchar_t cap_buf[16], out_buf[16], meta_buf[96], drop_buf[32];
+    if (st.cap_fps > 0) swprintf(cap_buf, 16, L"%d", st.cap_fps); else wcscpy(cap_buf, L"-");
+    if (st.out_fps > 0) swprintf(out_buf, 16, L"%d", st.out_fps); else wcscpy(out_buf, L"-");
+    std::wstring tag_w = to_wide(st.badge);
+    if (!tag_w.empty()) {
+      swprintf(meta_buf, 96, L" · %.1fms · %ls", st.frame_ms > 0.05 ? st.frame_ms : 0.0, tag_w.c_str());
+    } else {
+      swprintf(meta_buf, 96, L" · %.1fms", st.frame_ms > 0.05 ? st.frame_ms : 0.0);
+    }
+    swprintf(drop_buf, 32, L" · %d drop", st.dropped);
 
-    float logical_w = 180.0f, logical_h = 44.0f, hud_item_w = 180.0f;
+    float logical_w = 48.0f, logical_h = 22.0f, hud_item_w = 48.0f, hud_line_h = 20.0f;
     bool has_toast = !st.toast.empty();
     bool show_hud = (st.style != HUD_OFF);
 
-    ComPtr<IDWriteTextLayout> l_cap, l_sep, l_out, l_unit, l_tag, l_meta, l_drop, l_toast;
+    ComPtr<IDWriteTextLayout> l_cap, l_sep, l_out, l_meta, l_drop, l_toast;
     float w_cap = 0, h_cap = 0, w_sep = 0, h_sep = 0, w_out = 0, h_out = 0;
-    float w_unit = 0, h_unit = 0, w_tag = 0, h_tag = 0, w_meta = 0, h_meta = 0, w_drop = 0, h_drop = 0;
-    float w_toast = 0, h_toast = 0;
+    float w_meta = 0, h_meta = 0, w_drop = 0, h_drop = 0, w_toast = 0, h_toast = 0;
 
     if (show_hud) {
-      if (st.style == HUD_MINIMAL) {
-        mk_layout(fmt_big_.Get(), cap_buf, l_cap, w_cap, h_cap);
-        mk_layout(fmt_sep_big_.Get(), L"/", l_sep, w_sep, h_sep);
-        mk_layout(fmt_big_.Get(), out_buf, l_out, w_out, h_out);
-        mk_layout(fmt_unit_.Get(), L"FPS", l_unit, w_unit, h_unit);
-        hud_item_w = 16.0f + (st.fg_on ? (w_cap + 6.0f + w_sep + 6.0f) : 0.0f) + w_out + 6.0f + w_unit + 16.0f;
-        logical_w = hud_item_w;
-        logical_h = (std::max)(38.0f, h_out + 14.0f);
-      } else {
-        mk_layout(fmt_num_.Get(), cap_buf, l_cap, w_cap, h_cap);
-        mk_layout(fmt_sep_.Get(), L"→", l_sep, w_sep, h_sep);
-        mk_layout(fmt_num_.Get(), out_buf, l_out, w_out, h_out);
-        float cw = 6.0f + 8.0f + (st.fg_on ? (w_cap + 5.0f + w_sep + 5.0f) : 0.0f) + w_out;
-        if (!st.fg_on) {
-          mk_layout(fmt_unit_.Get(), L"FPS", l_unit, w_unit, h_unit);
-          cw += 5.0f + w_unit;
+      IDWriteTextFormat *f_num = (st.style == HUD_DETAIL) ? fmt_det_.Get() : fmt_min_.Get();
+      mk_layout(f_num, cap_buf, l_cap, w_cap, h_cap);
+      mk_layout(fmt_sep_.Get(), L"/", l_sep, w_sep, h_sep);
+      mk_layout(f_num, out_buf, l_out, w_out, h_out);
+      float cw = (st.fg_on ? (w_cap + 2.0f + w_sep + 2.0f) : 0.0f) + w_out;
+      if (st.style == HUD_DETAIL) {
+        mk_layout(fmt_meta_.Get(), meta_buf, l_meta, w_meta, h_meta);
+        cw += w_meta;
+        if (st.dropped > 0) {
+          mk_layout(fmt_meta_.Get(), drop_buf, l_drop, w_drop, h_drop);
+          cw += w_drop;
         }
-        if (st.style == HUD_PRO) {
-          std::wstring tb = to_wide(st.badge.empty() ? (st.is_vrr ? "VRR" : "VSync") : st.badge);
-          mk_layout(fmt_tag_.Get(), tb, l_tag, w_tag, h_tag);
-          mk_layout(fmt_meta_.Get(), ms_buf, l_meta, w_meta, h_meta);
-          cw += 10.0f + 1.0f + 10.0f + (w_tag + 12.0f) + 8.0f + w_meta;
-          if (st.dropped > 0) {
-            mk_layout(fmt_tag_.Get(), drop_buf, l_drop, w_drop, h_drop);
-            cw += 8.0f + (w_drop + 10.0f);
-          }
-        }
-        hud_item_w = 24.0f + cw;
-        logical_w = hud_item_w + 4.0f;
-        logical_h = 38.0f;
       }
+      hud_item_w = cw + 12.0f;
+      hud_line_h = (std::max)(18.0f, h_out + 6.0f);
+      logical_w = hud_item_w;
+      logical_h = hud_line_h;
     }
     if (has_toast) {
       mk_layout(fmt_toast_.Get(), to_wide(st.toast), l_toast, w_toast, h_toast);
-      logical_w = show_hud ? (std::max)(logical_w, w_toast + 32.0f) : (w_toast + 32.0f);
-      logical_h = show_hud ? (logical_h + 38.0f) : 38.0f;
+      float tw_full = w_toast + 12.0f;
+      logical_w = show_hud ? (std::max)(logical_w, tw_full) : tw_full;
+      logical_h = show_hud ? (hud_line_h + h_toast + 8.0f) : (h_toast + 8.0f);
     }
 
     uint32_t px_w = (uint32_t)ceilf(logical_w * scale);
     uint32_t px_h = (uint32_t)ceilf(logical_h * scale);
-    if (!ensure_canvas((std::max)(px_w, 320u), (std::max)(px_h, 48u), dpi)) return false;
+    if (!ensure_canvas((std::max)(px_w, 96u), (std::max)(px_h, 28u), dpi)) return false;
     drawn_w_ = (std::min)(tex_w, px_w);
     drawn_h_ = (std::min)(tex_h, px_h);
 
     rt_->BeginDraw();
     rt_->Clear(D2D1::ColorF(0, 0, 0, 0));
 
-    if (show_hud && st.style == HUD_MINIMAL) {
-      ComPtr<ID2D1SolidColorBrush> br_dim, br_sep, br_hi, br_unit;
-      rt_->CreateSolidColorBrush(D2D1::ColorF(0.92f, 0.95f, 1.0f, 0.80f), &br_dim);
-      rt_->CreateSolidColorBrush(D2D1::ColorF(0.78f, 0.84f, 0.92f, 0.58f), &br_sep);
-      rt_->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.98f), &br_hi);
-      rt_->CreateSolidColorBrush(D2D1::ColorF(0.88f, 0.92f, 0.98f, 0.72f), &br_unit);
-      float cx = (st.corner == 1) ? (logical_w - hud_item_w + 10.0f) : 10.0f;
-      float cy = 4.0f;
+    ComPtr<ID2D1SolidColorBrush> br_dim, br_sep, br_hi, br_meta, br_warn, br_toast;
+    rt_->CreateSolidColorBrush(D2D1::ColorF(0.95f, 0.97f, 1.0f, 0.58f), &br_dim);
+    rt_->CreateSolidColorBrush(D2D1::ColorF(0.90f, 0.94f, 1.0f, 0.36f), &br_sep);
+    rt_->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.86f), &br_hi);
+    rt_->CreateSolidColorBrush(D2D1::ColorF(0.92f, 0.95f, 1.0f, 0.62f), &br_meta);
+    rt_->CreateSolidColorBrush(D2D1::ColorF(1.0f, 0.80f, 0.36f, 0.88f), &br_warn);
+    rt_->CreateSolidColorBrush(D2D1::ColorF(0.96f, 0.98f, 1.0f, 0.82f), &br_toast);
+
+    if (show_hud) {
+      float cx = (st.corner == 1) ? (logical_w - hud_item_w + 6.0f) : 6.0f;
+      float cy = 3.0f;
       if (st.fg_on) {
         rt_->DrawTextLayout(D2D1::Point2F(cx, cy), l_cap.Get(), br_dim.Get());
-        cx += w_cap + 6.0f;
-        rt_->DrawTextLayout(D2D1::Point2F(cx, cy + (h_cap - h_sep) * 0.52f), l_sep.Get(), br_sep.Get());
-        cx += w_sep + 6.0f;
+        cx += w_cap + 2.0f;
+        rt_->DrawTextLayout(D2D1::Point2F(cx, cy + (h_cap - h_sep) * 0.55f), l_sep.Get(), br_sep.Get());
+        cx += w_sep + 2.0f;
       }
       rt_->DrawTextLayout(D2D1::Point2F(cx, cy), l_out.Get(), br_hi.Get());
-      cx += w_out + 6.0f;
-      rt_->DrawTextLayout(D2D1::Point2F(cx, cy + h_out - h_unit - 3.5f), l_unit.Get(), br_unit.Get());
-    } else if (show_hud) {
-      ComPtr<ID2D1SolidColorBrush> br_bg, br_edge, br_dot, br_dim, br_sep, br_hi, br_unit, br_div, br_tag_bg, br_tag_fg, br_meta, br_dr_bg, br_dr_fg;
-      rt_->CreateSolidColorBrush(D2D1::ColorF(0.055f, 0.067f, 0.086f, 0.64f), &br_bg);
-      rt_->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.14f), &br_edge);
-      rt_->CreateSolidColorBrush(D2D1::ColorF(0.24f, 0.85f, 0.56f, 0.95f), &br_dot);
-      rt_->CreateSolidColorBrush(D2D1::ColorF(0.84f, 0.89f, 0.95f, 0.80f), &br_dim);
-      rt_->CreateSolidColorBrush(D2D1::ColorF(0.58f, 0.65f, 0.75f, 0.74f), &br_sep);
-      rt_->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.98f), &br_hi);
-      rt_->CreateSolidColorBrush(D2D1::ColorF(0.82f, 0.87f, 0.94f, 0.70f), &br_unit);
-      rt_->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.16f), &br_div);
-      rt_->CreateSolidColorBrush(D2D1::ColorF(0.22f, 0.68f, 0.98f, 0.24f), &br_tag_bg);
-      rt_->CreateSolidColorBrush(D2D1::ColorF(0.56f, 0.86f, 1.0f, 0.98f), &br_tag_fg);
-      rt_->CreateSolidColorBrush(D2D1::ColorF(0.86f, 0.90f, 0.95f, 0.84f), &br_meta);
-      rt_->CreateSolidColorBrush(D2D1::ColorF(0.95f, 0.64f, 0.14f, 0.24f), &br_dr_bg);
-      rt_->CreateSolidColorBrush(D2D1::ColorF(0.98f, 0.78f, 0.34f, 0.98f), &br_dr_fg);
-
-      float ph = 32.0f, py = 2.0f;
-      float pw = hud_item_w;
-      float px0 = (st.corner == 1) ? (logical_w - pw - 2.0f) : 2.0f;
-      D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(D2D1::RectF(px0, py, px0 + pw, py + ph), ph * 0.5f, ph * 0.5f);
-      rt_->FillRoundedRectangle(rr, br_bg.Get());
-      rt_->DrawRoundedRectangle(rr, br_edge.Get(), 1.0f);
-
-      float cx = px0 + 12.0f;
-      rt_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx + 3.0f, py + ph * 0.5f), 3.0f, 3.0f), br_dot.Get());
-      cx += 6.0f + 8.0f;
-      if (st.fg_on) {
-        rt_->DrawTextLayout(D2D1::Point2F(cx, py + (ph - h_cap) * 0.5f - 0.5f), l_cap.Get(), br_dim.Get());
-        cx += w_cap + 5.0f;
-        rt_->DrawTextLayout(D2D1::Point2F(cx, py + (ph - h_sep) * 0.5f), l_sep.Get(), br_sep.Get());
-        cx += w_sep + 5.0f;
-      }
-      rt_->DrawTextLayout(D2D1::Point2F(cx, py + (ph - h_out) * 0.5f - 0.5f), l_out.Get(), br_hi.Get());
       cx += w_out;
-      if (!st.fg_on && l_unit) {
-        cx += 5.0f;
-        rt_->DrawTextLayout(D2D1::Point2F(cx, py + (ph - h_unit) * 0.5f + 1.5f), l_unit.Get(), br_unit.Get());
-        cx += w_unit;
-      }
-      if (st.style == HUD_PRO && l_tag && l_meta) {
-        cx += 10.0f;
-        rt_->DrawLine(D2D1::Point2F(cx, py + 8.0f), D2D1::Point2F(cx, py + ph - 8.0f), br_div.Get(), 1.0f);
-        cx += 11.0f;
-        float tw_p = w_tag + 12.0f;
-        D2D1_ROUNDED_RECT tr = D2D1::RoundedRect(D2D1::RectF(cx, py + 6.0f, cx + tw_p, py + ph - 6.0f), 5.0f, 5.0f);
-        rt_->FillRoundedRectangle(tr, br_tag_bg.Get());
-        rt_->DrawTextLayout(D2D1::Point2F(cx + 6.0f, py + (ph - h_tag) * 0.5f - 0.5f), l_tag.Get(), br_tag_fg.Get());
-        cx += tw_p + 8.0f;
-        rt_->DrawTextLayout(D2D1::Point2F(cx, py + (ph - h_meta) * 0.5f - 0.5f), l_meta.Get(), br_meta.Get());
+      if (st.style == HUD_DETAIL && l_meta) {
+        rt_->DrawTextLayout(D2D1::Point2F(cx, cy + (h_out - h_meta) * 0.55f), l_meta.Get(), br_meta.Get());
         cx += w_meta;
         if (st.dropped > 0 && l_drop) {
-          cx += 8.0f;
-          float dw_p = w_drop + 10.0f;
-          D2D1_ROUNDED_RECT dr = D2D1::RoundedRect(D2D1::RectF(cx, py + 6.0f, cx + dw_p, py + ph - 6.0f), 5.0f, 5.0f);
-          rt_->FillRoundedRectangle(dr, br_dr_bg.Get());
-          rt_->DrawTextLayout(D2D1::Point2F(cx + 5.0f, py + (ph - h_drop) * 0.5f - 0.5f), l_drop.Get(), br_dr_fg.Get());
+          rt_->DrawTextLayout(D2D1::Point2F(cx, cy + (h_out - h_drop) * 0.55f), l_drop.Get(), br_warn.Get());
         }
       }
     }
 
     if (has_toast && l_toast) {
-      ComPtr<ID2D1SolidColorBrush> br_tbg, br_tedge, br_ttxt;
-      rt_->CreateSolidColorBrush(D2D1::ColorF(0.06f, 0.08f, 0.12f, 0.78f), &br_tbg);
-      rt_->CreateSolidColorBrush(D2D1::ColorF(0.38f, 0.78f, 1.0f, 0.42f), &br_tedge);
-      rt_->CreateSolidColorBrush(D2D1::ColorF(0.96f, 0.98f, 1.0f, 0.98f), &br_ttxt);
-      float ty = show_hud ? 42.0f : 2.0f;
-      float th = 30.0f;
-      float tw = w_toast + 24.0f;
-      float tx0 = (st.corner == 1 && show_hud) ? (logical_w - tw - 2.0f) : 2.0f;
-      D2D1_ROUNDED_RECT tr = D2D1::RoundedRect(D2D1::RectF(tx0, ty, tx0 + tw, ty + th), 8.0f, 8.0f);
-      rt_->FillRoundedRectangle(tr, br_tbg.Get());
-      rt_->DrawRoundedRectangle(tr, br_tedge.Get(), 1.0f);
-      rt_->DrawTextLayout(D2D1::Point2F(tx0 + 12.0f, ty + (th - h_toast) * 0.5f - 0.5f), l_toast.Get(), br_ttxt.Get());
+      float ty = show_hud ? (hud_line_h + 1.0f) : 3.0f;
+      float tx = (st.corner == 1) ? (logical_w - w_toast - 6.0f) : 6.0f;
+      rt_->DrawTextLayout(D2D1::Point2F(tx, ty), l_toast.Get(), br_toast.Get());
     }
 
     if (FAILED(rt_->EndDraw())) return false;
 
     WICRect wrc = { 0, 0, (INT)tex_w, (INT)tex_h };
     if (FAILED(bmp_->CopyPixels(&wrc, tex_w * 4, (UINT)pixels_.size(), pixels_.data()))) return false;
-    if (show_hud && st.style == HUD_MINIMAL) {
-      int rad = (std::max)(2, (int)llround(2.6 * (double)scale));
-      int oy = (std::max)(1, (int)llround(1.4 * (double)scale));
-      int sh_h = has_toast ? (std::min)((int)tex_h, (int)llround(40.0 * (double)scale)) : (int)tex_h;
-      apply_soft_shadow(pixels_, (int)tex_w, sh_h, rad, oy, 0.85f);
-    }
+    int rad = (std::max)(1, (int)llround(1.1 * (double)scale));
+    int oy = (std::max)(1, (int)llround(0.8 * (double)scale));
+    apply_tight_shadow(pixels_, (int)tex_w, (int)drawn_h_, rad, oy, 0.85f);
     return true;
   }
 

@@ -520,11 +520,12 @@ fn handle_native_message(payload : String) -> Unit {
       ps_invalidate(0)
     }
     "hud_style" => {
-      let st = jstr(o, "style", "pill")
+      let st = jstr(o, "style", "minimal")
       if st == "off" {
         update_selected_profile(fn(p) { ScalingProfile::{ ..p, draw_hud: false } })
       } else {
-        hud_style.set(st)
+        let norm = hud_style_of_code(hud_style_code(st))
+        hud_style.set(norm)
         persist_settings()
         update_selected_profile(fn(p) { ScalingProfile::{ ..p, draw_hud: true } })
       }
