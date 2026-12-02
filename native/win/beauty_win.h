@@ -512,8 +512,7 @@ public:
       edir + L"\\onnxruntime.dll",
       adir + L"\\onnxruntime.dll",
       edir + L"\\..\\..\\..\\beauty_deps\\bin\\onnxruntime.dll",
-      L"..\\beauty_deps\\bin\\onnxruntime.dll",
-      L"C:\\Users\\pengx\\AppData\\Local\\PrismScale\\onnxruntime.dll"
+      L"..\\beauty_deps\\bin\\onnxruntime.dll"
     };
     std::wstring dll_path;
     for (const auto &c : dll_cands) {
@@ -559,8 +558,7 @@ public:
       edir + L"\\models",
       adir + L"\\models",
       edir + L"\\..\\..\\..\\beauty_deps\\models",
-      L"..\\beauty_deps\\models",
-      L"C:\\Users\\pengx\\AppData\\Local\\PrismScale\\models"
+      L"..\\beauty_deps\\models"
     };
     std::wstring det_path, lm_path;
     for (const auto &d : model_dirs) {

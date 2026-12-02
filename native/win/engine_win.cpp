@@ -7546,8 +7546,7 @@ struct BeautyPreviewCache {
       adir + L"\\assets\\asian_portrait.jpg",
       adir + L"\\assets\\asian_portrait.png",
       edir + L"\\..\\..\\assets\\asian_portrait.jpg",
-      L"assets\\asian_portrait.jpg",
-      L"C:\\Users\\pengx\\AppData\\Local\\PrismScale\\assets\\asian_portrait.jpg"
+      L"assets\\asian_portrait.jpg"
     };
     for (const auto &wp : cands) {
       if (ps_beauty::FaceTrackerDml::file_exists_w(wp)) {
