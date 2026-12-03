@@ -12,9 +12,13 @@ namespace ps_vsr {
 
 using Microsoft::WRL::ComPtr;
 
-// NVIDIA D3D11 Video Processor PPE extension (method 0x2 = RTX VSR, 0x4 = RTX TrueHDR).
 static const GUID kNvidiaPpeGuid = {
   0xd43ce1b3, 0x1f4b, 0x48ac, { 0xba, 0xee, 0xc3, 0xc2, 0x53, 0x75, 0xe6, 0xf7 }
+};
+
+// Chromium NVIDIA TrueHDR extension GUID (v4, method 3); PPE method 0x4 is a no-op on newer drivers.
+static const GUID kNvidiaTrueHdrGuid = {
+  0xfdd62bb4, 0x620b, 0x4fd7, { 0x9a, 0xb3, 0x1e, 0x59, 0xd0, 0xd5, 0x44, 0xb3 }
 };
 
 struct NvPpeStreamExt {
@@ -105,8 +109,8 @@ public:
       vsr_active = SUCCEEDED(vctx_->VideoProcessorSetStreamExtension(vp_.Get(), 0, &kNvidiaPpeGuid, sizeof(ext), &ext));
     }
     if (want_truehdr && out_fmt == DXGI_FORMAT_R16G16B16A16_FLOAT) {
-      NvPpeStreamExt ext = { 0x1u, 0x4u, 1u };
-      truehdr_active = SUCCEEDED(vctx_->VideoProcessorSetStreamExtension(vp_.Get(), 0, &kNvidiaPpeGuid, sizeof(ext), &ext));
+      NvPpeStreamExt ext = { 0x4u, 0x3u, 1u };
+      truehdr_active = SUCCEEDED(vctx_->VideoProcessorSetStreamExtension(vp_.Get(), 0, &kNvidiaTrueHdrGuid, sizeof(ext), &ext));
     }
     if ((want_vsr && !vsr_active) && (want_truehdr && !truehdr_active)) {
       vp_.Reset();

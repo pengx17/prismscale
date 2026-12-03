@@ -601,7 +601,7 @@ public:
     auto make_session = [&](const std::wstring &mpath, OrtSession **out_sess, bool &used_dml) -> bool {
       OrtSessionOptions *opts = nullptr;
       if (!check(api->CreateSessionOptions(&opts), "CreateSessionOptions")) return false;
-      api->SetIntraOpNumThreads(opts, allow_dml ? 2 : 4);
+      api->SetIntraOpNumThreads(opts, 2);
       api->SetInterOpNumThreads(opts, 1);
       api->SetSessionGraphOptimizationLevel(opts, ORT_ENABLE_ALL);
       api->SetSessionExecutionMode(opts, ORT_SEQUENTIAL);
@@ -634,7 +634,7 @@ public:
         api->ReleaseSessionOptions(opts);
         used_dml = false;
         if (!check(api->CreateSessionOptions(&opts), "CreateSessionOptionsFallback")) return false;
-        api->SetIntraOpNumThreads(opts, 4);
+        api->SetIntraOpNumThreads(opts, 2);
         api->SetSessionGraphOptimizationLevel(opts, ORT_ENABLE_ALL);
         api->EnableMemPattern(opts);
         cs = api->CreateSession(env, mpath.c_str(), opts, out_sess);
@@ -673,7 +673,8 @@ public:
     };
 
     double t0 = now_ms();
-    bool need_discovery = force_discovery || prev_rois.empty() || ((frame_counter % 16u) == 0u);
+    bool full_disc = force_discovery || (prev_rois.empty() && frame_counter < 2u);
+    bool need_discovery = full_disc || prev_rois.empty() || ((frame_counter % 30u) == 0u);
     std::vector<LmRoi> work_rois;
     work_rois.reserve(kMaxFaces);
 
@@ -812,13 +813,39 @@ public:
       std::vector<DetCand> cands;
       run_det_roi(vx0, vy0, vw, vh, 0.44f, cands);
       if (vw > vh * 1.12f) {
-        run_det_roi(vx0, vy0, vw * 0.56f, vh * 0.86f, 0.44f, cands);
-        run_det_roi(vx0 + vw * 0.44f, vy0, vw * 0.56f, vh * 0.86f, 0.44f, cands);
-        run_det_roi(vx0 + vw * 0.22f, vy0, vw * 0.56f, vh * 0.86f, 0.44f, cands);
-        if (vw > vh * 1.45f) {
-          run_det_roi(vx0 + vw * 0.00f, vy0, vw * 0.42f, vh * 0.72f, 0.42f, cands);
-          run_det_roi(vx0 + vw * 0.29f, vy0, vw * 0.42f, vh * 0.72f, 0.42f, cands);
-          run_det_roi(vx0 + vw * 0.58f, vy0, vw * 0.42f, vh * 0.72f, 0.42f, cands);
+        if (full_disc) {
+          run_det_roi(vx0, vy0, vw * 0.56f, vh * 0.86f, 0.44f, cands);
+          run_det_roi(vx0 + vw * 0.44f, vy0, vw * 0.56f, vh * 0.86f, 0.44f, cands);
+          run_det_roi(vx0 + vw * 0.22f, vy0, vw * 0.56f, vh * 0.86f, 0.44f, cands);
+          if (vw > vh * 1.45f) {
+            run_det_roi(vx0 + vw * 0.00f, vy0, vw * 0.42f, vh * 0.72f, 0.42f, cands);
+            run_det_roi(vx0 + vw * 0.29f, vy0, vw * 0.42f, vh * 0.72f, 0.42f, cands);
+            run_det_roi(vx0 + vw * 0.58f, vy0, vw * 0.42f, vh * 0.72f, 0.42f, cands);
+          }
+        } else if (prev_rois.empty()) {
+          if (cands.empty()) {
+            if ((frame_counter & 1u) == 0u || vw <= vh * 1.45f) {
+              run_det_roi(vx0, vy0, vw * 0.56f, vh * 0.86f, 0.44f, cands);
+              run_det_roi(vx0 + vw * 0.44f, vy0, vw * 0.56f, vh * 0.86f, 0.44f, cands);
+              run_det_roi(vx0 + vw * 0.22f, vy0, vw * 0.56f, vh * 0.86f, 0.44f, cands);
+            } else {
+              run_det_roi(vx0 + vw * 0.00f, vy0, vw * 0.42f, vh * 0.72f, 0.42f, cands);
+              run_det_roi(vx0 + vw * 0.29f, vy0, vw * 0.42f, vh * 0.72f, 0.42f, cands);
+              run_det_roi(vx0 + vw * 0.58f, vy0, vw * 0.42f, vh * 0.72f, 0.42f, cands);
+            }
+          }
+        } else {
+          uint32_t phase = (frame_counter / 30u) % 3u;
+          if (phase == 0u) {
+            run_det_roi(vx0, vy0, vw * 0.56f, vh * 0.86f, 0.44f, cands);
+            run_det_roi(vx0 + vw * 0.44f, vy0, vw * 0.56f, vh * 0.86f, 0.44f, cands);
+          } else if (phase == 1u) {
+            run_det_roi(vx0 + vw * 0.22f, vy0, vw * 0.56f, vh * 0.86f, 0.44f, cands);
+            if (vw > vh * 1.45f) run_det_roi(vx0 + vw * 0.00f, vy0, vw * 0.42f, vh * 0.72f, 0.42f, cands);
+          } else if (vw > vh * 1.45f) {
+            run_det_roi(vx0 + vw * 0.29f, vy0, vw * 0.42f, vh * 0.72f, 0.42f, cands);
+            run_det_roi(vx0 + vw * 0.58f, vy0, vw * 0.42f, vh * 0.72f, 0.42f, cands);
+          }
         }
       } else if (cands.empty()) {
         run_det_roi(vx0 + vw * 0.20f, vy0, vw * 0.60f, vh * 0.72f, 0.46f, cands);
@@ -1200,9 +1227,15 @@ cbuffer BeautyCB : register(b0) {
 Texture2D<float4> srcTex : register(t0);
 Texture2D<float4> lowTex : register(t1);
 Texture2D<float4> maskTex : register(t2);
+Texture2D<float4> zoneTex : register(t3);
+Texture2D<float4> auxTex : register(t4);
+Texture2D<float2> warpTex : register(t5);
 SamplerState linSamp : register(s0);
 RWTexture2D<float4> out0 : register(u0);
 RWTexture2D<float4> out1 : register(u1);
+RWTexture2D<float4> out2 : register(u2);
+RWTexture2D<float4> out3 : register(u3);
+RWTexture2D<float2> outWarp : register(u4);
 
 float3 to_sdr(float3 c) {
   if (hdr_scale <= 1.001) return saturate(c);
@@ -1339,18 +1372,35 @@ void CSBeautyDown(uint3 id : SV_DispatchThreadID) {
 }
 
 [numthreads(16, 16, 1)]
+void CSBeautyHalfSdr(uint3 id : SV_DispatchThreadID) {
+  if (id.x >= hroi_w || id.y >= hroi_h) return;
+  uint2 pix = uint2(hroi_x + id.x, hroi_y + id.y);
+  if (pix.x >= half_w || pix.y >= half_h) return;
+  float2 uv = (float2(pix) + 0.5) / float2(half_w, half_h);
+  out0[pix] = float4(to_sdr(srcTex.SampleLevel(linSamp, uv, 0).rgb), 1.0);
+}
+
+[numthreads(16, 16, 1)]
 void CSBeautyMaskAndLowH(uint3 id : SV_DispatchThreadID) {
   if (id.x >= hroi_w || id.y >= hroi_h) return;
   uint2 pix = uint2(hroi_x + id.x, hroi_y + id.y);
   if (pix.x >= half_w || pix.y >= half_h) return;
   float2 inv_hsz = 1.0 / float2(half_w, half_h);
   float2 uv = (float2(pix) + 0.5) * inv_hsz;
-  float3 c0 = to_sdr(srcTex.SampleLevel(linSamp, uv, 0).rgb);
+  float3 c0 = srcTex.Load(int3(pix, 0)).rgb;
 
   float skin_m = 0.0;
   float dark_m = 0.0;
   float iris_m = 0.0;
   float mouth_m = 0.0;
+  float naso_m = 0.0;
+  float aegyo_m = 0.0;
+  float hi_contour_m = 0.0;
+  float sh_contour_m = 0.0;
+  float blush_m = 0.0;
+  float tzone_m = 0.0;
+  float feat_m = 0.0;
+  float active_fsz = 0.25;
   float step_px = 1.4;
 
   [loop]
@@ -1362,6 +1412,8 @@ void CSBeautyMaskAndLowH(uint3 id : SV_DispatchThreadID) {
     float asp = f.axis_and_scale.z;
     float2 ax = f.axis_and_scale.xy;
     float2 fc = f.active_and_center.yz;
+    float face_w = f.axis_and_scale.w;
+    active_fsz = fsz;
 
     float sd = oval_sdf(f, uv);
     float feather = max(0.008, fsz * 0.075);
@@ -1405,6 +1457,16 @@ void CSBeautyMaskAndLowH(uint3 id : SV_DispatchThreadID) {
       step_px = clamp(fsz * float(half_h) * 0.0062, 1.0, 3.8);
     }
 
+    float eye_feat = max(1.0 - smoothstep(0.85, 1.45, de_l), 1.0 - smoothstep(0.85, 1.45, de_r));
+    float brow_feat = max(1.0 - smoothstep(0.65, 1.18, db_l), 1.0 - smoothstep(0.65, 1.18, db_r));
+    feat_m = max(feat_m, max(eye_feat, brow_feat * 0.85));
+
+    float dal = ellipse_dist(uv, f.aegyo_l, ax, asp);
+    float dar = ellipse_dist(uv, f.aegyo_r, ax, asp);
+    float am = max(1.0 - smoothstep(0.30, 1.05, dal), 1.0 - smoothstep(0.30, 1.05, dar));
+    am *= smoothstep(0.88, 1.16, min(de_l, de_r));
+    aegyo_m = max(aegyo_m, am);
+
     if (in_face > 0.002) {
       float ddk_l = ellipse_dist(uv, f.dark_l, ax, asp);
       float ddk_r = ellipse_dist(uv, f.dark_r, ax, asp);
@@ -1422,6 +1484,47 @@ void CSBeautyMaskAndLowH(uint3 id : SV_DispatchThreadID) {
       float teeth = in_mouth * smoothstep(0.36, 0.60, dot(c0, float3(0.33, 0.34, 0.33))) * (1.0 - smoothstep(0.06, 0.16, c0.r - c0.b));
       mouth_m = max(mouth_m, teeth);
     }
+
+    if (sm > 0.01) {
+      float dnl = ellipse_dist(uv, f.naso_l, ax, asp);
+      float dnr = ellipse_dist(uv, f.naso_r, ax, asp);
+      float nm = max(1.0 - smoothstep(0.32, 1.12, dnl), 1.0 - smoothstep(0.32, 1.12, dnr));
+      naso_m = max(naso_m, nm * sm);
+
+      float2 nb0 = f.nose_bridge.xy;
+      float2 nb1 = f.nose_bridge.zw;
+      float2 nvec = float2((nb1.x - nb0.x) * asp, nb1.y - nb0.y);
+      float nlen = max(length(nvec), 1e-4);
+      float2 ndir = nvec / nlen;
+      float2 nperp = float2(-ndir.y, ndir.x);
+      float2 np = float2((uv.x - nb0.x) * asp, uv.y - nb0.y);
+      float nt = dot(np, ndir) / nlen;
+      float nlat = dot(np, nperp) / max(face_w, 0.02);
+      float nb_gate = smoothstep(-0.08, 0.14, nt) * (1.0 - smoothstep(0.86, 1.10, nt));
+      float hi_nose = exp(-(nlat * nlat) / (0.044 * 0.044)) * nb_gate;
+      float sh_n_l = exp(-((nlat - 0.090) * (nlat - 0.090)) / (0.040 * 0.040));
+      float sh_n_r = exp(-((nlat + 0.090) * (nlat + 0.090)) / (0.040 * 0.040));
+      float sh_nose = (sh_n_l + sh_n_r) * smoothstep(0.02, 0.24, nt) * (1.0 - smoothstep(0.74, 0.96, nt));
+
+      float dfh = ellipse_dist(uv, f.forehead_hi, ax, asp);
+      float hi_fh = 1.0 - smoothstep(0.18, 1.0, dfh);
+      float dck_l = ellipse_dist(uv, f.cheek_l_hi, ax, asp);
+      float dck_r = ellipse_dist(uv, f.cheek_r_hi, ax, asp);
+      float hi_ck = max(1.0 - smoothstep(0.20, 1.0, dck_l), 1.0 - smoothstep(0.20, 1.0, dck_r));
+
+      hi_contour_m = max(hi_contour_m, saturate(hi_nose + hi_fh * 0.42 + hi_ck * 0.50) * sm);
+      tzone_m = max(tzone_m, saturate(hi_nose + hi_fh) * sm);
+
+      float2 dfc = float2((uv.x - fc.x) * asp, uv.y - fc.y);
+      float jaw_side = smoothstep(0.28 * face_w, 0.48 * face_w, abs(dot(dfc, ax))) *
+                       smoothstep(fc.y + fsz * 0.04, fc.y + fsz * 0.24, uv.y) *
+                       (1.0 - smoothstep(fc.y + fsz * 0.42, fc.y + fsz * 0.56, uv.y));
+      sh_contour_m = max(sh_contour_m, saturate(sh_nose * 0.85 + jaw_side * 0.50) * sm);
+
+      float bl_l = 1.0 - smoothstep(0.18, 1.18, dck_l);
+      float bl_r = 1.0 - smoothstep(0.18, 1.18, dck_r);
+      blush_m = max(blush_m, max(bl_l, bl_r) * sm);
+    }
   }
 
   float3 low_c = c0;
@@ -1437,8 +1540,10 @@ void CSBeautyMaskAndLowH(uint3 id : SV_DispatchThreadID) {
     [unroll]
     for (int k = 1; k <= 6; k++) {
       float dx = float(k) * step_px * inv_hsz.x;
-      float3 s1 = to_sdr(srcTex.SampleLevel(linSamp, uv + float2( dx, 0.0), 0).rgb);
-      float3 s2 = to_sdr(srcTex.SampleLevel(linSamp, uv + float2(-dx, 0.0), 0).rgb);
+      float2 uv1 = float2(clamp(uv.x + dx, hroi_uv.x, hroi_uv.z), uv.y);
+      float2 uv2 = float2(clamp(uv.x - dx, hroi_uv.x, hroi_uv.z), uv.y);
+      float3 s1 = srcTex.SampleLevel(linSamp, uv1, 0).rgb;
+      float3 s2 = srcTex.SampleLevel(linSamp, uv2, 0).rgb;
       float3 d1 = s1 - c0;
       float3 d2 = s2 - c0;
       float clean1 = 1.0 + blemish_amt * smoothstep(0.015, 0.09, (c0_red - (s1.r - s1.g)) + max(0.0, dot(s1, float3(0.299, 0.587, 0.114)) - c0_y) * 0.8) * 1.4;
@@ -1453,6 +1558,8 @@ void CSBeautyMaskAndLowH(uint3 id : SV_DispatchThreadID) {
 
   out0[pix] = float4(low_c, step_px * 0.20);
   out1[pix] = float4(skin_m, dark_m, iris_m, mouth_m);
+  out2[pix] = float4(naso_m, aegyo_m, hi_contour_m, sh_contour_m);
+  out3[pix] = float4(blush_m, tzone_m, feat_m, saturate(active_fsz));
 }
 
 [numthreads(16, 16, 1)]
@@ -1510,116 +1617,60 @@ void CSBeautyRetouch(uint3 id : SV_DispatchThreadID) {
   float3 orig = orig4.rgb;
   float2 huv = clamp(uv, hroi_uv.xy, hroi_uv.zw);
   float4 m = maskTex.SampleLevel(linSamp, huv, 0);
+  float4 z = zoneTex.SampleLevel(linSamp, huv, 0);
+  float4 a = auxTex.SampleLevel(linSamp, huv, 0);
   float skin_m = m.x;
   float dark_m = m.y;
   float iris_m = m.z;
   float teeth_m = m.w;
+  float naso_m = z.x;
+  float aegyo_m = z.y;
+  float hi_contour_m = z.z;
+  float sh_contour_m = z.w;
+  float blush_m = a.x;
+  float tzone_m = a.y;
+  float feat_m = a.z;
+  float active_fsz = max(a.w, 0.04);
 
-  float naso_m = 0.0;
-  float aegyo_m = 0.0;
   float lip_m = 0.0;
   float lip_core_m = 0.0;
   float lip_sheen_m = 0.0;
-  float hi_contour_m = 0.0;
-  float sh_contour_m = 0.0;
-  float blush_m = 0.0;
-  float feat_m = 0.0;
-  float tzone_m = 0.0;
-  float active_fsz = 0.25;
-  bool any_hit = false;
-
-  [loop]
-  for (uint fi = 0; fi < face_count; fi++) {
-    FaceData f = faces[fi];
-    if (f.active_and_center.x < 0.5) continue;
-    if (uv.x < f.aabb.x || uv.x > f.aabb.z || uv.y < f.aabb.y || uv.y > f.aabb.w) continue;
-    any_hit = true;
-    float fsz = f.active_and_center.w;
-    float asp = f.axis_and_scale.z;
-    float2 ax = f.axis_and_scale.xy;
-    float2 fc = f.active_and_center.yz;
-    float face_w = f.axis_and_scale.w;
-    active_fsz = fsz;
-
-    float dnl = ellipse_dist(uv, f.naso_l, ax, asp);
-    float dnr = ellipse_dist(uv, f.naso_r, ax, asp);
-    float nm = max(1.0 - smoothstep(0.32, 1.12, dnl), 1.0 - smoothstep(0.32, 1.12, dnr));
-    naso_m = max(naso_m, nm * skin_m);
-
-    float dal = ellipse_dist(uv, f.aegyo_l, ax, asp);
-    float dar = ellipse_dist(uv, f.aegyo_r, ax, asp);
-    float de_l = ellipse_dist(uv, f.eye_l, ax, asp);
-    float de_r = ellipse_dist(uv, f.eye_r, ax, asp);
-    float am = max(1.0 - smoothstep(0.30, 1.05, dal), 1.0 - smoothstep(0.30, 1.05, dar));
-    am *= smoothstep(0.88, 1.16, min(de_l, de_r));
-    aegyo_m = max(aegyo_m, am);
-
-    float dlo = ellipse_dist(uv, f.lip_outer, ax, asp);
-    float lip_edge = 0.0;
-    if (dlo < 1.42) {
-      float l_feath = max(0.0018, fsz * 0.013);
-      float lsd = lip_poly_sdf(f, uv);
-      float in_lip_o = 1.0 - smoothstep(-l_feath * 0.65, l_feath * 0.45, lsd);
-      float in_mouth = 0.0;
-      if (f.lip_inner.w > fsz * 0.008) {
-        float msd = mouth_poly_sdf(f, uv);
-        in_mouth = 1.0 - smoothstep(-l_feath * 0.45, l_feath * 0.35, msd);
+  if (lip_amt > 0.004 || clarity_amt > 0.004) {
+    [loop]
+    for (uint fi = 0; fi < face_count; fi++) {
+      FaceData f = faces[fi];
+      if (f.active_and_center.x < 0.5) continue;
+      float asp = f.axis_and_scale.z;
+      float rmax = max(f.lip_outer.z, f.lip_outer.w) * 1.55;
+      if (abs(uv.x - f.lip_outer.x) > rmax / max(asp, 1e-4) || abs(uv.y - f.lip_outer.y) > rmax) continue;
+      float fsz = f.active_and_center.w;
+      float2 ax = f.axis_and_scale.xy;
+      float dlo = ellipse_dist(uv, f.lip_outer, ax, asp);
+      if (dlo < 1.42) {
+        float l_feath = max(0.0018, fsz * 0.013);
+        float lsd = lip_poly_sdf(f, uv);
+        float in_lip_o = 1.0 - smoothstep(-l_feath * 0.65, l_feath * 0.45, lsd);
+        float in_mouth = 0.0;
+        if (f.lip_inner.w > fsz * 0.008) {
+          float msd = mouth_poly_sdf(f, uv);
+          in_mouth = 1.0 - smoothstep(-l_feath * 0.45, l_feath * 0.35, msd);
+        }
+        float lm = in_lip_o * (1.0 - in_mouth);
+        lip_m = max(lip_m, lm);
+        float lcore = smoothstep(0.0, -l_feath * 2.2, lsd) * (1.0 - in_mouth);
+        lip_core_m = max(lip_core_m, lcore);
+        float2 dlip = float2((uv.x - f.lip_outer.x) * asp, uv.y - f.lip_inner.y);
+        float lx_c = 1.0 - smoothstep(0.15, 0.78, abs(dot(dlip, ax)) / max(f.lip_outer.z, 0.008));
+        float lower_lip = smoothstep(0.0, f.lip_outer.w * 0.35, dot(dlip, float2(-ax.y, ax.x)));
+        lip_sheen_m = max(lip_sheen_m, lm * lx_c * lerp(0.35, 1.0, lower_lip));
+        float lip_edge = (1.0 - smoothstep(0.0, l_feath * 1.4, abs(lsd))) * (1.0 - in_mouth);
+        feat_m = max(feat_m, lip_edge * 0.65);
+        active_fsz = fsz;
       }
-      float lm = in_lip_o * (1.0 - in_mouth);
-      lip_m = max(lip_m, lm);
-      float lcore = smoothstep(0.0, -l_feath * 2.2, lsd) * (1.0 - in_mouth);
-      lip_core_m = max(lip_core_m, lcore);
-      float2 dlip = float2((uv.x - f.lip_outer.x) * asp, uv.y - f.lip_inner.y);
-      float lx_c = 1.0 - smoothstep(0.15, 0.78, abs(dot(dlip, ax)) / max(f.lip_outer.z, 0.008));
-      float lower_lip = smoothstep(0.0, f.lip_outer.w * 0.35, dot(dlip, float2(-ax.y, ax.x)));
-      lip_sheen_m = max(lip_sheen_m, lm * lx_c * lerp(0.35, 1.0, lower_lip));
-      lip_edge = (1.0 - smoothstep(0.0, l_feath * 1.4, abs(lsd))) * (1.0 - in_mouth);
-    }
-
-    float db_l = ellipse_dist(uv, f.brow_l, ax, asp);
-    float db_r = ellipse_dist(uv, f.brow_r, ax, asp);
-    float eye_feat = max(1.0 - smoothstep(0.85, 1.45, de_l), 1.0 - smoothstep(0.85, 1.45, de_r));
-    float brow_feat = max(1.0 - smoothstep(0.65, 1.18, db_l), 1.0 - smoothstep(0.65, 1.18, db_r));
-    feat_m = max(feat_m, max(eye_feat, max(brow_feat * 0.85, lip_edge * 0.65)));
-
-    if (skin_m > 0.01) {
-      float2 nb0 = f.nose_bridge.xy;
-      float2 nb1 = f.nose_bridge.zw;
-      float2 nvec = float2((nb1.x - nb0.x) * asp, nb1.y - nb0.y);
-      float nlen = max(length(nvec), 1e-4);
-      float2 ndir = nvec / nlen;
-      float2 nperp = float2(-ndir.y, ndir.x);
-      float2 np = float2((uv.x - nb0.x) * asp, uv.y - nb0.y);
-      float nt = dot(np, ndir) / nlen;
-      float nlat = dot(np, nperp) / max(face_w, 0.02);
-      float nb_gate = smoothstep(-0.08, 0.14, nt) * (1.0 - smoothstep(0.86, 1.10, nt));
-      float hi_nose = exp(-(nlat * nlat) / (0.044 * 0.044)) * nb_gate;
-      float sh_n_l = exp(-((nlat - 0.090) * (nlat - 0.090)) / (0.040 * 0.040));
-      float sh_n_r = exp(-((nlat + 0.090) * (nlat + 0.090)) / (0.040 * 0.040));
-      float sh_nose = (sh_n_l + sh_n_r) * smoothstep(0.02, 0.24, nt) * (1.0 - smoothstep(0.74, 0.96, nt));
-
-      float dfh = ellipse_dist(uv, f.forehead_hi, ax, asp);
-      float hi_fh = 1.0 - smoothstep(0.18, 1.0, dfh);
-      float dck_l = ellipse_dist(uv, f.cheek_l_hi, ax, asp);
-      float dck_r = ellipse_dist(uv, f.cheek_r_hi, ax, asp);
-      float hi_ck = max(1.0 - smoothstep(0.20, 1.0, dck_l), 1.0 - smoothstep(0.20, 1.0, dck_r));
-
-      hi_contour_m = max(hi_contour_m, saturate(hi_nose + hi_fh * 0.42 + hi_ck * 0.50) * skin_m);
-      tzone_m = max(tzone_m, saturate(hi_nose + hi_fh) * skin_m);
-
-      float2 dfc = float2((uv.x - fc.x) * asp, uv.y - fc.y);
-      float jaw_side = smoothstep(0.28 * face_w, 0.48 * face_w, abs(dot(dfc, ax))) *
-                       smoothstep(fc.y + fsz * 0.04, fc.y + fsz * 0.24, uv.y) *
-                       (1.0 - smoothstep(fc.y + fsz * 0.42, fc.y + fsz * 0.56, uv.y));
-      sh_contour_m = max(sh_contour_m, saturate(sh_nose * 0.85 + jaw_side * 0.50) * skin_m);
-
-      float bl_l = 1.0 - smoothstep(0.18, 1.18, dck_l);
-      float bl_r = 1.0 - smoothstep(0.18, 1.18, dck_r);
-      blush_m = max(blush_m, max(bl_l, bl_r) * skin_m);
     }
   }
 
-  if (!any_hit || (skin_m < 0.004 && dark_m < 0.004 && iris_m < 0.004 && teeth_m < 0.004 && aegyo_m < 0.004 && lip_m < 0.004 && feat_m < 0.004)) {
+  if (skin_m < 0.004 && dark_m < 0.004 && iris_m < 0.004 && teeth_m < 0.004 && aegyo_m < 0.004 && lip_m < 0.004 && feat_m < 0.004) {
     out0[pix] = orig4;
     return;
   }
@@ -1628,13 +1679,20 @@ void CSBeautyRetouch(uint3 id : SV_DispatchThreadID) {
   float3 low_smooth = lowTex.SampleLevel(linSamp, huv, 0).rgb;
   float3 res = c0;
 
-  float f_rad = clamp(active_fsz * float(height) * 0.0018, 1.0, 2.3);
-  float3 fine_blur = 0.40 * c0 + 0.15 * (
-    to_sdr(srcTex.SampleLevel(linSamp, uv + float2( f_rad * inv_sz.x, 0.0), 0).rgb) +
-    to_sdr(srcTex.SampleLevel(linSamp, uv + float2(-f_rad * inv_sz.x, 0.0), 0).rgb) +
-    to_sdr(srcTex.SampleLevel(linSamp, uv + float2(0.0,  f_rad * inv_sz.y), 0).rgb) +
-    to_sdr(srcTex.SampleLevel(linSamp, uv + float2(0.0, -f_rad * inv_sz.y), 0).rgb)
-  );
+  float3 fine_blur = c0;
+  bool need_fine = (skin_m > 0.004 && (smooth_amt > 0.004 || blemish_amt > 0.004)) ||
+                   (feat_m > 0.004 && clarity_amt > 0.004) ||
+                   (lip_m > 0.004 && lip_amt > 0.004);
+  if (need_fine) {
+    float f_rad = clamp(active_fsz * float(height) * 0.0018, 1.0, 2.3);
+    float3 s_avg = 0.25 * (
+      srcTex.SampleLevel(linSamp, uv + float2( f_rad * inv_sz.x, 0.0), 0).rgb +
+      srcTex.SampleLevel(linSamp, uv + float2(-f_rad * inv_sz.x, 0.0), 0).rgb +
+      srcTex.SampleLevel(linSamp, uv + float2(0.0,  f_rad * inv_sz.y), 0).rgb +
+      srcTex.SampleLevel(linSamp, uv + float2(0.0, -f_rad * inv_sz.y), 0).rgb
+    );
+    fine_blur = 0.40 * c0 + 0.60 * to_sdr(s_avg);
+  }
 
   if (skin_m > 0.004 && (smooth_amt > 0.004 || blemish_amt > 0.004)) {
     float3 pores = c0 - fine_blur;
@@ -1723,12 +1781,12 @@ void CSBeautyRetouch(uint3 id : SV_DispatchThreadID) {
   }
 
   if (iris_m > 0.004 && iris_amt > 0.004) {
-    float3 blur_e = 0.25 * (
-      to_sdr(srcTex.SampleLevel(linSamp, uv + float2( inv_sz.x, 0.0), 0).rgb) +
-      to_sdr(srcTex.SampleLevel(linSamp, uv + float2(-inv_sz.x, 0.0), 0).rgb) +
-      to_sdr(srcTex.SampleLevel(linSamp, uv + float2(0.0,  inv_sz.y), 0).rgb) +
-      to_sdr(srcTex.SampleLevel(linSamp, uv + float2(0.0, -inv_sz.y), 0).rgb)
-    );
+    float3 blur_e = to_sdr(0.25 * (
+      srcTex.SampleLevel(linSamp, uv + float2( inv_sz.x, 0.0), 0).rgb +
+      srcTex.SampleLevel(linSamp, uv + float2(-inv_sz.x, 0.0), 0).rgb +
+      srcTex.SampleLevel(linSamp, uv + float2(0.0,  inv_sz.y), 0).rgb +
+      srcTex.SampleLevel(linSamp, uv + float2(0.0, -inv_sz.y), 0).rgb
+    ));
     float3 sharp_e = saturate(res + (res - blur_e) * (0.95 * iris_amt));
     float y_e = dot(sharp_e, float3(0.299, 0.587, 0.114));
     float catchlight = smoothstep(0.45, 0.84, y_e) * 0.10 * iris_amt;
@@ -1759,30 +1817,13 @@ void CSBeautyRetouch(uint3 id : SV_DispatchThreadID) {
 }
 
 [numthreads(16, 16, 1)]
-void CSBeautyWarp(uint3 id : SV_DispatchThreadID) {
-  uint2 pix = (warp_full != 0) ? id.xy : uint2(roi_x + id.x, roi_y + id.y);
-  if (warp_full == 0 && (id.x >= roi_w || id.y >= roi_h)) return;
-  if (pix.x >= width || pix.y >= height) return;
-  float2 uv = (float2(pix) + 0.5) / float2(width, height);
+void CSBeautyWarpField(uint3 id : SV_DispatchThreadID) {
+  if (id.x >= hroi_w || id.y >= hroi_h) return;
+  uint2 pix = uint2(hroi_x + id.x, hroi_y + id.y);
+  if (pix.x >= half_w || pix.y >= half_h) return;
+  float2 uv = (float2(pix) + 0.5) / float2(half_w, half_h);
+  float2 total_disp = float2(0.0, 0.0);
 
-  if (split_on != 0 && uv.x < split_pos) {
-    if (abs(uv.x - split_pos) < 1.5 / float(width)) {
-      out0[pix] = float4(0.95, 0.98, 1.0, 1.0);
-    } else {
-      out0[pix] = lowTex.SampleLevel(linSamp, uv, 0);
-    }
-    return;
-  }
-  if (split_on != 0 && abs(uv.x - split_pos) < 1.5 / float(width)) {
-    out0[pix] = float4(0.95, 0.98, 1.0, 1.0);
-    return;
-  }
-  if (warp_full != 0 && (pix.x < roi_x || pix.x >= roi_x + roi_w || pix.y < roi_y || pix.y >= roi_y + roi_h)) {
-    out0[pix] = lowTex.SampleLevel(linSamp, uv, 0);
-    return;
-  }
-
-  float2 src_uv = uv;
   if (face_count > 0 && (slim_jaw > 0.004 || slim_cheek > 0.004 || slim_nose > 0.004 || eye_amt > 0.004)) {
     uint best_fi = 99u;
     float best_nsd = 1e9;
@@ -1822,7 +1863,6 @@ void CSBeautyWarp(uint3 id : SV_DispatchThreadID) {
       env *= seam_w;
 
       if (env > 0.001) {
-        float2 total_disp = float2(0.0, 0.0);
         if (slim_jaw > 0.004 || slim_cheek > 0.004) {
           [unroll]
           for (int k = 0; k < 8; k++) {
@@ -1910,9 +1950,40 @@ void CSBeautyWarp(uint3 id : SV_DispatchThreadID) {
             }
           }
         }
-        src_uv = clamp(uv + total_disp, roi_uv.xy, roi_uv.zw);
       }
     }
+  }
+  outWarp[pix] = total_disp;
+}
+
+[numthreads(16, 16, 1)]
+void CSBeautyWarp(uint3 id : SV_DispatchThreadID) {
+  uint2 pix = (warp_full != 0) ? id.xy : uint2(roi_x + id.x, roi_y + id.y);
+  if (warp_full == 0 && (id.x >= roi_w || id.y >= roi_h)) return;
+  if (pix.x >= width || pix.y >= height) return;
+  float2 uv = (float2(pix) + 0.5) / float2(width, height);
+
+  if (split_on != 0 && uv.x < split_pos) {
+    if (abs(uv.x - split_pos) < 1.5 / float(width)) {
+      out0[pix] = float4(from_sdr(float3(0.95, 0.98, 1.0), float3(0.0, 0.0, 0.0)), 1.0);
+    } else {
+      out0[pix] = lowTex.SampleLevel(linSamp, uv, 0);
+    }
+    return;
+  }
+  if (split_on != 0 && abs(uv.x - split_pos) < 1.5 / float(width)) {
+    out0[pix] = float4(from_sdr(float3(0.95, 0.98, 1.0), float3(0.0, 0.0, 0.0)), 1.0);
+    return;
+  }
+  if (warp_full != 0 && (pix.x < roi_x || pix.x >= roi_x + roi_w || pix.y < roi_y || pix.y >= roi_y + roi_h)) {
+    out0[pix] = lowTex.SampleLevel(linSamp, uv, 0);
+    return;
+  }
+
+  float2 src_uv = uv;
+  if (face_count > 0 && (slim_jaw > 0.004 || slim_cheek > 0.004 || slim_nose > 0.004 || eye_amt > 0.004)) {
+    float2 disp = warpTex.SampleLevel(linSamp, clamp(uv, hroi_uv.xy, hroi_uv.zw), 0).xy;
+    src_uv = clamp(uv + disp, roi_uv.xy, roi_uv.zw);
   }
 
   out0[pix] = srcTex.SampleLevel(linSamp, src_uv, 0);
@@ -1920,22 +1991,23 @@ void CSBeautyWarp(uint3 id : SV_DispatchThreadID) {
 )HLSL";
 
 struct BeautyGpuPipeline {
-  ComPtr<ID3D11ComputeShader> cs_down, cs_mask_low_h, cs_low_v, cs_retouch, cs_warp;
+  ComPtr<ID3D11ComputeShader> cs_down, cs_half_sdr, cs_mask_low_h, cs_low_v, cs_warp_field, cs_retouch, cs_warp;
   ComPtr<ID3D11Buffer> cb;
   ComPtr<ID3D11SamplerState> samp;
 
   uint32_t w = 0, h = 0;
   uint32_t hw = 0, hh = 0;
   DXGI_FORMAT cur_fmt = DXGI_FORMAT_UNKNOWN;
-  ComPtr<ID3D11Texture2D> low_tex, low2_tex, mask_tex, retouch_tex;
-  ComPtr<ID3D11ShaderResourceView> low_srv, low2_srv, mask_srv, retouch_srv;
-  ComPtr<ID3D11UnorderedAccessView> low_uav, low2_uav, mask_uav, retouch_uav;
+  ComPtr<ID3D11Texture2D> half_sdr_tex, low_tex, low2_tex, mask_tex, zone_tex, aux_tex, warp_tex, retouch_tex;
+  ComPtr<ID3D11ShaderResourceView> half_sdr_srv, low_srv, low2_srv, mask_srv, zone_srv, aux_srv, warp_srv, retouch_srv;
+  ComPtr<ID3D11UnorderedAccessView> half_sdr_uav, low_uav, low2_uav, mask_uav, zone_uav, aux_uav, warp_uav, retouch_uav;
 
   static constexpr uint32_t kTrackW = 512u;
   static constexpr uint32_t kTrackH = 288u;
-  ComPtr<ID3D11Texture2D> track_tex, track_stage;
+  ComPtr<ID3D11Texture2D> track_tex, track_stage[2];
   ComPtr<ID3D11UnorderedAccessView> track_uav;
-  bool readback_inflight = false;
+  bool stage_inflight[2] = { false, false };
+  int stage_write = 0;
 
   bool ready = false;
 
@@ -1955,7 +2027,7 @@ struct BeautyGpuPipeline {
     if (n == 0 || n >= MAX_PATH) return L"";
     std::wstring dir = std::wstring(base) + L"\\PrismScale";
     CreateDirectoryW(dir.c_str(), nullptr);
-    return dir + L"\\beauty_v7b.cso";
+    return dir + L"\\beauty_v7c.cso";
   }
 
   static bool load_disk_cache(std::vector<std::vector<uint8_t>> &out) {
@@ -1964,7 +2036,7 @@ struct BeautyGpuPipeline {
     FILE *f = _wfopen(p.c_str(), L"rb");
     if (!f) return false;
     uint32_t magic = 0, count = 0;
-    bool ok = (fread(&magic, 4, 1, f) == 1 && magic == 0x37595442u && fread(&count, 4, 1, f) == 1 && count == 5u);
+    bool ok = (fread(&magic, 4, 1, f) == 1 && magic == 0x38595442u && fread(&count, 4, 1, f) == 1 && count == 7u);
     if (ok) {
       out.resize(count);
       for (uint32_t i = 0; i < count; i++) {
@@ -1980,13 +2052,13 @@ struct BeautyGpuPipeline {
   }
 
   static void save_disk_cache(const std::vector<std::vector<uint8_t>> &blobs) {
-    if (blobs.size() != 5u) return;
+    if (blobs.size() != 7u) return;
     std::wstring p = cache_file_path();
     if (p.empty()) return;
     std::wstring tmp = p + L".tmp";
     FILE *f = _wfopen(tmp.c_str(), L"wb");
     if (!f) return;
-    uint32_t magic = 0x37595442u, count = 5u;
+    uint32_t magic = 0x38595442u, count = 7u;
     fwrite(&magic, 4, 1, f);
     fwrite(&count, 4, 1, f);
     for (uint32_t i = 0; i < count; i++) {
@@ -2003,14 +2075,17 @@ struct BeautyGpuPipeline {
     std::vector<std::vector<uint8_t>> blobs;
     {
       std::lock_guard<std::mutex> lk(cache_mutex());
-      if (cached_blobs().size() == 5u) blobs = cached_blobs();
+      if (cached_blobs().size() == 7u) blobs = cached_blobs();
       else if (load_disk_cache(blobs)) cached_blobs() = blobs;
     }
-    if (blobs.size() != 5u) {
-      const char *entries[5] = { "CSBeautyDown", "CSBeautyMaskAndLowH", "CSBeautyLowV", "CSBeautyRetouch", "CSBeautyWarp" };
+    if (blobs.size() != 7u) {
+      const char *entries[7] = {
+        "CSBeautyDown", "CSBeautyHalfSdr", "CSBeautyMaskAndLowH",
+        "CSBeautyLowV", "CSBeautyWarpField", "CSBeautyRetouch", "CSBeautyWarp"
+      };
       size_t slen = strlen(kHlslBeautySource);
-      blobs.resize(5u);
-      for (int i = 0; i < 5; i++) {
+      blobs.resize(7u);
+      for (int i = 0; i < 7; i++) {
         if (keep_running && !keep_running->load()) return false;
         ComPtr<ID3DBlob> blob, err;
         UINT flags = D3DCOMPILE_OPTIMIZATION_LEVEL3;
@@ -2025,8 +2100,10 @@ struct BeautyGpuPipeline {
       save_disk_cache(blobs);
     }
 
-    ComPtr<ID3D11ComputeShader> *outs[5] = { &cs_down, &cs_mask_low_h, &cs_low_v, &cs_retouch, &cs_warp };
-    for (int i = 0; i < 5; i++) {
+    ComPtr<ID3D11ComputeShader> *outs[7] = {
+      &cs_down, &cs_half_sdr, &cs_mask_low_h, &cs_low_v, &cs_warp_field, &cs_retouch, &cs_warp
+    };
+    for (int i = 0; i < 7; i++) {
       if (keep_running && !keep_running->load()) return false;
       if (FAILED(dev->CreateComputeShader(blobs[i].data(), blobs[i].size(), nullptr, &(*outs[i])))) return false;
     }
@@ -2051,8 +2128,11 @@ struct BeautyGpuPipeline {
     if (FAILED(dev->CreateUnorderedAccessView(track_tex.Get(), nullptr, &track_uav))) return false;
 
     td.Usage = D3D11_USAGE_STAGING; td.BindFlags = 0; td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-    if (FAILED(dev->CreateTexture2D(&td, nullptr, &track_stage))) return false;
-    readback_inflight = false;
+    for (int i = 0; i < 2; i++) {
+      if (FAILED(dev->CreateTexture2D(&td, nullptr, &track_stage[i]))) return false;
+      stage_inflight[i] = false;
+    }
+    stage_write = 0;
 
     ready = true;
     return true;
@@ -2063,9 +2143,13 @@ struct BeautyGpuPipeline {
     uint32_t nhh = (nw >= 1600u) ? ((nh + 1u) / 2u) : nh;
     if (w == nw && h == nh && hw == nhw && hh == nhh && cur_fmt == work_fmt && retouch_tex) return true;
     w = nw; h = nh; hw = nhw; hh = nhh; cur_fmt = work_fmt;
+    half_sdr_tex.Reset(); half_sdr_srv.Reset(); half_sdr_uav.Reset();
     low_tex.Reset(); low_srv.Reset(); low_uav.Reset();
     low2_tex.Reset(); low2_srv.Reset(); low2_uav.Reset();
     mask_tex.Reset(); mask_srv.Reset(); mask_uav.Reset();
+    zone_tex.Reset(); zone_srv.Reset(); zone_uav.Reset();
+    aux_tex.Reset(); aux_srv.Reset(); aux_uav.Reset();
+    warp_tex.Reset(); warp_srv.Reset(); warp_uav.Reset();
     retouch_tex.Reset(); retouch_srv.Reset(); retouch_uav.Reset();
 
     auto mk = [&](uint32_t tw, uint32_t th, DXGI_FORMAT fmt, ComPtr<ID3D11Texture2D> &t,
@@ -2079,18 +2163,22 @@ struct BeautyGpuPipeline {
       if (FAILED(dev->CreateUnorderedAccessView(t.Get(), nullptr, &u))) return false;
       return true;
     };
+    if (!mk(hw, hh, DXGI_FORMAT_R8G8B8A8_UNORM, half_sdr_tex, half_sdr_srv, half_sdr_uav)) return false;
     if (!mk(hw, hh, DXGI_FORMAT_R8G8B8A8_UNORM, low_tex, low_srv, low_uav)) return false;
     if (!mk(hw, hh, DXGI_FORMAT_R8G8B8A8_UNORM, low2_tex, low2_srv, low2_uav)) return false;
     if (!mk(hw, hh, DXGI_FORMAT_R8G8B8A8_UNORM, mask_tex, mask_srv, mask_uav)) return false;
+    if (!mk(hw, hh, DXGI_FORMAT_R8G8B8A8_UNORM, zone_tex, zone_srv, zone_uav)) return false;
+    if (!mk(hw, hh, DXGI_FORMAT_R8G8B8A8_UNORM, aux_tex, aux_srv, aux_uav)) return false;
+    if (!mk(hw, hh, DXGI_FORMAT_R16G16_FLOAT, warp_tex, warp_srv, warp_uav)) return false;
     if (!mk(w, h, work_fmt, retouch_tex, retouch_srv, retouch_uav)) return false;
     return true;
   }
 
   void unbind(ID3D11DeviceContext *ctx) {
-    ID3D11UnorderedAccessView *nu[2] = { nullptr, nullptr };
-    ID3D11ShaderResourceView *ns[3] = { nullptr, nullptr, nullptr };
-    ctx->CSSetUnorderedAccessViews(0, 2, nu, nullptr);
-    ctx->CSSetShaderResources(0, 3, ns);
+    ID3D11UnorderedAccessView *nu[5] = { nullptr, nullptr, nullptr, nullptr, nullptr };
+    ID3D11ShaderResourceView *ns[6] = { nullptr, nullptr, nullptr, nullptr, nullptr, nullptr };
+    ctx->CSSetUnorderedAccessViews(0, 5, nu, nullptr);
+    ctx->CSSetShaderResources(0, 6, ns);
   }
 
   bool capture_track_frame(
@@ -2098,41 +2186,43 @@ struct BeautyGpuPipeline {
     bool want_new_capture, std::vector<uint8_t> &out_rgba
   ) {
     if (!ready) return false;
-    if (readback_inflight) {
+    bool got = false;
+    int rslot = stage_inflight[stage_write ^ 1] ? (stage_write ^ 1) : (stage_inflight[stage_write] ? stage_write : -1);
+    if (rslot >= 0) {
       D3D11_MAPPED_SUBRESOURCE rm = {};
-      if (SUCCEEDED(ctx->Map(track_stage.Get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &rm))) {
+      if (SUCCEEDED(ctx->Map(track_stage[rslot].Get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &rm))) {
         out_rgba.resize((size_t)kTrackW * kTrackH * 4);
         for (uint32_t y = 0; y < kTrackH; y++) {
           memcpy(out_rgba.data() + (size_t)y * kTrackW * 4, (const uint8_t *)rm.pData + (size_t)y * rm.RowPitch, (size_t)kTrackW * 4);
         }
-        ctx->Unmap(track_stage.Get(), 0);
-        readback_inflight = false;
-        return true;
+        ctx->Unmap(track_stage[rslot].Get(), 0);
+        stage_inflight[rslot] = false;
+        got = true;
       }
-      return false;
     }
-    if (!want_new_capture) return false;
+    if (want_new_capture && !stage_inflight[stage_write]) {
+      BeautyConstantBuffer cbd = {};
+      cbd.width = kTrackW;
+      cbd.height = kTrackH;
+      cbd.hdr_scale = hdr_scale;
+      D3D11_MAPPED_SUBRESOURCE m = {};
+      if (SUCCEEDED(ctx->Map(cb.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
+        memcpy(m.pData, &cbd, offsetof(BeautyConstantBuffer, faces));
+        ctx->Unmap(cb.Get(), 0);
+      }
+      ctx->CSSetConstantBuffers(0, 1, cb.GetAddressOf());
+      ctx->CSSetSamplers(0, 1, samp.GetAddressOf());
+      ctx->CSSetShader(cs_down.Get(), nullptr, 0);
+      ctx->CSSetShaderResources(0, 1, &src_srv);
+      ctx->CSSetUnorderedAccessViews(0, 1, track_uav.GetAddressOf(), nullptr);
+      ctx->Dispatch((kTrackW + 15) / 16, (kTrackH + 15) / 16, 1);
+      unbind(ctx);
 
-    BeautyConstantBuffer cbd = {};
-    cbd.width = kTrackW;
-    cbd.height = kTrackH;
-    cbd.hdr_scale = hdr_scale;
-    D3D11_MAPPED_SUBRESOURCE m = {};
-    if (SUCCEEDED(ctx->Map(cb.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
-      memcpy(m.pData, &cbd, offsetof(BeautyConstantBuffer, faces));
-      ctx->Unmap(cb.Get(), 0);
+      ctx->CopyResource(track_stage[stage_write].Get(), track_tex.Get());
+      stage_inflight[stage_write] = true;
+      stage_write ^= 1;
     }
-    ctx->CSSetConstantBuffers(0, 1, cb.GetAddressOf());
-    ctx->CSSetSamplers(0, 1, samp.GetAddressOf());
-    ctx->CSSetShader(cs_down.Get(), nullptr, 0);
-    ctx->CSSetShaderResources(0, 1, &src_srv);
-    ctx->CSSetUnorderedAccessViews(0, 1, track_uav.GetAddressOf(), nullptr);
-    ctx->Dispatch((kTrackW + 15) / 16, (kTrackH + 15) / 16, 1);
-    unbind(ctx);
-
-    ctx->CopyResource(track_stage.Get(), track_tex.Get());
-    readback_inflight = true;
-    return false;
+    return got;
   }
 
   void dispatch(
@@ -2148,9 +2238,10 @@ struct BeautyGpuPipeline {
     ComPtr<ID3D11Resource> sres, dres;
     if (src_srv) src_srv->GetResource(&sres);
     if (dst_uav) dst_uav->GetResource(&dres);
+    bool in_place = (sres && dres && sres.Get() == dres.Get());
     bool can_copy_bg = false;
     if (sres && dres) {
-      if (sres.Get() == dres.Get()) {
+      if (in_place) {
         can_copy_bg = true;
       } else {
         ComPtr<ID3D11Texture2D> st2, dt2;
@@ -2205,7 +2296,7 @@ struct BeautyGpuPipeline {
 
     if (cbd.face_count == 0u || u1 <= u0 || v1 <= v0) {
       if (!split_on && can_copy_bg) {
-        if (sres.Get() != dres.Get()) ctx->CopyResource(dres.Get(), sres.Get());
+        if (!in_place) ctx->CopyResource(dres.Get(), sres.Get());
         return;
       }
       u0 = 0.0f; v0 = 0.0f; u1 = 1.0f; v1 = 1.0f;
@@ -2226,10 +2317,10 @@ struct BeautyGpuPipeline {
       ((float)(cbd.roi_y + cbd.roi_h) - 0.5f) / (float)dh
     };
 
-    uint32_t hrx0 = (uint32_t)ps_max(0, (int)floorf(u0 * (float)hw) - 8);
-    uint32_t hry0 = (uint32_t)ps_max(0, (int)floorf(v0 * (float)hh) - 8);
-    uint32_t hrx1 = (uint32_t)ps_min((int)hw, (int)ceilf(u1 * (float)hw) + 8);
-    uint32_t hry1 = (uint32_t)ps_min((int)hh, (int)ceilf(v1 * (float)hh) + 8);
+    uint32_t hrx0 = (uint32_t)ps_max(0, (int)floorf(u0 * (float)hw) - 12);
+    uint32_t hry0 = (uint32_t)ps_max(0, (int)floorf(v0 * (float)hh) - 12);
+    uint32_t hrx1 = (uint32_t)ps_min((int)hw, (int)ceilf(u1 * (float)hw) + 12);
+    uint32_t hry1 = (uint32_t)ps_min((int)hh, (int)ceilf(v1 * (float)hh) + 12);
     cbd.hroi_x = hrx0;
     cbd.hroi_y = hry0;
     cbd.hroi_w = (hrx1 > hrx0) ? (hrx1 - hrx0) : 1u;
@@ -2259,10 +2350,17 @@ struct BeautyGpuPipeline {
     UINT rgx = (cbd.roi_w + 15u) / 16u;
     UINT rgy = (cbd.roi_h + 15u) / 16u;
 
-    ctx->CSSetShader(cs_mask_low_h.Get(), nullptr, 0);
+    ctx->CSSetShader(cs_half_sdr.Get(), nullptr, 0);
     ctx->CSSetShaderResources(0, 1, &src_srv);
-    ID3D11UnorderedAccessView *uavs1[2] = { low_uav.Get(), mask_uav.Get() };
-    ctx->CSSetUnorderedAccessViews(0, 2, uavs1, nullptr);
+    ctx->CSSetUnorderedAccessViews(0, 1, half_sdr_uav.GetAddressOf(), nullptr);
+    ctx->Dispatch(hgx, hgy, 1);
+    unbind(ctx);
+
+    ctx->CSSetShader(cs_mask_low_h.Get(), nullptr, 0);
+    ID3D11ShaderResourceView *srvs1[1] = { half_sdr_srv.Get() };
+    ctx->CSSetShaderResources(0, 1, srvs1);
+    ID3D11UnorderedAccessView *uavs1[4] = { low_uav.Get(), mask_uav.Get(), zone_uav.Get(), aux_uav.Get() };
+    ctx->CSSetUnorderedAccessViews(0, 4, uavs1, nullptr);
     ctx->Dispatch(hgx, hgy, 1);
     unbind(ctx);
 
@@ -2273,30 +2371,48 @@ struct BeautyGpuPipeline {
     ctx->Dispatch(hgx, hgy, 1);
     unbind(ctx);
 
-    if (use_roi_fast && sres.Get() != dres.Get()) {
+    if (has_warp) {
+      ctx->CSSetShader(cs_warp_field.Get(), nullptr, 0);
+      ctx->CSSetUnorderedAccessViews(4, 1, warp_uav.GetAddressOf(), nullptr);
+      ctx->Dispatch(hgx, hgy, 1);
+      unbind(ctx);
+    }
+
+    if (use_roi_fast && !in_place) {
       ctx->CopyResource(dres.Get(), sres.Get());
     }
 
+    ID3D11ShaderResourceView *srvs2[5] = { src_srv, low2_srv.Get(), mask_srv.Get(), zone_srv.Get(), aux_srv.Get() };
     if (use_roi_fast && !has_warp) {
       ctx->CSSetShader(cs_retouch.Get(), nullptr, 0);
-      ID3D11ShaderResourceView *srvs2[3] = { src_srv, low2_srv.Get(), mask_srv.Get() };
-      ctx->CSSetShaderResources(0, 3, srvs2);
-      ctx->CSSetUnorderedAccessViews(0, 1, &dst_uav, nullptr);
+      ctx->CSSetShaderResources(0, 5, srvs2);
+      // Avoid D3D11 SRV/UAV hazard when src_srv and dst_uav alias the same texture.
+      ID3D11UnorderedAccessView *ret_u = in_place ? retouch_uav.Get() : dst_uav;
+      ctx->CSSetUnorderedAccessViews(0, 1, &ret_u, nullptr);
       ctx->Dispatch(rgx, rgy, 1);
       unbind(ctx);
+      if (in_place) {
+        D3D11_BOX box = { cbd.roi_x, cbd.roi_y, 0u, cbd.roi_x + cbd.roi_w, cbd.roi_y + cbd.roi_h, 1u };
+        ctx->CopySubresourceRegion(dres.Get(), 0, cbd.roi_x, cbd.roi_y, 0, retouch_tex.Get(), 0, &box);
+      }
       return;
     }
 
     ctx->CSSetShader(cs_retouch.Get(), nullptr, 0);
-    ID3D11ShaderResourceView *srvs2[3] = { src_srv, low2_srv.Get(), mask_srv.Get() };
-    ctx->CSSetShaderResources(0, 3, srvs2);
+    ctx->CSSetShaderResources(0, 5, srvs2);
     ctx->CSSetUnorderedAccessViews(0, 1, retouch_uav.GetAddressOf(), nullptr);
     ctx->Dispatch(rgx, rgy, 1);
     unbind(ctx);
 
     ctx->CSSetShader(cs_warp.Get(), nullptr, 0);
-    ID3D11ShaderResourceView *srvs3[2] = { retouch_srv.Get(), src_srv };
-    ctx->CSSetShaderResources(0, 2, srvs3);
+    // Keep t1 unbound on use_roi_fast (warp_full==0 && split_on==0 never reads lowTex) so in-place dst_uav never aliases src_srv.
+    ID3D11ShaderResourceView *srvs3[6] = {
+      retouch_srv.Get(),
+      use_roi_fast ? nullptr : src_srv,
+      nullptr, nullptr, nullptr,
+      has_warp ? warp_srv.Get() : nullptr
+    };
+    ctx->CSSetShaderResources(0, 6, srvs3);
     ctx->CSSetUnorderedAccessViews(0, 1, &dst_uav, nullptr);
     if (use_roi_fast) {
       ctx->Dispatch(rgx, rgy, 1);
@@ -2315,7 +2431,7 @@ public:
     stop();
     if (!tracker.init(false, true)) return false;
     running = true;
-    busy = false;
+    has_pending = false;
     worker = std::thread([this]() { loop(); });
     return true;
   }
@@ -2327,13 +2443,13 @@ public:
     }
     in_cv.notify_all();
     if (worker.joinable()) worker.join();
-    busy = false;
+    has_pending = false;
     tracker.shutdown();
   }
 
   bool is_ready() const { return tracker.ready; }
   bool is_dml() const { return tracker.using_dml; }
-  bool wants_frame() const { return running.load(std::memory_order_relaxed) && !busy.load(std::memory_order_relaxed); }
+  bool wants_frame() const { return running.load(std::memory_order_relaxed) && !has_pending.load(std::memory_order_relaxed); }
 
   void submit_frame_move(std::vector<uint8_t> &rgba, uint32_t w, uint32_t h) {
     if (!running.load(std::memory_order_relaxed)) return;
@@ -2342,7 +2458,7 @@ public:
       in_w = w; in_h = h;
       in_rgba.swap(rgba);
       in_seq++;
-      busy.store(true, std::memory_order_relaxed);
+      has_pending.store(true, std::memory_order_relaxed);
     }
     in_cv.notify_one();
   }
@@ -2355,7 +2471,7 @@ public:
 private:
   FaceTrackerDml tracker;
   std::atomic<bool> running{false};
-  std::atomic<bool> busy{false};
+  std::atomic<bool> has_pending{false};
   std::thread worker;
   std::mutex in_mu, out_mu;
   std::condition_variable in_cv;
@@ -2372,6 +2488,7 @@ private:
     uint8_t prev_sig[64] = {};
     bool has_sig = false;
     int empty_hold = 0;
+    int no_face_streak = 0;
     LARGE_INTEGER freq = {}, prev_t = {};
     QueryPerformanceFrequency(&freq);
     QueryPerformanceCounter(&prev_t);
@@ -2384,6 +2501,7 @@ private:
         buf.swap(in_rgba);
         bw = in_w; bh = in_h;
         done_seq = in_seq;
+        has_pending.store(false, std::memory_order_relaxed);
       }
 
       uint8_t cur_sig[64] = {};
@@ -2399,17 +2517,26 @@ private:
           if (has_sig) sig_diff += fabsf((float)lv - (float)prev_sig[k]);
         }
       }
-      bool scene_cut = has_sig && ((sig_diff / 64.0f) > 46.0f);
+      float mean_diff = sig_diff / 64.0f;
+      bool scene_cut = has_sig && (mean_diff > 46.0f);
       memcpy(prev_sig, cur_sig, sizeof cur_sig);
+      bool had_sig = has_sig;
       has_sig = true;
       if (scene_cut) {
         for (uint32_t s = 0; s < kMaxFaces; s++) euro[s].reset();
         tracker.reset_tracking();
         empty_hold = 10;
+        no_face_streak = 0;
+      }
+
+      if (!scene_cut && had_sig && no_face_streak >= 2 && mean_diff < 1.5f) {
+        continue;
       }
 
       std::vector<DetectedFace> raw;
       tracker.detect_and_landmarks(buf.data(), bw, bh, raw);
+      if (raw.empty()) no_face_streak++;
+      else no_face_streak = 0;
 
       LARGE_INTEGER cur_t = {};
       QueryPerformanceCounter(&cur_t);
@@ -2480,11 +2607,6 @@ private:
         } else {
           latest_faces.clear();
         }
-      }
-
-      {
-        std::lock_guard<std::mutex> lk(in_mu);
-        if (in_seq == done_seq) busy.store(false, std::memory_order_relaxed);
       }
     }
   }
